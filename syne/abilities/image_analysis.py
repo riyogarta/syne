@@ -28,6 +28,11 @@ class ImageAnalysisAbility(Ability):
     # Was 0o555 which had x bit set — spurious under the new gate rule.
     permission = 0o444
 
+    # (base_url, model) pairs whose endpoint rejected chat_template_kwargs
+    # (e.g. OpenAI answers 400 to unknown request fields). Remembered per
+    # process so the retry costs one failed call per model, not one per photo.
+    _no_template_kwargs: set = set()
+
     def handles_input_type(self, input_type: str) -> bool:
         return input_type in ("image", "images")
 
@@ -160,9 +165,15 @@ class ImageAnalysisAbility(Ability):
             base_url = (entry.get("base_url") or "").rstrip("/")
             if not base_url:
                 return {"success": False, "error": "No base_url for this model in /models"}
+            # Thinking OFF in /models (thinking_budget null or 0) is honoured
+            # here too. Hybrid models such as Qwen3.5 on Together think by
+            # default and can spend the whole max_tokens on reasoning, which
+            # returns a message with no content at all.
+            thinking_budget = (entry.get("params") or {}).get("thinking_budget")
             return await self._call_openai_compatible(
                 image_base64, mime_type, prompt,
                 api_key=api_key, model=model, base_url=base_url,
+                disable_thinking=not thinking_budget,
             )
 
         return {"success": False, "error": f"Model '{entry.get('label', model_key)}' (driver {driver}) is not supported for vision. Choose another in /vision."}
@@ -300,42 +311,80 @@ class ImageAnalysisAbility(Ability):
     async def _call_openai_compatible(
         self, b64: str, mime: str, prompt: str,
         api_key: str, model: str, base_url: str,
+        disable_thinking: bool = False,
     ) -> dict:
         """Call any OpenAI-compatible vision API (Together, OpenAI, etc.)."""
+        body: dict = {
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {
+                        "url": f"data:{mime};base64,{b64}"
+                    }},
+                ],
+            }],
+            "max_tokens": 4096,
+            "temperature": 0.4,
+        }
+        endpoint_key = (base_url, model)
+        if disable_thinking and endpoint_key not in self._no_template_kwargs:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         try:
             async with httpx.AsyncClient(timeout=60) as client:
+                headers = {
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                }
                 resp = await client.post(
-                    f"{base_url}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": model,
-                        "messages": [{
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": prompt},
-                                {"type": "image_url", "image_url": {
-                                    "url": f"data:{mime};base64,{b64}"
-                                }},
-                            ],
-                        }],
-                        "max_tokens": 4096,
-                        "temperature": 0.4,
-                    },
+                    f"{base_url}/chat/completions", headers=headers, json=body,
                 )
+                if resp.status_code in (400, 422) and "chat_template_kwargs" in body:
+                    # Endpoint does not accept the field: remember it and
+                    # retry once with the plain request.
+                    logger.info(
+                        f"Vision endpoint {base_url} ({model}) rejected "
+                        f"chat_template_kwargs (HTTP {resp.status_code}); retrying without"
+                    )
+                    self._no_template_kwargs.add(endpoint_key)
+                    body.pop("chat_template_kwargs")
+                    resp = await client.post(
+                        f"{base_url}/chat/completions", headers=headers, json=body,
+                    )
 
                 if resp.status_code != 200:
                     return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
 
-                text = resp.json()["choices"][0]["message"]["content"]
-                return {"success": True, "result": text}
+                data = resp.json()
+                choice = (data.get("choices") or [None])[0]
+                if not isinstance(choice, dict):
+                    logger.warning(f"Vision response without choices: {str(data)[:300]}")
+                    return {"success": False, "error": f"Vision model returned no choices: {str(data)[:200]}"}
+                msg = choice.get("message") or {}
+                text = msg.get("content")
+                if text:
+                    return {"success": True, "result": text}
+
+                finish = choice.get("finish_reason")
+                reasoning = msg.get("reasoning_content") or msg.get("reasoning")
+                logger.warning(
+                    f"Vision answer empty: model={model} finish_reason={finish} "
+                    f"message_keys={list(msg)} reasoning_chars={len(reasoning or '')} "
+                    f"usage={data.get('usage')}"
+                )
+                if finish == "length" and reasoning:
+                    return {"success": False, "error": (
+                        "Vision model spent the whole token budget thinking and "
+                        "gave no answer (finish_reason=length). Set Thinking OFF "
+                        "for this model in /models."
+                    )}
+                return {"success": False, "error": (
+                    f"Vision model returned an empty answer (finish_reason={finish})"
+                )}
 
         except httpx.TimeoutException:
             return {"success": False, "error": "Timeout"}
-        except (KeyError, IndexError):
-            return {"success": False, "error": "Unexpected response format"}
         except Exception as e:
             return {"success": False, "error": str(e)}
 
