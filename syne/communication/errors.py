@@ -103,8 +103,15 @@ def classify_error(e: Exception, model: str = "", access_level: str = "public") 
     if (access_level or "").lower() not in _PRIVILEGED_LEVELS:
         return GENERIC_ERROR_MESSAGE
 
-    tag = f"[{model}] " if model else ""
-    text = f"⚠️ {tag}{type(e).__name__}: {_humanize(redact_secrets(str(e)))}"
+    from ..abilities.base import AbilityError
+    if isinstance(e, AbilityError):
+        # The failure came from an ability (e.g. the vision provider), not
+        # from the chat model: name the ability and its model instead.
+        tag = f"[{e.tag}] " if e.tag else ""
+        text = f"⚠️ {tag}{_humanize(redact_secrets(str(e)))}"
+    else:
+        tag = f"[{model}] " if model else ""
+        text = f"⚠️ {tag}{type(e).__name__}: {_humanize(redact_secrets(str(e)))}"
     if len(text) > _MAX_RAW_LEN:
         text = text[:_MAX_RAW_LEN] + _TRUNC_SUFFIX
     return text

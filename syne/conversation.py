@@ -3822,8 +3822,9 @@ class Conversation:
                 if not getattr(registered, 'deps_ensured', False):
                     dep_ok, dep_msg = await registered.instance.ensure_dependencies()
                     if not dep_ok:
-                        raise RuntimeError(
-                            f"Ability '{registered.name}' dependencies not ready: {dep_msg}"
+                        from .abilities.base import AbilityError
+                        raise AbilityError(
+                            registered.name, f"dependencies not ready: {dep_msg}"
                         )
                     registered.deps_ensured = True
                     if dep_msg:
@@ -3833,10 +3834,24 @@ class Conversation:
                 # ability's input (e.g. office ignores PDFs); exception =
                 # failed. A failure propagates unchanged and ends the turn —
                 # no other ability or model takes over.
-                result_text = await registered.instance.pre_process(
-                    input_type, input_data, ability_prompt,
-                    config=registered.config,
-                )
+                try:
+                    result_text = await registered.instance.pre_process(
+                        input_type, input_data, ability_prompt,
+                        config=registered.config,
+                    )
+                except EmbeddingUnavailableError:
+                    raise
+                except Exception as e:
+                    # v1.23.54: the error must name the ability that failed,
+                    # not the chat model (which never ran this turn).
+                    from .abilities.base import AbilityError
+                    if isinstance(e, AbilityError):
+                        if not e.ability:
+                            e.ability = registered.name
+                        raise
+                    raise AbilityError(
+                        registered.name, f"{type(e).__name__}: {e}"
+                    ) from e
                 if result_text:
                     logger.info(
                         f"{spec['label']} via ability '{registered.name}': "

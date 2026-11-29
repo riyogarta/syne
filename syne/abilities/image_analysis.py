@@ -13,7 +13,7 @@ import logging
 import httpx
 from typing import Optional
 
-from .base import Ability
+from .base import Ability, AbilityError
 
 logger = logging.getLogger("syne.abilities.image_analysis")
 
@@ -92,7 +92,8 @@ class ImageAnalysisAbility(Ability):
             # A photo that failed is a failure of the request — reported
             # as-is, never silently dropped.
             if failed:
-                raise RuntimeError("\n".join(failed))
+                raise AbilityError(self.name, "\n".join(failed),
+                                   source=await self._source_label(config))
             return "\n\n".join(parts)
 
         # Single-image path (unchanged).
@@ -107,7 +108,28 @@ class ImageAnalysisAbility(Ability):
 
         if result.get("success"):
             return result["result"]
-        raise RuntimeError(result.get("error") or "Image analysis returned no result")
+        raise AbilityError(
+            self.name, result.get("error") or "Image analysis returned no result",
+            source=await self._source_label(config),
+        )
+
+    async def _source_label(self, config: Optional[dict]) -> str:
+        """Label of the /vision model for error messages, e.g.
+        "Vision API Together Qwen, Qwen/Qwen3.5-9B". Only read on failure;
+        never raises."""
+        try:
+            cfg = config or await self._load_config_from_db()
+            key = (cfg or {}).get("model_key", "")
+            if not key:
+                return ""
+            entry, _ = await self._resolve_model_entry(key)
+        except Exception:
+            return ""
+        if not entry:
+            return key
+        label = entry.get("label") or key
+        model = entry.get("model_id") or ""
+        return f"{label}, {model}" if model and model != label else label
 
     async def execute(self, params: dict, context: dict) -> dict:
         image_url = params.get("image_url", "")

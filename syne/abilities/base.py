@@ -6,6 +6,30 @@ from pathlib import Path
 from typing import Optional
 
 
+class AbilityError(RuntimeError):
+    """An ability failed while pre-processing input (image, audio, document).
+
+    Carries WHICH ability (and, when the ability knows it, which model or
+    service) failed, so the user-facing error names that source instead of
+    the chat model: a 503 from the vision provider used to be shown as
+    "[anthropic+ollama] RuntimeError: HTTP 503" (v1.23.54).
+
+    Subclass of RuntimeError so existing ``except RuntimeError`` callers and
+    tests keep working.
+    """
+
+    def __init__(self, ability: str, message: str, source: str = ""):
+        super().__init__(message)
+        self.ability = ability or ""
+        self.source = source or ""
+
+    @property
+    def tag(self) -> str:
+        if self.ability and self.source:
+            return f"{self.ability}: {self.source}"
+        return self.ability or self.source
+
+
 def _get_workspace_root() -> str:
     """Return the workspace root directory (project_root/workspace/)."""
     project_root = str(Path(__file__).resolve().parent.parent.parent)
