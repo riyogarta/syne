@@ -57,6 +57,41 @@ def list_drivers() -> list[str]:
     return list(_DRIVER_MAP.keys())
 
 
+_DRIVER_PROVIDER = {
+    "google_cca": "google",
+    "vertex": "vertex",
+    "codex": "codex",
+    "xai": "xai",
+    "anthropic": "anthropic",
+    "ollama": "ollama",
+    "together": "together",
+}
+
+
+def provider_from_base_url(base_url: str) -> str:
+    """Provider name of an OpenAI-compatible endpoint, from its base_url."""
+    u = (base_url or "").lower()
+    if "groq.com" in u:
+        return "groq"
+    if "together" in u:
+        return "together"
+    if "openrouter" in u:
+        return "openrouter"
+    return "openai"
+
+
+def provider_for_entry(entry: dict) -> str:
+    """Provider name (anthropic, openai, together, ollama, ...) of a /models
+    entry, for error messages. Never raises."""
+    entry = entry or {}
+    driver = entry.get("driver") or ""
+    if driver == "openai_compat":
+        return provider_from_base_url(entry.get("base_url") or "https://api.openai.com/v1")
+    if driver == "others":
+        return entry.get("provider_name") or "others"
+    return _DRIVER_PROVIDER.get(driver, driver)
+
+
 async def create_provider(model_entry: dict) -> LLMProvider:
     """Instantiate a provider from a model registry entry and apply the
     entry's optional ``capabilities`` overrides (see provider.CAPABILITY_SCHEMA).
@@ -73,6 +108,13 @@ async def create_provider(model_entry: dict) -> LLMProvider:
         )
     if caps:
         provider.capabilities = caps
+    # v1.23.55: error messages name the /models entry (label), not just the
+    # driver, e.g. "[API Claude 5.5 (anthropic, claude-opus-5-5)]".
+    try:
+        provider.entry_label = model_entry.get("label") or ""
+        provider.entry_key = model_entry.get("key") or ""
+    except Exception:
+        pass
     return provider
 
 
@@ -218,14 +260,7 @@ async def _create_provider_raw(model_entry: dict) -> LLMProvider:
                 f"Set {credential_key} in config or corresponding env var."
             )
 
-        # Determine provider name from base_url
-        provider_name = "openai"
-        if "groq.com" in base_url:
-            provider_name = "groq"
-        elif "together" in base_url:
-            provider_name = "together"
-        elif "openrouter" in base_url:
-            provider_name = "openrouter"
+        provider_name = provider_from_base_url(base_url)
 
         return OpenAIProvider(
             api_key=api_key,

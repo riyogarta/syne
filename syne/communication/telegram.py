@@ -25,6 +25,7 @@ from telegram.ext import (
 
 from ..agent import SyneAgent
 from .tags import parse_reply_tag, parse_react_tags
+from .errors import model_tag
 from .turns import edit_marker
 from .registry import CHANNEL_TELEGRAM, register_channel, unregister_channel
 from .outbound import strip_server_paths, extract_media, extract_all_media, split_message, process_outbound
@@ -831,7 +832,7 @@ class TelegramChannel:
                 try:
                     _conv = self.agent.conversations._active.get(f"telegram:{chat_id}")
                     if _conv:
-                        _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                        _model = model_tag(_conv.provider)
                 except Exception:
                     pass
                 await self.app.bot.send_message(chat_id, _classify_error(e, model=_model, access_level=access_level))
@@ -1084,7 +1085,7 @@ class TelegramChannel:
                     try:
                         _conv = self.agent.conversations._active.get(f"telegram:{chat.id}")
                         if _conv:
-                            _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                            _model = model_tag(_conv.provider)
                     except Exception:
                         pass
                     _tag = f"[{_model}] " if _model else ""
@@ -1128,7 +1129,7 @@ class TelegramChannel:
                     _key = f"telegram:{chat.id}"
                     _conv = self.agent.conversations._active.get(_key)
                     if _conv:
-                        _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                        _model = model_tag(_conv.provider)
                 except Exception:
                     pass
                 await update.message.reply_text(_classify_error(
@@ -1686,7 +1687,7 @@ class TelegramChannel:
                 try:
                     _conv = self.agent.conversations._active.get(f"telegram:{chat.id}")
                     if _conv:
-                        _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                        _model = model_tag(_conv.provider)
                 except Exception:
                     pass
                 await update.message.reply_text(_classify_error(
@@ -1957,7 +1958,7 @@ class TelegramChannel:
                 try:
                     _conv = self.agent.conversations._active.get(f"telegram:{chat.id}")
                     if _conv:
-                        _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                        _model = model_tag(_conv.provider)
                 except Exception:
                     pass
                 await update.message.reply_text(_classify_error(
@@ -2094,7 +2095,7 @@ class TelegramChannel:
                 try:
                     _conv = self.agent.conversations._active.get(f"telegram:{chat.id}")
                     if _conv:
-                        _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                        _model = model_tag(_conv.provider)
                 except Exception:
                     pass
                 await update.message.reply_text(_classify_error(
@@ -2266,7 +2267,7 @@ class TelegramChannel:
                 try:
                     _conv = self.agent.conversations._active.get(f"telegram:{chat.id}")
                     if _conv:
-                        _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                        _model = model_tag(_conv.provider)
                 except Exception:
                     pass
                 await update.message.reply_text(_classify_error(
@@ -2375,7 +2376,7 @@ class TelegramChannel:
                 try:
                     _conv = self.agent.conversations._active.get(f"telegram:{chat.id}")
                     if _conv:
-                        _model = getattr(_conv.provider, 'model_id', '') or _conv.provider.name
+                        _model = model_tag(_conv.provider)
                 except Exception:
                     pass
                 await update.message.reply_text(_classify_error(

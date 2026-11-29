@@ -2080,13 +2080,8 @@ class Conversation:
                         exc_info=True,
                     )
                     if await self._delete_last_user_message():
-                        from .communication.errors import classify_error
-                        _model = ""
-                        try:
-                            _model = (getattr(self.provider, "model_id", "")
-                                      or getattr(self.provider, "name", "") or "")
-                        except Exception:
-                            pass
+                        from .communication.errors import classify_error, model_tag
+                        _model = model_tag(self.provider)
                         _access = self.user.get("access_level", "public")
                         if self._inb() and self._inb().sender_access:
                             _access = self._inb().sender_access

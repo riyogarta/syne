@@ -89,6 +89,42 @@ def _humanize(text: str) -> str:
     return out
 
 
+def format_model_tag(label: str, provider: str, model: str) -> str:
+    """"API Claude 5.5 (anthropic, claude-opus-5-5)"; parts that are empty
+    are left out."""
+    inner = ", ".join(x for x in (provider, model) if x)
+    if label and inner:
+        return f"{label} ({inner})"
+    return label or inner
+
+
+def model_tag(provider) -> str:
+    """Tag naming the chat model that failed, for classify_error(model=...).
+
+    v1.23.55: the old tag was provider.name, which for a HybridProvider is
+    "<chat>+<embedding>" (e.g. "anthropic+ollama"): it named the embedding
+    provider too and never the model. Never raises.
+    """
+    try:
+        if provider is None:
+            return ""
+        from ..llm.hybrid import HybridProvider
+        from ..llm.unavailable import UnavailableProvider
+        p = provider
+        if isinstance(p, HybridProvider):
+            p = p._chat
+        if isinstance(p, UnavailableProvider):
+            label = getattr(p, "_label", "") or ""
+            return f"{label} (failed to load)" if label else "chat model (failed to load)"
+        return format_model_tag(
+            getattr(p, "entry_label", "") or "",
+            getattr(p, "name", "") or "",
+            getattr(p, "chat_model", "") or "",
+        )
+    except Exception:
+        return ""
+
+
 def classify_error(e: Exception, model: str = "", access_level: str = "public") -> str:
     """Build the user-facing error message for an exception.
 

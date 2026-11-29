@@ -111,6 +111,7 @@ from .formatting import markdown_to_whatsapp
 from .inbound import InboundContext, build_user_context_prefix, load_group_settings
 from .outbound import extract_all_media, process_outbound, safe_upload_name, split_message
 from .tags import parse_reply_tag
+from .errors import model_tag
 from .registry import (
     CHANNEL_TELEGRAM,
     CHANNEL_WHATSAPP,
@@ -1731,7 +1732,7 @@ class WhatsAppChannel:
             try:
                 _conv = self.agent.conversations._active.get(f"whatsapp:{chat_jid}")
                 if _conv:
-                    _model = getattr(_conv.provider, "model_id", "") or _conv.provider.name
+                    _model = model_tag(_conv.provider)
             except Exception:
                 pass
             await self.send_response(

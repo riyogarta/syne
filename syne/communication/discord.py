@@ -44,6 +44,7 @@ import discord
 
 from ..agent import SyneAgent
 from .tags import parse_reply_tag, parse_react_tags
+from .errors import model_tag
 from .turns import TurnTracker, edit_marker
 from .outbound import (
     extract_all_media,
@@ -1211,7 +1212,7 @@ class DiscordChannel:
             try:
                 _conv = self.agent.conversations._active.get(f"discord:{inbound.chat_id}")
                 if _conv:
-                    _model = getattr(_conv.provider, "model_id", "") or _conv.provider.name
+                    _model = model_tag(_conv.provider)
             except Exception:
                 pass
             await self._safe_send(

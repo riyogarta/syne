@@ -14,9 +14,9 @@ from syne.conversation import Conversation
 def test_ability_error_tag_replaces_chat_model():
     e = AbilityError("image_analysis",
                      'HTTP 503: { "error": {"message": "Service unavailable"} }',
-                     source="Vision API Together Qwen, Qwen/Qwen3.5-9B")
+                     source="Vision API Together Qwen (together, Qwen/Qwen3.5-9B)")
     msg = classify_error(e, model="anthropic+ollama", access_level="owner")
-    assert msg == ("⚠️ [image_analysis: Vision API Together Qwen, Qwen/Qwen3.5-9B] "
+    assert msg == ("⚠️ [image_analysis: Vision API Together Qwen (together, Qwen/Qwen3.5-9B)] "
                    "HTTP 503: Service unavailable")
     assert "anthropic" not in msg
 
@@ -45,7 +45,8 @@ def test_image_analysis_raises_ability_error_with_label(monkeypatch):
         return {"success": False, "error": "HTTP 503: Service unavailable"}
 
     async def fake_entry(self, key):
-        return ({"label": "Vision API Together Qwen", "model_id": "Qwen/Qwen3.5-9B"}, "k")
+        return ({"label": "Vision API Together Qwen", "model_id": "Qwen/Qwen3.5-9B",
+                 "driver": "openai_compat", "base_url": "https://api.together.xyz/v1"}, "k")
 
     monkeypatch.setattr(ia.ImageAnalysisAbility, "execute", fake_execute)
     monkeypatch.setattr(ia.ImageAnalysisAbility, "_resolve_model_entry", fake_entry)
@@ -53,11 +54,11 @@ def test_image_analysis_raises_ability_error_with_label(monkeypatch):
     with pytest.raises(AbilityError) as ei:
         asyncio.run(ab.pre_process("image", {"base64": "AA"}, "", config={"model_key": "m"}))
     assert ei.value.ability == "image_analysis"
-    assert ei.value.source == "Vision API Together Qwen, Qwen/Qwen3.5-9B"
+    assert ei.value.source == "Vision API Together Qwen (together, Qwen/Qwen3.5-9B)"
     with pytest.raises(AbilityError) as ei2:
         asyncio.run(ab.pre_process("images", [{"base64": "AA"}], "", config={"model_key": "m"}))
     assert "HTTP 503" in str(ei2.value)
-    assert ei2.value.source.endswith("Qwen/Qwen3.5-9B")
+    assert "Qwen/Qwen3.5-9B" in ei2.value.source
 
 
 class _Inst:

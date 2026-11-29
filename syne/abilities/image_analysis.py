@@ -127,9 +127,14 @@ class ImageAnalysisAbility(Ability):
             return ""
         if not entry:
             return key
-        label = entry.get("label") or key
-        model = entry.get("model_id") or ""
-        return f"{label}, {model}" if model and model != label else label
+        try:
+            from ..llm.drivers import provider_for_entry
+            from ..communication.errors import format_model_tag
+            return format_model_tag(entry.get("label") or key,
+                                    provider_for_entry(entry),
+                                    entry.get("model_id") or "")
+        except Exception:
+            return entry.get("label") or key
 
     async def execute(self, params: dict, context: dict) -> dict:
         image_url = params.get("image_url", "")
