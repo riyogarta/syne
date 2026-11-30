@@ -345,6 +345,9 @@ class Conversation:
         self._turn_untrusted: bool = False
         # Per-turn instrumentation + memory budget state. See _ts_begin.
         self._ts: Optional[dict] = None
+        # Tool calls of this turn for the rule checker (syne/tool_trace.py).
+        self._tool_trace: list = []
+        self._tool_trace_carry: Optional[list] = None
 
     @staticmethod
     def _detect_untrusted(user_message, message_metadata) -> bool:
@@ -1174,6 +1177,7 @@ class Conversation:
                 "trimmed": ts["trimmed"],
                 "violations": ts["violations"],
                 "rewrites": ts.get("rewrites"),
+                "tool_trace": ts.get("tool_trace"),
             }
             te, us, la = stats["tokens_est"], stats["usage"], stats["latency"]
             ju = stats["judge_usage"]
@@ -1820,6 +1824,13 @@ class Conversation:
         # action guard in _chat_inner does not flag the summary as fake.
         self._tool_ran_via_bypass = True
         try:
+            from . import tool_trace as _tt
+            self._tool_trace_carry = [_tt.entry(
+                pending_tool, dict(pending_args or {}), result_str,
+                ok=not str(result_str).lstrip().startswith("Error"))]
+        except Exception:
+            self._tool_trace_carry = None
+        try:
             llm_response = await self._chat_inner(user_message, message_metadata=None)
             if llm_response:
                 _has_marker = "[[CONSENT_BUTTONS:hash=" in llm_response
@@ -2118,6 +2129,10 @@ class Conversation:
     async def _chat_inner(self, user_message: str, message_metadata: Optional[dict] = None) -> str:
         """Inner chat logic. Wrapped by chat() with try/finally for _processing flag."""
         await self._ts_begin()
+        # A consent-bypass continuation carries the approved call that ran
+        # just before this turn opened.
+        self._tool_trace = list(getattr(self, "_tool_trace_carry", None) or [])
+        self._tool_trace_carry = None
 
         # ═══════════════════════════════════════════════════════════════
         # ABILITY-FIRST PRE-PROCESSING
@@ -2789,6 +2804,10 @@ class Conversation:
         from .rule_checker import check_response as _rc
         from .rule_checker import record_judge_usage as _judge_usage
 
+        from . import tool_trace as _tt
+        trace_text, trace_stats = _tt.render(getattr(self, "_tool_trace", None))
+        _tt.note_stats(self, trace_stats)
+
         _jsink: list = []
         with _judge_usage(_jsink):
             verdict = await _rc(
@@ -2801,6 +2820,7 @@ class Conversation:
                 judge=setup["judge"],
                 tools_ran=tools_ran,
                 time_context=self._last_time_context,
+                tool_trace=trace_text,
                 timeout=setup["timeout"],
             )
         self._ts_note_judge("rule_check", attempt, _jsink)
@@ -3101,6 +3121,7 @@ class Conversation:
         Token usage is accumulated across all rounds.
         """
         from .tools.loop_detection import ToolLoopDetector
+        from . import tool_trace as _tool_trace
 
         # Set owner-DM context for file_ops security bypass.
         # Owner identity is platform-verified (Telegram ID), not message content.
@@ -3198,6 +3219,10 @@ class Conversation:
                         if skip_id:
                             skip_meta["tool_call_id"] = skip_id
                         skip_msg = "Skipped: tool loop detected"
+                        try:
+                            _tool_trace.record(self, skip_name, {}, skip_msg)
+                        except Exception:
+                            pass
                         await self.save_message("tool", skip_msg, metadata=skip_meta)
                         context.append(ChatMessage(role="tool", content=skip_msg, metadata=skip_meta))
                     loop_stuck = True
@@ -3463,6 +3488,12 @@ class Conversation:
 
             for i, result in enumerate(results):
                 name, args, tool_call_id, loop_record = parsed_calls[i]
+
+                try:
+                    _tool_trace.record(self, name, args, result,
+                                       queued=i in _queued_indices)
+                except Exception as _te:
+                    logger.debug(f"tool trace: record failed: {_te}")
 
                 # Record result for loop detection
                 detector.record_result(loop_record, result.content)

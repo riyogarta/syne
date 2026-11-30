@@ -1,0 +1,198 @@
+"""Tool trace for the rule checker (Riyo, 30 Nov 2026).
+
+The rule checker used to see only the draft, the user message, a yes/no
+"a tool ran" flag and the time block. Rules about HOW an answer was built
+(search every collection first, cite only what a search returned, do not
+claim an action that did not run) could not be judged. This module keeps a
+compact record of every tool call in the turn and renders it for the
+checker. The checker is still a model; nothing here decides a verdict.
+
+Per call: tool name, status, result count, the agent's own arguments that
+matter (query, categories, URL host) and a few source labels. Status:
+
+- ok      ran and returned something
+- empty   ran, 0 results
+- error   failed, refused or blocked: nothing was done
+- held    waiting for the user's approval (consent gate or queued): NOT run
+- skipped not run (tool loop detected)
+
+External text is reduced to hostnames, and every field is flattened to one
+short line, so a search result cannot carry instructions to the checker.
+
+Limits: MAX_CALLS calls and MAX_CHARS characters. Retrieval calls
+(RETRIEVAL) are kept first; the rest is summarised as "N more calls".
+Size per turn goes to turn_stats["tool_trace"].
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from typing import Optional
+from urllib.parse import urlparse
+
+MAX_CALLS = 30
+MAX_CHARS = 1500
+MAX_SOURCES = 3
+RETRIEVAL = ("memory_search", "history_search", "web_search", "fetch_url")
+
+_CONSENT_MARK = "[[CONSENT_BUTTONS:hash="
+_PENDING_BLOCK = "\u26d4 BLOCKED: a prior action is still pending"
+_ERROR_PREFIXES = ("Error", "\u26d4", "Cancelled")
+_MEM_HIT = re.compile(r"^- \[id=\d+\] \[([^\]]+)\](?: \[[^\]]*\])? (.*)$")
+_WEB_HIT = re.compile(r"^\d+\. \*\*")
+_WEB_URL = re.compile(r"^\s+(https?://\S+)")
+_EXIT = re.compile(r"exit_code:\s*(\d+)")
+
+
+def _clean(value, limit: int) -> str:
+    s = re.sub(r"[`<>\r\n\t]+", " ", str(value or ""))
+    s = re.sub(r"\s+", " ", s).strip()
+    return s if len(s) <= limit else s[: limit - 1] + "..."
+
+
+def _host(url) -> str:
+    try:
+        return _clean(urlparse(str(url)).hostname or "", 60)
+    except Exception:
+        return ""
+
+
+def _args_text(name: str, args: dict) -> str:
+    args = args if isinstance(args, dict) else {}
+    if name == "memory_search":
+        cats = args.get("categories") or []
+        if isinstance(cats, str):
+            cats = [cats]
+        cat = ",".join(_clean(c, 30) for c in cats) if cats else "(all)"
+        return f'categories={cat} query="{_clean(args.get("query"), 60)}"'
+    if name == "history_search":
+        return f'query="{_clean(args.get("query"), 60)}"'
+    if name == "web_search":
+        return f'query="{_clean(args.get("query"), 60)}"'
+    if name == "fetch_url":
+        return f"host={_host(args.get('url'))}"
+    return ""
+
+
+def entry(name: str, args: Optional[dict], content, ok: bool = True,
+          queued: bool = False) -> dict:
+    """One trace entry from a finished (or held) call."""
+    text = str(content or "")
+    head = text.lstrip()
+    count: Optional[int] = None
+    sources: list = []
+
+    if name == "memory_search":
+        hits = [m for m in (_MEM_HIT.match(l) for l in text.splitlines()) if m]
+        count = len(hits)
+        sources = [f"{_clean(m.group(1), 20)}: {_clean(m.group(2), 50)}"
+                   for m in hits[:MAX_SOURCES]]
+    elif name == "web_search":
+        if head.startswith("No results found"):
+            count = 0
+        else:
+            lines = text.splitlines()
+            count = sum(1 for l in lines if _WEB_HIT.match(l))
+            hosts = []
+            for l in lines:
+                m = _WEB_URL.match(l)
+                if m and (h := _host(m.group(1))) and h not in hosts:
+                    hosts.append(h)
+            sources = hosts[:MAX_SOURCES]
+    elif name == "history_search":
+        try:
+            count = int(json.loads(text).get("returned"))
+        except Exception:
+            count = None
+    elif name == "fetch_url":
+        h = _host((args or {}).get("url"))
+        sources = [h] if h else []
+
+    if queued or _CONSENT_MARK in text or head.startswith(_PENDING_BLOCK):
+        status = "held"
+    elif head.startswith("Skipped: tool loop"):
+        status = "skipped"
+    elif not ok or head.startswith(_ERROR_PREFIXES):
+        status = "error"
+    elif name in ("shell", "exec") and (m := _EXIT.search(text)) and m.group(1) != "0":
+        status = "error"
+    elif count == 0 or not head or head.startswith("No relevant memories found"):
+        status = "empty"
+    else:
+        status = "ok"
+    if status in ("held", "skipped", "error"):
+        count, sources = None, []
+
+    return {"name": _clean(name, 40), "status": status, "count": count,
+            "args": _args_text(name, args or {}), "sources": sources}
+
+
+def record(conv, name: str, args, result, queued: bool = False) -> None:
+    """Append one call to conv._tool_trace (a ToolResult or a plain string)."""
+    trace = getattr(conv, "_tool_trace", None)
+    if not isinstance(trace, list):
+        return
+    trace.append(entry(name, args, getattr(result, "content", result),
+                       ok=getattr(result, "ok", True), queued=queued))
+
+
+def _line(no: int, e: dict) -> str:
+    st = e["status"]
+    if e.get("count") is not None:
+        st += f", {e['count']} results"
+    out = f"{no}. {e['name']} [{st}]"
+    if e.get("args"):
+        out += f" {e['args']}"
+    if e.get("sources"):
+        out += " sources: " + " | ".join(e["sources"])
+    return out
+
+
+def render(trace) -> tuple[str, dict]:
+    """(text for the checker, size stats). Empty trace -> ("", stats)."""
+    trace = list(trace or [])
+    by_status = dict(Counter(e.get("status", "?") for e in trace))
+    if not trace:
+        return "", {"calls": 0, "shown": 0, "chars": 0, "truncated": False,
+                    "status": by_status}
+
+    lines = {i: _line(i + 1, e) for i, e in enumerate(trace)}
+    order = ([i for i, e in enumerate(trace) if e["name"] in RETRIEVAL]
+             + [i for i, e in enumerate(trace) if e["name"] not in RETRIEVAL])
+    chosen, used = set(), 0
+    for i in order:
+        if len(chosen) >= MAX_CALLS:
+            break
+        cost = len(lines[i]) + 1
+        if used + cost > MAX_CHARS:
+            continue
+        chosen.add(i)
+        used += cost
+
+    out = [lines[i] for i in sorted(chosen)]
+    dropped = [trace[i]["name"] for i in range(len(trace)) if i not in chosen]
+    if dropped:
+        names = ", ".join(f"{n} x{c}" for n, c in Counter(dropped).most_common())
+        out.append(f"... and {len(dropped)} more calls not shown: {_clean(names, 200)}")
+    text = "\n".join(out)
+    return text, {"calls": len(trace), "shown": len(chosen), "chars": len(text),
+                  "truncated": bool(dropped), "status": by_status}
+
+
+def note_stats(conv, stats: dict) -> None:
+    """turn_stats["tool_trace"]: size of the last summary sent, the largest,
+    and how many checker calls carried it. Never raises."""
+    ts = getattr(conv, "_ts", None)
+    if not isinstance(ts, dict):
+        return
+    try:
+        prev = ts.get("tool_trace") or {}
+        ts["tool_trace"] = {
+            **stats,
+            "checks": int(prev.get("checks", 0)) + 1,
+            "chars_max": max(int(prev.get("chars_max", 0)), int(stats.get("chars", 0))),
+        }
+    except Exception:
+        pass
