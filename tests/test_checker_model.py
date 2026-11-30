@@ -99,11 +99,8 @@ async def _run(monkeypatch, cfg, judge=None):
 
     from syne.conversation import Conversation
     fake, resp = _fake_conv()
-    out = await Conversation._rule_check_and_maybe_regenerate(
-        fake, response=resp, context=[], tool_schemas=None, access_level="owner",
-        chat_kwargs={}, user_message="pesan",
-    )
-    assert out is resp
+    setup = await Conversation._rule_checker_setup(fake)
+    await Conversation._rule_check_once(fake, setup, resp.content, "pesan", True, 1)
     return rc.call_args.kwargs, bj, fake
 
 

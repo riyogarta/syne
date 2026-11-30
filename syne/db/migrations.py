@@ -1358,7 +1358,13 @@ async def _m48_memory_guard_max_retries(conn) -> None:
     refreshes the memory.guard_enabled description.
     """
     from ..memory_guard import DEFAULTS
-    value, desc = DEFAULTS["memory.guard_max_retries"]
+    # The key left DEFAULTS in v1.23.56 (migration 70 deletes it); seeded
+    # here as before so the migration chain still runs on old installs.
+    value, desc = 2, (
+        "How many times the memory guard asks the main model to rewrite a "
+        "draft that conflicts with stored memories. Superseded by "
+        "security.rewrite_budget."
+    )
     await conn.execute(
         "INSERT INTO config (key, value, description) VALUES ($1, $2::jsonb, $3) "
         "ON CONFLICT (key) DO NOTHING",
@@ -1840,6 +1846,37 @@ async def _m69_drop_kg_daily_limit(conn) -> None:
     await conn.execute("DELETE FROM config WHERE key = 'kg.extract_daily_limit'")
 
 
+async def _m70_shared_rewrite_budget(conn) -> None:
+    """v1.23.56 (Riyo, 30 Nov 2026). Idempotent.
+
+    The rule checker and the memory guard share one rewrite budget per reply
+    (security.rewrite_budget, default 10) instead of their own retry counts.
+    Seeds the new key, deletes security.rule_checker_max_retries and
+    memory.guard_max_retries, refreshes the two descriptions that named them.
+    """
+    from ..memory_guard import DEFAULTS
+    from ..rule_checker import (
+        REWRITE_BUDGET_DEFAULT, REWRITE_BUDGET_DESC, RULE_CHECKER_ENABLED_DESC,
+    )
+    await conn.execute(
+        "INSERT INTO config (key, value, description) VALUES ($1, $2::jsonb, $3) "
+        "ON CONFLICT (key) DO NOTHING",
+        "security.rewrite_budget", json.dumps(REWRITE_BUDGET_DEFAULT), REWRITE_BUDGET_DESC,
+    )
+    await conn.execute(
+        "DELETE FROM config WHERE key IN "
+        "('security.rule_checker_max_retries', 'memory.guard_max_retries')"
+    )
+    await conn.execute(
+        "UPDATE config SET description = $1 WHERE key = 'security.rule_checker_enabled'",
+        RULE_CHECKER_ENABLED_DESC,
+    )
+    await conn.execute(
+        "UPDATE config SET description = $1 WHERE key = 'memory.guard_enabled'",
+        DEFAULTS["memory.guard_enabled"][1],
+    )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1910,6 +1947,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (67, _m67_kg_entity_accounts, "transactional"),
     (68, _m68_hnsw_dims_guard, "transactional"),
     (69, _m69_drop_kg_daily_limit, "transactional"),
+    (70, _m70_shared_rewrite_budget, "transactional"),
 ]
 
 

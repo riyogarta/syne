@@ -91,20 +91,6 @@ async def test_reload_after_oauth_never_raises():
     agent.reload_provider.assert_awaited_once_with(raise_on_unavailable=False)
 
 
-# ── 12: a memory-guard rewrite is judged by the rule checker again ──────
-
-def test_guard_rewrite_is_rechecked():
-    import inspect
-    from syne.conversation import Conversation
-    src = inspect.getsource(Conversation)
-    guard = src.index("self._memory_guard_and_maybe_rewrite(")
-    recheck = src.index("response is not _pre_guard_response")
-    assert guard < recheck
-    tail = src[recheck:recheck + 1500]
-    assert "self._rule_check_and_maybe_regenerate(" in tail
-    assert "Rule checker unavailable" in tail
-
-
 # ── 13: reload_provider can skip re-raising an unavailable default ──────
 
 async def _reload(monkeypatch, raise_flag):

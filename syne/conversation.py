@@ -1173,6 +1173,7 @@ class Conversation:
                 },
                 "trimmed": ts["trimmed"],
                 "violations": ts["violations"],
+                "rewrites": ts.get("rewrites"),
             }
             te, us, la = stats["tokens_est"], stats["usage"], stats["latency"]
             ju = stats["judge_usage"]
@@ -2336,42 +2337,16 @@ class Conversation:
         # replaces the old standalone regex/LLM phantom guard — one mechanism,
         # preventive (rule is in the system prompt) + detective (checker).
 
-        # ─── Rule-checker: verify draft against hard rules before send ─────
-        # Runs a cheap second-pass LLM (evaluator model) that reads the draft
-        # + every hard rule and either OKs it, flags a violation, or errors.
-        # On violation we ask the main LLM to rewrite (max N retries); on
-        # error we fail-open with a warning so the user knows the check
-        # didn't run. Skipped when a pending consent will overwrite this
-        # response anyway (line ~1441 replaces it with the canonical Yes/No
-        # prompt regardless).
-        #
-        # HARD RULE for this block: it must never break the main response
-        # path. If anything inside raises for any reason (a bug in the
-        # checker, a driver exception my try/except missed, an unexpected
-        # response shape), we log the full traceback and continue with the
-        # original response untouched. The whole point of the checker is
-        # to gate what reaches the user — it must not become a NEW way to
-        # not reach the user.
-        try:
-            from .db.models import get_config as _gc_rc
-            _rule_check_enabled_raw = await _gc_rc("security.rule_checker_enabled", True)
-        except Exception:
-            _rule_check_enabled_raw = True
-        if isinstance(_rule_check_enabled_raw, str):
-            _rule_check_enabled = _rule_check_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
-        else:
-            _rule_check_enabled = bool(_rule_check_enabled_raw)
-
-        _draft_text_for_check = (response.content or "").strip()
-        _has_pending_consent = bool(getattr(self, "_pending_consent_hash", ""))
-
-        if (
-            _rule_check_enabled
-            and _draft_text_for_check
-            and not _has_pending_consent
-        ):
+        # ─── Verification loop (Riyo, 30 Nov 2026) ──────────────────────────
+        # Rule checker, then memory guard, with ONE shared rewrite budget
+        # (security.rewrite_budget, default 10). A rewrite from any step goes
+        # back to the rule checker, so what is sent passed every step that
+        # ran. Skipped when a pending consent will replace this response.
+        # It must never break the main response path: on a crash the draft
+        # is sent as is and the traceback is logged.
+        if (response.content or "").strip() and not getattr(self, "_pending_consent_hash", ""):
             try:
-                response = await self._rule_check_and_maybe_regenerate(
+                response = await self._verify_and_rewrite(
                     response=response,
                     context=context,
                     tool_schemas=tool_schemas,
@@ -2381,75 +2356,7 @@ class Conversation:
                     tools_ran=tools_ran_this_turn,
                 )
             except Exception:
-                # HARD RULE: the checker must never break the main response
-                # path. Log the full traceback so we can diagnose, then
-                # continue with the LLM's original response untouched.
-                logger.exception("Rule checker crashed — sending original response as-is")
-
-        # ─── Memory guard: draft vs stored decisions (Riyo, 15 Nov 2026) ───
-        # Recall above is driven by the user's message only, so a topic the
-        # assistant raises itself never pulls in the memories about it. The
-        # guard embeds the DRAFT, judges it against the closest guarded
-        # memories (decision / preference / lesson) and rewrites once on a
-        # conflict. Code-enforced: it runs whether or not the model "means"
-        # to check. Fail-open, same contract as the rule checker.
-        _pre_guard_response = response
-        self._guard_ran_tools = False
-        if (response.content or "").strip() and not getattr(self, "_pending_consent_hash", ""):
-            try:
-                response = await self._memory_guard_and_maybe_rewrite(
-                    response=response,
-                    context=context,
-                    tool_schemas=tool_schemas,
-                    access_level=access_level,
-                    chat_kwargs=chat_kwargs,
-                    user_message=user_message,
-                )
-            except Exception:
-                logger.exception("Memory guard crashed — sending response as-is")
-
-        # ─── Re-check a guard rewrite against the hard rules ───────────────
-        # The guard runs AFTER the rule checker. A rewrite is a brand-new
-        # draft: it was never judged against the hard rules, and any
-        # "⚠️ [Rule checker …]" tag on the old draft is gone. Judge the
-        # rewrite again so what is sent is always the checked text, with
-        # its own tag when the check did not pass.
-        # tools_ran also counts tools the guard rewrite itself ran, so a
-        # rewrite that summarises its own tool call is not judged a phantom
-        # action. A regeneration by THIS re-check is not guarded again, on
-        # purpose: guard -> checker -> guard could loop.
-        if (
-            response is not _pre_guard_response
-            and _rule_check_enabled
-            and (response.content or "").strip()
-            and not getattr(self, "_pending_consent_hash", "")
-        ):
-            try:
-                response = await self._rule_check_and_maybe_regenerate(
-                    response=response,
-                    context=context,
-                    tool_schemas=tool_schemas,
-                    access_level=access_level,
-                    chat_kwargs=chat_kwargs,
-                    user_message=user_message,
-                    tools_ran=tools_ran_this_turn or self._guard_ran_tools,
-                )
-            except Exception:
-                logger.exception("Rule checker crashed on guard rewrite — tagging response")
-                response = ChatResponse(
-                    content=(
-                        "⚠️ [Rule checker unavailable — response sent unevaluated]\n\n"
-                        f"{response.content or ''}"
-                    ),
-                    model=response.model,
-                    input_tokens=response.input_tokens,
-                    output_tokens=response.output_tokens,
-                    tool_calls=response.tool_calls,
-                    thinking=response.thinking,
-                    stop_reason=response.stop_reason,
-                    cache_read_tokens=response.cache_read_tokens,
-                    cache_write_tokens=response.cache_write_tokens,
-                )
+                logger.exception("Verification loop crashed — sending response as-is")
 
         # Save assistant response, with this turn's instrumentation
         _turn_stats = self._ts_finish()
@@ -2759,41 +2666,40 @@ class Conversation:
             return ToolResult(prompt or "", ok=True)
         return None
 
-    @_keeps_lock_alive
-    async def _rule_check_and_maybe_regenerate(
-        self,
-        response: ChatResponse,
-        context: list[ChatMessage],
-        tool_schemas: Optional[list[dict]],
-        access_level: str,
-        chat_kwargs: dict,
-        user_message: str,
-        tools_ran: bool = True,
-    ) -> ChatResponse:
-        """Run the hard-rule checker against a draft; regenerate on violation.
+    def _ts_note_rewrites(self, stats: dict) -> None:
+        """Record the turn's rewrite-loop summary in turn_stats. Never raises."""
+        ts = getattr(self, "_ts", None)
+        if ts is None:
+            return
+        try:
+            ts["rewrites"] = {**stats, "triggers": list(stats.get("triggers") or [])}
+        except Exception as e:
+            logger.debug(f"turn_stats: note_rewrites failed: {e}")
 
-        Returns the possibly-modified response. Never raises — the caller
-        wraps the whole call in its own try/except that fails-open on any
-        unexpected exception with a logged traceback.
-        """
-        from .rule_checker import check_response as _rc, VerdictState as _RCState
-        from .rule_checker import record_judge_usage as _judge_usage
+    async def _rule_checker_setup(self) -> Optional[dict]:
+        """Rule-checker settings for this turn, or None when the checker is
+        off or there are no hard rules."""
         from .db.models import get_rules as _get_rules, get_config
+
+        try:
+            raw = await get_config("security.rule_checker_enabled", True)
+        except Exception:
+            raw = True
+        if isinstance(raw, str):
+            enabled = raw.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            enabled = bool(raw)
+        if not enabled:
+            return None
 
         try:
             hard_rules = [r for r in await _get_rules() if r.get("severity") == "hard"]
         except Exception as e:
             logger.warning(f"Rule checker setup failed: {type(e).__name__}: {e}")
-            return response
+            return None
 
         if not hard_rules:
-            return response
-
-        try:
-            max_retries = int(await get_config("security.rule_checker_max_retries", 2))
-        except Exception:
-            max_retries = 2
-        max_retries = max(0, min(5, max_retries))  # sanity clamp
+            return None
 
         # Per-call ceiling for the checker LLM, applied to BOTH drivers
         # (Ollama evaluator and main provider). Ships at 120s so slow local
@@ -2868,114 +2774,244 @@ class Conversation:
                     f"(chat model={getattr(self.provider, 'chat_model', '?')})"
                 )
 
-        current = response
-        checker_warning = None
+        return {
+            "hard_rules": hard_rules,
+            "eval_driver": eval_driver,
+            "eval_model": eval_model,
+            "provider": checker_provider,
+            "judge": checker_judge,
+            "timeout": checker_timeout,
+        }
 
-        for attempt in range(max_retries + 1):
-            _jsink: list = []
-            with _judge_usage(_jsink):
-                verdict = await _rc(
-                    draft=current.content or "",
-                    user_message=user_message,
-                    hard_rules=hard_rules,
-                    evaluator_driver=eval_driver,
-                    evaluator_model=eval_model,
-                    provider=checker_provider,
-                    judge=checker_judge,
-                    tools_ran=tools_ran,
-                    time_context=self._last_time_context,
-                    timeout=checker_timeout,
-                )
-            self._ts_note_judge("rule_check", attempt + 1, _jsink)
-            if verdict.state == _RCState.CLEAN:
-                logger.info(
-                    f"Rule checker: CLEAN (attempt {attempt + 1}/{max_retries + 1})"
-                )
-                break
-            if verdict.state == _RCState.ERROR:
-                logger.warning(f"Rule checker ERROR: {verdict.reason}")
-                checker_warning = (
-                    "⚠️ [Rule checker unavailable — response sent unevaluated]"
-                )
-                break
-            # VIOLATED
-            logger.warning(
-                f"Rule checker: VIOLATED {verdict.violated} — "
-                f"{verdict.reason} (attempt {attempt + 1}/{max_retries + 1})"
+    async def _rule_check_once(self, setup: dict, draft: str, user_message: str,
+                               tools_ran: bool, attempt: int):
+        """One rule-checker verdict on a draft (no rewrite)."""
+        from .rule_checker import check_response as _rc
+        from .rule_checker import record_judge_usage as _judge_usage
+
+        _jsink: list = []
+        with _judge_usage(_jsink):
+            verdict = await _rc(
+                draft=draft,
+                user_message=user_message,
+                hard_rules=setup["hard_rules"],
+                evaluator_driver=setup["eval_driver"],
+                evaluator_model=setup["eval_model"],
+                provider=setup["provider"],
+                judge=setup["judge"],
+                tools_ran=tools_ran,
+                time_context=self._last_time_context,
+                timeout=setup["timeout"],
             )
-            if attempt >= max_retries:
-                checker_warning = (
-                    "⚠️ [Rule checker exhausted retries — response may "
-                    f"violate: {', '.join(verdict.violated)}]"
+        self._ts_note_judge("rule_check", attempt, _jsink)
+        return verdict
+
+    async def _memory_guard_setup(self) -> Optional[dict]:
+        """Memory-guard settings and judge for this turn, or None when the
+        guard is off or its judge cannot be built (memory.guard_model, empty =
+        the DEFAULT model, never this chat's override)."""
+        from . import memory_guard as _mg
+        from .db.models import get_config as _gc_mg
+
+        cfg = await _mg.load_config(_gc_mg)
+        if not cfg["enabled"]:
+            return None
+        default_provider = getattr(self._mgr, "provider", None) if self._mgr else None
+        if default_provider is None:
+            default_provider = self.provider
+        judge = await _mg.build_judge(
+            cfg["model"], default_provider=default_provider, get_config=_gc_mg,
+        )
+        if judge is None:
+            return None
+        return {"cfg": cfg, "judge": judge}
+
+    async def _memory_guard_once(self, setup: dict, draft: str, user_message: str,
+                                 access_level: str, attempt: int):
+        """One memory-guard verdict on a draft (no rewrite). None = no verdict."""
+        from . import memory_guard as _mg
+        from .rule_checker import record_judge_usage as _judge_usage
+
+        _jsink: list = []
+        with _judge_usage(_jsink):
+            result = await _mg.check_draft(
+                draft=draft,
+                user_message=user_message,
+                embed=self.memory.provider.embed,
+                judge=setup["judge"],
+                exclude_ids=list(getattr(self, "_last_recalled_memory_ids", []) or []),
+                access_level=access_level,
+                cfg=setup["cfg"],
+                user_id=(getattr(self, "user", None) or {}).get("id"),
+            )
+        self._ts_note_judge("memory_guard_judge", attempt, _jsink)
+        return result
+
+    @_keeps_lock_alive
+    async def _verify_and_rewrite(
+        self,
+        response: ChatResponse,
+        context: list,
+        tool_schemas: Optional[list],
+        access_level: str,
+        chat_kwargs: dict,
+        user_message: str,
+        tools_ran: bool = True,
+    ) -> ChatResponse:
+        """Rule checker + memory guard with one shared rewrite budget.
+
+        Riyo, 30 Nov 2026. Each round judges the draft with the rule checker,
+        then the memory guard. The first step that fails rewrites the draft
+        with its reason and the rewrite starts again at the rule checker, so
+        the sent draft passed every step that ran. security.rewrite_budget
+        (default 10, clamped 0-20) caps the rewrites of the whole turn; when
+        it runs out the last draft is sent with a warning tag.
+
+        turn_stats["rewrites"] = {budget, used, triggers, outcome}. outcome:
+        clean, exhausted, checker_error (the checker failed, reply tagged
+        "unavailable"), rewrite_failed, rewrite_empty, consent (a rewrite left
+        a consent prompt pending), skipped (both steps off).
+        """
+        from . import memory_guard as _mg
+        from .db.models import get_config
+        from .rule_checker import REWRITE_BUDGET_DEFAULT, VerdictState as _RCState
+
+        try:
+            budget = int(await get_config("security.rewrite_budget", REWRITE_BUDGET_DEFAULT))
+        except Exception:
+            budget = REWRITE_BUDGET_DEFAULT
+        budget = max(0, min(20, budget))
+        stats = {"budget": budget, "used": 0, "triggers": [], "outcome": "clean"}
+
+        try:
+            rc_setup = await self._rule_checker_setup()
+        except Exception:
+            logger.exception("Rule checker setup crashed — rule check skipped this turn")
+            rc_setup = None
+        try:
+            mg_setup = await self._memory_guard_setup()
+        except Exception:
+            logger.exception("Memory guard setup crashed — guard skipped this turn")
+            mg_setup = None
+        if rc_setup is None and mg_setup is None:
+            stats["outcome"] = "skipped"
+            self._ts_note_rewrites(stats)
+            return response
+
+        current = response
+        warnings: list = []
+        attempt = 0
+        while True:
+            attempt += 1
+            draft = current.content or ""
+            failed = None  # (phase, nudge, what failed)
+
+            if rc_setup is not None:
+                verdict = await self._rule_check_once(
+                    rc_setup, draft, user_message, tools_ran, attempt,
+                )
+                if verdict.state == _RCState.ERROR:
+                    logger.warning(f"Rule checker ERROR: {verdict.reason}")
+                    warnings.append(
+                        "⚠️ [Rule checker unavailable — response sent unevaluated]"
+                    )
+                    stats["outcome"] = "checker_error"
+                    rc_setup = None
+                elif verdict.state == _RCState.VIOLATED:
+                    logger.warning(
+                        f"Rule checker: VIOLATED {verdict.violated} — {verdict.reason} "
+                        f"(round {attempt}, rewrites {stats['used']}/{budget})"
+                    )
+                    failed = (
+                        "rule_check",
+                        f"Your previous draft violated hard rule(s): "
+                        f"{', '.join(verdict.violated)}.\n"
+                        f"Reason: {verdict.reason}\n"
+                        "Rewrite your response to comply. If a rule "
+                        "requires calling a tool (e.g. verify a date), "
+                        "call that tool first. Do not repeat the violation.",
+                        ", ".join(verdict.violated),
+                    )
+                else:
+                    logger.info(f"Rule checker: CLEAN (round {attempt})")
+
+            if failed is None and mg_setup is not None:
+                result = await self._memory_guard_once(
+                    mg_setup, draft, user_message, access_level, attempt,
+                )
+                if result is not None and result.conflict:
+                    logger.warning(
+                        f"Memory guard: CONFLICT {result.memory_ids} "
+                        f"(round {attempt}, rewrites {stats['used']}/{budget})"
+                    )
+                    failed = (
+                        "memory_guard",
+                        _mg.build_nudge(result),
+                        f"memories {result.memory_ids}",
+                    )
+
+            if failed is None:
+                break
+            phase, nudge, what = failed
+            if stats["used"] >= budget:
+                stats["outcome"] = "exhausted"
+                warnings.append(
+                    f"⚠️ [Rewrite budget exhausted ({budget}) — response may violate: {what}]"
                 )
                 break
-            # Build nudge and regenerate. We rebuild context each round
-            # from the base so retries don't accumulate stale drafts.
+
+            stats["used"] += 1
+            stats["triggers"].append(phase)
+            # Rebuilt from the base context each round so rewrites do not
+            # accumulate stale drafts.
             retry_ctx = list(context)
-            retry_ctx.append(ChatMessage(
-                role="assistant", content=current.content or "",
-            ))
-            retry_ctx.append(ChatMessage(
-                role="user",
-                content=(
-                    f"Your previous draft violated hard rule(s): "
-                    f"{', '.join(verdict.violated)}.\n"
-                    f"Reason: {verdict.reason}\n"
-                    "Rewrite your response to comply. If a rule "
-                    "requires calling a tool (e.g. verify a date), "
-                    "call that tool first. Do not repeat the violation."
-                ),
-            ))
+            retry_ctx.append(ChatMessage(role="assistant", content=draft))
+            retry_ctx.append(ChatMessage(role="user", content=nudge))
             try:
                 new_resp = await self._llm_call(
-                    "rule_retry",
+                    "rule_retry" if phase == "rule_check" else "memory_guard_retry",
                     messages=retry_ctx,
                     tools=tool_schemas if tool_schemas else None,
-                    stream_callbacks=None,  # retry never streams
+                    stream_callbacks=None,  # a rewrite never streams
                     **chat_kwargs,
                 )
                 if new_resp.tool_calls:
                     new_resp = await self._handle_tool_calls(
                         new_resp, retry_ctx, access_level, tool_schemas,
                     )
-                    # A retry that actually ran tools makes the NEXT checker
-                    # pass a POST-tool one: the redraft may legitimately
-                    # summarise what just executed. Leaving tools_ran frozen
-                    # at its pre-loop value made the checker judge that honest
-                    # summary as NO_PHANTOM_ACTION — i.e. the retry nudge
-                    # ("call that tool first") punished its own instruction,
-                    # burning the remaining budget on an unwinnable draft.
-                    # Consent-held / queued calls did NOT execute, so a gate
-                    # left pending must NOT flip the flag.
+                    # A rewrite that ran tools may summarise them: the next
+                    # check is a post-tool one (NO_PHANTOM_ACTION). Calls held
+                    # by the consent gate did not run.
                     if not getattr(self, "_pending_consent_hash", ""):
                         tools_ran = True
-                if not (new_resp.content or "").strip() and not new_resp.tool_calls:
-                    # A redraft that came back empty (thinking-only, e.g.
-                    # stop_reason=max_tokens) must not replace a real draft:
-                    # check_rules passes an empty draft as CLEAN and the
-                    # channel would send "No response received" instead.
-                    logger.warning(
-                        "Rule checker retry returned empty "
-                        f"(stop_reason={getattr(new_resp, 'stop_reason', None)!r}) "
-                        "- keeping previous draft"
-                    )
-                    checker_warning = (
-                        "⚠️ [Rule checker retry returned empty — response sent as-is]"
-                    )
-                    break
-                current = new_resp
-            except Exception as retry_err:
-                logger.warning(
-                    f"Rule checker retry failed: {type(retry_err).__name__}: {retry_err}"
-                )
-                checker_warning = (
-                    "⚠️ [Rule checker retry failed — response sent as-is]"
-                )
+            except Exception as e:
+                logger.warning(f"Rewrite ({phase}) failed: {type(e).__name__}: {e}")
+                stats["outcome"] = "rewrite_failed"
+                warnings.append("⚠️ [Rewrite failed — response sent as-is]")
                 break
+            if getattr(self, "_pending_consent_hash", ""):
+                current = new_resp
+                stats["outcome"] = "consent"
+                break
+            if not (new_resp.content or "").strip():
+                logger.warning(
+                    f"Rewrite ({phase}) returned empty "
+                    f"(stop_reason={getattr(new_resp, 'stop_reason', None)!r}) "
+                    "- keeping previous draft"
+                )
+                stats["outcome"] = "rewrite_empty"
+                warnings.append("⚠️ [Rewrite returned empty — response sent as-is]")
+                break
+            current = new_resp
 
-        if checker_warning:
+        logger.info(
+            f"Rewrite loop: outcome={stats['outcome']} "
+            f"rewrites={stats['used']}/{budget} triggers={stats['triggers']}"
+        )
+        self._ts_note_rewrites(stats)
+        if warnings:
             current = ChatResponse(
-                content=f"{checker_warning}\n\n{current.content or ''}",
+                content="\n".join(warnings) + "\n\n" + (current.content or ""),
                 model=current.model,
                 input_tokens=current.input_tokens,
                 output_tokens=current.output_tokens,
@@ -2985,106 +3021,6 @@ class Conversation:
                 cache_read_tokens=current.cache_read_tokens,
                 cache_write_tokens=current.cache_write_tokens,
             )
-        return current
-
-    @_keeps_lock_alive
-    async def _memory_guard_and_maybe_rewrite(
-        self,
-        response: ChatResponse,
-        context: list,
-        tool_schemas: Optional[list],
-        access_level: str,
-        chat_kwargs: dict,
-        user_message: str,
-    ) -> ChatResponse:
-        """Check the draft against stored memories; rewrite on conflict.
-
-        Every rewrite is judged again, up to memory.guard_max_retries
-        rewrites (default 2, clamped 0-5), like the rule checker. If the
-        last draft still conflicts it is sent as is and logged.
-
-        Judged by memory.guard_model (picked in /guard). Empty = the DEFAULT
-        model (manager provider), not this chat's override, like the rule
-        checker. Returns the draft unchanged when the guard is off, the judge
-        cannot be built, nothing is found, the judge cannot decide, or the
-        rewrite is empty.
-        """
-        from . import memory_guard as _mg
-        from .db.models import get_config as _gc_mg
-        from .rule_checker import record_judge_usage as _judge_usage
-
-        cfg = await _mg.load_config(_gc_mg)
-        if not cfg["enabled"]:
-            return response
-
-        default_provider = getattr(self._mgr, "provider", None) if self._mgr else None
-        if default_provider is None:
-            default_provider = self.provider
-        judge = await _mg.build_judge(
-            cfg["model"], default_provider=default_provider, get_config=_gc_mg,
-        )
-        if judge is None:
-            return response
-
-        max_retries = cfg.get("max_retries", 2)
-        exclude_ids = list(getattr(self, "_last_recalled_memory_ids", []) or [])
-        current = response
-        for attempt in range(max_retries + 1):
-            _jsink: list = []
-            with _judge_usage(_jsink):
-                result = await _mg.check_draft(
-                    draft=current.content or "",
-                    user_message=user_message,
-                    embed=self.memory.provider.embed,
-                    judge=judge,
-                    exclude_ids=exclude_ids,
-                    access_level=access_level,
-                    cfg=cfg,
-                    user_id=(getattr(self, "user", None) or {}).get("id"),
-                )
-            self._ts_note_judge("memory_guard_judge", attempt + 1, _jsink)
-            if result is None or not result.conflict:
-                if attempt:
-                    logger.info(
-                        f"Memory guard: rewrite accepted (attempt {attempt + 1}/{max_retries + 1})"
-                    )
-                return current
-            logger.warning(
-                f"Memory guard: CONFLICT {result.memory_ids} "
-                f"(attempt {attempt + 1}/{max_retries + 1})"
-            )
-            if attempt >= max_retries:
-                logger.warning(
-                    f"Memory guard: retries exhausted — sending last draft, "
-                    f"still conflicts with {result.memory_ids}"
-                )
-                return current
-
-            # Rebuild from the base context each round so retries do not
-            # accumulate stale drafts (same as the rule checker).
-            retry_ctx = list(context)
-            retry_ctx.append(ChatMessage(role="assistant", content=current.content or ""))
-            retry_ctx.append(ChatMessage(role="user", content=_mg.build_nudge(result)))
-            new_resp = await self._llm_call(
-                "memory_guard_retry",
-                messages=retry_ctx,
-                tools=tool_schemas if tool_schemas else None,
-                stream_callbacks=None,
-                **chat_kwargs,
-            )
-            if new_resp.tool_calls:
-                self._guard_ran_tools = True
-                new_resp = await self._handle_tool_calls(
-                    new_resp, retry_ctx, access_level, tool_schemas,
-                )
-            if not (new_resp.content or "").strip():
-                logger.warning("Memory guard: rewrite came back empty — keeping previous draft")
-                return current
-            logger.info(
-                f"Memory guard: draft rewritten for memories {result.memory_ids} "
-                f"(rewrite {attempt + 1}/{max_retries})"
-            )
-            current = new_resp
         return current
 
     async def _handle_tool_calls(

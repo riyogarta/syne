@@ -52,6 +52,24 @@ DRIVER_CONFIG_DESC = (
 )
 
 
+# Shared rewrite budget of the rule checker + memory guard (Riyo, 30 Nov 2026).
+REWRITE_BUDGET_DEFAULT = 10
+REWRITE_BUDGET_DESC = (
+    "How many rewrites one reply may use in total, shared by the rule checker and "
+    "the memory guard. Every rewrite goes back to the rule checker, then the guard, "
+    "so the sent reply passed every check that ran. 0 = check only, no rewrite. "
+    "Clamped 0-20. When it runs out the last draft is sent with a warning tag. "
+    "Usage per reply is stored in messages.metadata turn_stats.rewrites "
+    "(budget, used, triggers, outcome)."
+)
+RULE_CHECKER_ENABLED_DESC = (
+    "When true, every final assistant response is run through a checker model "
+    "against the hard rules before being sent. Violations trigger a rewrite "
+    "(shared budget security.rewrite_budget); checker errors fail-open with a "
+    "warning tag prepended."
+)
+
+
 class VerdictState(str, Enum):
     CLEAN = "clean"      # draft passes; send it
     VIOLATED = "violated"  # draft breaks 1+ hard rules; regenerate

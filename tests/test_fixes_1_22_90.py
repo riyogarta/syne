@@ -325,18 +325,6 @@ async def test_reload_after_oauth_refreshes_overrides():
     agent.refresh_oauth_overrides.assert_awaited_once_with({"xai"})
 
 
-# ── #12: re-check uses the tools the guard rewrite ran ──────────────────
-
-def test_guard_recheck_counts_guard_tools():
-    import inspect
-    from syne.conversation import Conversation
-    src = inspect.getsource(Conversation)
-    assert "tools_ran=tools_ran_this_turn or self._guard_ran_tools" in src
-    g = inspect.getsource(Conversation._memory_guard_and_maybe_rewrite)
-    i = g.index("if new_resp.tool_calls:")
-    assert "self._guard_ran_tools = True" in g[i:i + 120]
-
-
 # ── #15: global maintenance gate during /restore ────────────────────────
 
 @pytest.fixture

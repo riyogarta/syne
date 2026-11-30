@@ -3988,7 +3988,7 @@ Or just send me a message!"""
         models = await get_config("provider.models", []) or []
         active_key = await get_config("provider.active_model", "")
 
-        # Same precedence as Conversation._rule_check_and_maybe_regenerate:
+        # Same precedence as Conversation._rule_checker_setup:
         # disabled wins; any driver other than "provider" runs the evaluator.
         if not enabled:
             active = "off"

@@ -1043,20 +1043,19 @@ ON CONFLICT (key) DO NOTHING;
 -- Runs the evaluator model against every final assistant draft; violations trigger
 -- a rewrite (bounded), errors fail-open with a warning tag prepended to the reply.
 INSERT INTO config (key, value, description) VALUES
-    ('security.rule_checker_enabled', 'true', 'When true, every final assistant response is run through a checker model against the hard rules before being sent. Violations trigger a rewrite (up to security.rule_checker_max_retries); checker errors fail-open with a warning tag prepended.'),
-    ('security.rule_checker_max_retries', '2', 'How many times the rule checker will ask the LLM to rewrite a violating draft. 0 = one-shot check only (no rewrite); default 2 = up to 3 total drafts before giving up and sending with a warning.'),
+    ('security.rule_checker_enabled', 'true', 'When true, every final assistant response is run through a checker model against the hard rules before being sent. Violations trigger a rewrite (shared budget security.rewrite_budget); checker errors fail-open with a warning tag prepended.'),
+    ('security.rewrite_budget', '10', 'How many rewrites one reply may use in total, shared by the rule checker and the memory guard. Every rewrite goes back to the rule checker, then the guard, so the sent reply passed every check that ran. 0 = check only, no rewrite. Clamped 0-20. When it runs out the last draft is sent with a warning tag. Usage per reply is stored in messages.metadata turn_stats.rewrites (budget, used, triggers, outcome).'),
     ('security.rule_checker_driver', '"provider"', 'Which model powers the rule checker. "provider" (default) = a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. "evaluator" = the model under memory.evaluator_driver + memory.evaluator_model (e.g. qwen3:0.6b via Ollama). Owner switches this via /checker.')
 ON CONFLICT (key) DO NOTHING;
 
 -- memory.guard_* — final draft checked against stored decisions/preferences/lessons
 INSERT INTO config (key, value, description) VALUES
-    ('memory.guard_enabled', 'true', 'Memory guard on/off. When true, every final draft is embedded and checked against the closest stored memories in memory.guard_categories that were not already recalled this turn; the judge model decides whether the draft conflicts with them. A conflict triggers a rewrite, and every rewrite is judged again, up to memory.guard_max_retries rewrites. Fail-open. Set via /guard.'),
+    ('memory.guard_enabled', 'true', 'Memory guard on/off. When true, every final draft is embedded and checked against the closest stored memories in memory.guard_categories that were not already recalled this turn; the judge model decides whether the draft conflicts with them. A conflict triggers a rewrite, and every rewrite is judged again, up to security.rewrite_budget rewrites shared with the rule checker. Fail-open. Set via /guard.'),
     ('memory.guard_model', '""', 'Model that judges drafts for the memory guard: a key from /models (provider.models). Empty = the default model (provider.active_model). An Ollama entry is called directly on its base_url. A key that is missing or cannot be built skips the check. Set via /guard.'),
     ('memory.guard_categories', '["decision", "preference", "lesson"]', 'Memory categories the memory guard checks a draft against.'),
     ('memory.guard_limit', '5', 'Max memories the memory guard sends to the judge per draft.'),
     ('memory.guard_min_similarity', '0.5', 'Minimum cosine similarity between the draft and a memory for that memory to be judged. Lower = more memories judged.'),
-    ('memory.guard_timeout', '30', 'Max seconds for one memory-guard judge call (clamped 5-120). On timeout the draft is sent unchanged.'),
-    ('memory.guard_max_retries', '2', 'How many times the memory guard asks the main model to rewrite a draft that conflicts with stored memories. Every rewrite is judged again. 0 = check only, no rewrite; default 2 = up to 3 drafts in total. Clamped 0-5. If the last draft still conflicts it is sent as is and logged.')
+    ('memory.guard_timeout', '30', 'Max seconds for one memory-guard judge call (clamped 5-120). On timeout the draft is sent unchanged.')
 ON CONFLICT (key) DO NOTHING;
 
 -- security.consent_* — ya/yes confirmation gate for destructive (op=x) tool calls
@@ -1064,8 +1063,8 @@ INSERT INTO config (key, value, description) VALUES
     ('security.consent_enabled', 'true', 'Master switch for the consent gate on op=x tool calls. When true, destructive tools (exec, file_write, memory_delete, update_*, etc.) prompt "balas ya" before running. Set false to disable the whole gate.'),
     ('security.consent_ttl_seconds', '600', 'How long an approved consent stays cached (seconds). Default 600 = 10 min. The next identical call within this window skips the prompt.'),
     ('security.consent_mode', '"sliding"', 'TTL mode: "sliding" refreshes the clock on every reuse (active work keeps its grant alive), "fixed" expires from the original grant time regardless of reuse.'),
-    ('security.rule_checker_enabled', 'true', 'When true, every final assistant response is run through a checker model against the hard rules before being sent. Violations trigger a rewrite (up to security.rule_checker_max_retries); checker errors fail-open with a warning tag prepended.'),
-    ('security.rule_checker_max_retries', '2', 'How many times the rule checker will ask the LLM to rewrite a violating draft. 0 = one-shot check only (no rewrite); default 2 = up to 3 total drafts before giving up and sending with a warning.'),
+    ('security.rule_checker_enabled', 'true', 'When true, every final assistant response is run through a checker model against the hard rules before being sent. Violations trigger a rewrite (shared budget security.rewrite_budget); checker errors fail-open with a warning tag prepended.'),
+    ('security.rewrite_budget', '10', 'How many rewrites one reply may use in total, shared by the rule checker and the memory guard. Every rewrite goes back to the rule checker, then the guard, so the sent reply passed every check that ran. 0 = check only, no rewrite. Clamped 0-20. When it runs out the last draft is sent with a warning tag. Usage per reply is stored in messages.metadata turn_stats.rewrites (budget, used, triggers, outcome).'),
     ('security.rule_checker_driver', '"provider"', 'Which model powers the rule checker. "provider" (default) = a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. "evaluator" = the model under memory.evaluator_driver + memory.evaluator_model (e.g. qwen3:0.6b via Ollama). Owner switches this via /checker.')
 ON CONFLICT (key) DO NOTHING;
 

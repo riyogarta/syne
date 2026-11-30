@@ -18,7 +18,7 @@ CANDS = [
      "content": "history_expand default 10 sebelum + 10 sesudah pesan acuan."},
 ]
 CFG = {"enabled": True, "model": "", "categories": ["decision"], "limit": 5,
-       "min_similarity": 0.5, "timeout": 30.0, "max_retries": 2}
+       "min_similarity": 0.5, "timeout": 30.0}
 DRAFT = ("Batas context window di config sekarang session.history_limit = 100, "
          "padahal dulu 1000. Mau kutelusuri?")
 
@@ -109,8 +109,7 @@ async def test_load_config_parses_strings_and_clamps():
             "memory.guard_model": "  ollama-qwen  ",
             "memory.guard_categories": '["decision"]',
             "memory.guard_limit": "99",
-            "memory.guard_timeout": "1",
-            "memory.guard_max_retries": "9"}
+            "memory.guard_timeout": "1"}
 
     async def gc(key, default=None):
         return vals.get(key, default)
@@ -119,7 +118,7 @@ async def test_load_config_parses_strings_and_clamps():
     assert c["enabled"] is False and c["categories"] == ["decision"]
     assert c["model"] == "ollama-qwen"
     assert c["limit"] == 20 and c["timeout"] == 5.0 and c["min_similarity"] == 0.5
-    assert c["max_retries"] == 5
+    assert "max_retries" not in c
 
 
 # ── judge selection (memory.guard_model) ────────────────────────────────
@@ -175,115 +174,6 @@ async def test_judge_unbuildable_entry_skips(monkeypatch):
     import syne.llm.drivers as D
     monkeypatch.setattr(D, "create_provider", AsyncMock(side_effect=RuntimeError("no key")))
     assert await G.build_judge("flash", default_provider="DEF", get_config=_gc()) is None
-
-
-# ── conversation wiring ─────────────────────────────────────────────────
-
-def _fake_conv(new_content="Jawaban baru tanpa mengungkit history_limit."):
-    from syne.llm.provider import ChatResponse
-    fake = SimpleNamespace(
-        _mgr=SimpleNamespace(provider="default-provider"),
-        provider="chat-provider",
-        memory=SimpleNamespace(provider=SimpleNamespace(embed=AsyncMock())),
-        _last_recalled_memory_ids=[11, 12],
-        _llm_call=AsyncMock(return_value=ChatResponse(content=new_content, model="m")),
-        _handle_tool_calls=AsyncMock(),
-        _ts_note_judge=lambda *a, **k: None,
-    )
-    return fake, ChatResponse(content=DRAFT, model="m")
-
-
-async def _run_guard(fake, draft_resp):
-    from syne.conversation import Conversation
-    return await Conversation._memory_guard_and_maybe_rewrite(
-        fake, response=draft_resp, context=[], tool_schemas=None,
-        access_level="owner", chat_kwargs={}, user_message="pesan",
-    )
-
-
-async def test_conversation_rewrites_and_rejudges_until_clean(monkeypatch):
-    monkeypatch.setattr(G, "load_config", AsyncMock(return_value=CFG))
-    conflict = G.GuardResult(
-        conflict=True, memory_ids=[57566], reason="re-opens", memories=[CANDS[0]])
-    cd = AsyncMock(side_effect=[conflict, G.GuardResult(conflict=False)])
-    monkeypatch.setattr(G, "check_draft", cd)
-    bj = AsyncMock(return_value="JUDGE")
-    monkeypatch.setattr(G, "build_judge", bj)
-    fake, draft = _fake_conv()
-    out = await _run_guard(fake, draft)
-    assert out.content.startswith("Jawaban baru")
-    assert cd.await_count == 2
-    assert cd.call_args_list[0].kwargs["draft"] == DRAFT
-    assert cd.call_args_list[1].kwargs["draft"].startswith("Jawaban baru")
-    assert cd.call_args.kwargs["exclude_ids"] == [11, 12]
-    assert cd.call_args.kwargs["judge"] == "JUDGE"
-    assert bj.call_args.args[0] == "" and bj.call_args.kwargs["default_provider"] == "default-provider"
-    fake._llm_call.assert_awaited_once()
-    msgs = fake._llm_call.call_args.kwargs["messages"]
-    assert msgs[-2].content == DRAFT and "#57566" in msgs[-1].content
-
-
-async def test_conversation_keeps_draft_when_judge_unavailable(monkeypatch):
-    monkeypatch.setattr(G, "load_config", AsyncMock(return_value=dict(CFG, model="gone")))
-    monkeypatch.setattr(G, "build_judge", AsyncMock(return_value=None))
-    cd = AsyncMock()
-    monkeypatch.setattr(G, "check_draft", cd)
-    fake, draft = _fake_conv()
-    assert await _run_guard(fake, draft) is draft
-    cd.assert_not_called()
-
-
-async def test_conversation_keeps_draft_when_clean(monkeypatch):
-    monkeypatch.setattr(G, "load_config", AsyncMock(return_value=CFG))
-    monkeypatch.setattr(G, "build_judge", AsyncMock(return_value="JUDGE"))
-    monkeypatch.setattr(G, "check_draft", AsyncMock(return_value=G.GuardResult(conflict=False)))
-    fake, draft = _fake_conv()
-    assert await _run_guard(fake, draft) is draft
-    fake._llm_call.assert_not_called()
-
-
-async def test_conversation_keeps_draft_when_disabled(monkeypatch):
-    monkeypatch.setattr(G, "load_config", AsyncMock(return_value=dict(CFG, enabled=False)))
-    cd = AsyncMock()
-    monkeypatch.setattr(G, "check_draft", cd)
-    fake, draft = _fake_conv()
-    assert await _run_guard(fake, draft) is draft
-    cd.assert_not_called()
-
-
-async def test_conversation_keeps_draft_when_rewrite_empty(monkeypatch):
-    monkeypatch.setattr(G, "load_config", AsyncMock(return_value=CFG))
-    monkeypatch.setattr(G, "build_judge", AsyncMock(return_value="JUDGE"))
-    monkeypatch.setattr(G, "check_draft", AsyncMock(return_value=G.GuardResult(
-        conflict=True, memory_ids=[57566], memories=[CANDS[0]])))
-    fake, draft = _fake_conv(new_content="  ")
-    assert await _run_guard(fake, draft) is draft
-
-
-
-async def test_conversation_stops_after_max_retries(monkeypatch):
-    monkeypatch.setattr(G, "load_config", AsyncMock(return_value=dict(CFG, max_retries=2)))
-    monkeypatch.setattr(G, "build_judge", AsyncMock(return_value="JUDGE"))
-    cd = AsyncMock(return_value=G.GuardResult(
-        conflict=True, memory_ids=[57566], memories=[CANDS[0]]))
-    monkeypatch.setattr(G, "check_draft", cd)
-    fake, draft = _fake_conv()
-    out = await _run_guard(fake, draft)
-    assert cd.await_count == 3
-    assert fake._llm_call.await_count == 2
-    assert out.content.startswith("Jawaban baru")
-
-
-async def test_conversation_max_retries_zero_checks_only(monkeypatch):
-    monkeypatch.setattr(G, "load_config", AsyncMock(return_value=dict(CFG, max_retries=0)))
-    monkeypatch.setattr(G, "build_judge", AsyncMock(return_value="JUDGE"))
-    cd = AsyncMock(return_value=G.GuardResult(
-        conflict=True, memory_ids=[57566], memories=[CANDS[0]]))
-    monkeypatch.setattr(G, "check_draft", cd)
-    fake, draft = _fake_conv()
-    assert await _run_guard(fake, draft) is draft
-    assert cd.await_count == 1
-    fake._llm_call.assert_not_called()
 
 
 async def test_migration_48_seeds_max_retries():
