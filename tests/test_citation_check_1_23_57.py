@@ -75,6 +75,16 @@ def test_mark_unverified_once():
     assert CC.mark_unverified(s, ["QS 2:300"]) == s
 
 
+def test_mark_unverified_not_prefix_of_longer_ref():
+    s = CC.mark_unverified("Lihat QS 2:300, juga QS 2:30.", ["QS 2:30"])
+    assert s == "Lihat QS 2:300, juga QS 2:30 [unverified]."
+
+
+def test_mark_unverified_not_start_of_range():
+    s = CC.mark_unverified("Lihat QS 2:30-35, juga QS 2:30.", ["QS 2:30"])
+    assert s == "Lihat QS 2:30-35, juga QS 2:30 [unverified]."
+
+
 def test_nudge_names_reason():
     n = CC.build_nudge(CC.CitationResult(failed=[("QS 2:300", "ayah_out_of_range")]))
     assert "QS 2:300" in n and "does not exist" in n and "backticks" in n

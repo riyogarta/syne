@@ -138,6 +138,8 @@ def mark_unverified(text: str, raws: Iterable[str]) -> str:
     """Tag each failed reference in text with MARK (used when the budget is spent)."""
     out = text or ""
     for raw in sorted(set(raws), key=len, reverse=True):
-        out = re.sub(re.escape(raw) + r"(?!\s*" + re.escape(MARK) + ")",
+        # (?!\d): "QS 2:30" must not match the start of "QS 2:300";
+        # (?!\s*[-\u2013]\s*\d): nor the start of the range "QS 2:30-35".
+        out = re.sub(re.escape(raw) + r"(?!\d)(?!\s*[-\u2013]\s*\d)(?!\s*" + re.escape(MARK) + ")",
                      lambda m: f"{m.group(0)} {MARK}", out)
     return out
