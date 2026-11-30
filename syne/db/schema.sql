@@ -1058,6 +1058,11 @@ INSERT INTO config (key, value, description) VALUES
     ('memory.guard_timeout', '30', 'Max seconds for one memory-guard judge call (clamped 5-120). On timeout the draft is sent unchanged.')
 ON CONFLICT (key) DO NOTHING;
 
+-- citation.enabled - citation check on/off (/citation)
+INSERT INTO config (key, value, description) VALUES
+    ('citation.enabled', 'true', 'Citation check on/off (first step of the rewrite loop, no LLM). When true, references in a draft that match a link target in kg.ref_sources are checked against the KG; a bad reference in a complete target triggers a rewrite from security.rewrite_budget. Turn off only for evaluation (capstone ablation). Set via /citation.')
+ON CONFLICT (key) DO NOTHING;
+
 -- security.consent_* — ya/yes confirmation gate for destructive (op=x) tool calls
 INSERT INTO config (key, value, description) VALUES
     ('security.consent_enabled', 'true', 'Master switch for the consent gate on op=x tool calls. When true, destructive tools (exec, file_write, memory_delete, update_*, etc.) prompt "balas ya" before running. Set false to disable the whole gate.'),

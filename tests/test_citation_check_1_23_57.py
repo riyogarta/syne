@@ -87,7 +87,7 @@ def test_mark_unverified_not_start_of_range():
 
 def test_nudge_names_reason():
     n = CC.build_nudge(CC.CitationResult(failed=[("QS 2:300", "ayah_out_of_range")]))
-    assert "QS 2:300" in n and "does not exist" in n and "backticks" in n
+    assert "QS 2:300" in n and "does not exist" in n and "backtick" not in n
 
 
 # ── loop wiring ─────────────────────────────────────────────────────────
@@ -149,3 +149,30 @@ async def test_citation_crash_fails_open(monkeypatch):
     out = await _run(monkeypatch, fake)
     assert out.content == "lihat QS 2:300" and st["outcome"] == "clean"
     assert fake._rule_check_once.await_count == 1
+
+
+# ── /citation switch (v1.23.60) ─────────────────────────────────────────
+
+def _getter(value=None, exc=False):
+    async def get(key, default=None):
+        assert key == "citation.enabled"
+        if exc:
+            raise RuntimeError("db down")
+        return default if value is None else value
+    return get
+
+
+def test_is_enabled_default_on():
+    import asyncio
+    assert asyncio.run(CC.is_enabled(_getter())) is True
+
+
+def test_is_enabled_off_values():
+    import asyncio
+    for v in (False, "false", "off", "0", "no"):
+        assert asyncio.run(CC.is_enabled(_getter(v))) is False, v
+
+
+def test_is_enabled_unreadable_stays_on():
+    import asyncio
+    assert asyncio.run(CC.is_enabled(_getter(exc=True))) is True

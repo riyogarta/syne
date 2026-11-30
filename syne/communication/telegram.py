@@ -296,6 +296,7 @@ class TelegramChannel:
         self.app.add_handler(CommandHandler("memory", self._cmd_memory))
         self.app.add_handler(CommandHandler("consent", self._cmd_consent))
         self.app.add_handler(CommandHandler("checker", self._cmd_checker))
+        self.app.add_handler(CommandHandler("citation", self._cmd_citation))
         self.app.add_handler(CommandHandler("guard", self._cmd_guard))
         self.app.add_handler(CommandHandler("kgextract", self._cmd_kgextract))
         self.app.add_handler(CommandHandler("identity", self._cmd_identity))
@@ -405,6 +406,7 @@ class TelegramChannel:
             BotCommand("browse", "Browse directories (share session with CLI)"),
             BotCommand("cancel", "Cancel active operation"),
             BotCommand("checker", "Rule checker: off / default / evaluator / any /models entry (owner only)"),
+            BotCommand("citation", "Citation check: on/off (owner only)"),
             BotCommand("consent", "Toggle consent gate for destructive tools (on/off)"),
             BotCommand("createability", "Toggle ability-creation gate (owner only, on/off)"),
             BotCommand("dcmembers", "Manage Discord members (owner only)"),
@@ -2758,6 +2760,7 @@ class TelegramChannel:
 *Security* (owner)
 /consent — Toggle consent gate for destructive tools
 /checker — Rule checker: off, default model, evaluator, any /models entry, or timeout <sec>
+/citation — Citation check: on/off
 /guard — Memory guard: on/off and judge model (from /models)
 /kgextract — KG extraction: on/off and model (from /models)
 /createability — Toggle the self-modification gate (ability creation)
@@ -3500,6 +3503,54 @@ Or just send me a message!"""
                 query,
                 note=f"Judge model set to <b>{_html.escape(entry.get('label', model_key))}</b>.",
             )
+
+    # ── Citation check: on/off only (deterministic, no model) ──
+
+    async def _cmd_citation(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /citation - citation check on/off (Riyo, 30 Nov 2026, capstone ablation)."""
+        user = update.effective_user
+        existing_user = await get_user("telegram", str(user.id))
+        access_level = existing_user.get("access_level", "public") if existing_user else "public"
+        if access_level != "owner":
+            await update.message.reply_text("Only the owner can manage the citation check.")
+            return
+        await self._citation_menu_main(update)
+
+    async def _citation_menu_main(self, update_or_query, note: str = ""):
+        """Render the citation-check menu: a single on/off toggle."""
+        from ..citation_check import is_enabled as _cit_on
+
+        on = await _cit_on(get_config)
+        state = "ON" if on else "OFF"
+        buttons = [[InlineKeyboardButton(
+            f"{'🟢' if on else '⚪'} Citation check {state} — tap to turn "
+            f"{'off' if on else 'on'}",
+            callback_data=f"cit:toggle:{'off' if on else 'on'}",
+        )]]
+        text = (
+            f"<b>Citation Check</b>: {state}\n\n"
+            f"First step of every rewrite round, no model. References in the draft "
+            f"that match a link target (the Qur'an: surah, ayah, range) are checked "
+            f"against the KG; a bad one triggers a rewrite from the shared budget."
+        )
+        if note:
+            text = f"{note}\n\n{text}"
+        markup = InlineKeyboardMarkup(buttons)
+        if hasattr(update_or_query, 'message') and update_or_query.message and not hasattr(update_or_query, 'data'):
+            await update_or_query.message.reply_text(text, parse_mode="HTML", reply_markup=markup)
+        else:
+            await update_or_query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
+
+    async def _handle_citation_callback(self, query, data: str):
+        """Handle cit:* callbacks (owner gate is applied by _handle_callback)."""
+        from ..citation_check import ENABLED_KEY
+
+        if data.startswith("cit:toggle:"):
+            on = data.split(":", 2)[2] == "on"
+            await set_config(ENABLED_KEY, on)
+            await self._citation_menu_main(query, note=f"Citation check turned <b>{'ON' if on else 'OFF'}</b>.")
+            return
+        await self._citation_menu_main(query)
 
     # ── KG extraction (KG-RAG stage 2): on/off + model picked from /models ──
 
@@ -10733,6 +10784,9 @@ Or just send me a message!"""
 
         elif data.startswith("imggen:"):
             await self._handle_imggen_callback(query, data)
+
+        elif data.startswith("cit:"):
+            await self._handle_citation_callback(query, data)
 
         elif data.startswith("guard:"):
             await self._handle_guard_callback(query, data)

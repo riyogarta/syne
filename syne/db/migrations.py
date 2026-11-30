@@ -1877,6 +1877,14 @@ async def _m70_shared_rewrite_budget(conn) -> None:
     )
 
 
+async def _m71_citation_enabled(conn) -> None:
+    """v1.23.60 (Riyo, 30 Nov 2026). Idempotent. Seeds citation.enabled (/citation)."""
+    from ..citation_check import ENABLED_KEY, ENABLED_DESC
+    await conn.execute(
+        "INSERT INTO config (key, value, description) VALUES ($1, 'true'::jsonb, $2) "
+        "ON CONFLICT (key) DO NOTHING", ENABLED_KEY, ENABLED_DESC)
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1948,6 +1956,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (68, _m68_hnsw_dims_guard, "transactional"),
     (69, _m69_drop_kg_daily_limit, "transactional"),
     (70, _m70_shared_rewrite_budget, "transactional"),
+    (71, _m71_citation_enabled, "transactional"),
 ]
 
 

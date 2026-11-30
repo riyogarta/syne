@@ -1,6 +1,7 @@
 """Citation check: first step of the verification loop (Riyo, 30 Nov 2026).
 
-Deterministic, no LLM, no on/off switch. Every reference in a draft that
+Deterministic, no LLM. On by default; the owner can switch it off with
+/citation (citation.enabled) for evaluation runs. Every reference in a draft that
 matches a link target's mention pattern in kg.ref_sources ("QS 2:255",
 "QS. Al-Baqarah: 255", or a configured pattern such as a regulation article)
 is checked against the KG:
@@ -32,6 +33,19 @@ from .memory import kg_refs as _R
 
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 MARK = "[unverified]"
+ENABLED_KEY = "citation.enabled"
+ENABLED_DESC = 'Citation check on/off (first step of the rewrite loop, no LLM). When true, references in a draft that match a link target in kg.ref_sources are checked against the KG; a bad reference in a complete target triggers a rewrite from security.rewrite_budget. Turn off only for evaluation (capstone ablation). Set via /citation.'
+
+
+async def is_enabled(get_config) -> bool:
+    """citation.enabled, default on; an unreadable value keeps it on."""
+    try:
+        v = await get_config(ENABLED_KEY, True)
+    except Exception:
+        return True
+    if isinstance(v, str):
+        return v.strip().lower() not in ("false", "0", "no", "off")
+    return bool(v)
 
 _REASONS = {
     "unknown_surah": "this unit/surah does not exist",
@@ -128,9 +142,7 @@ def build_nudge(res: CitationResult) -> str:
         "Your previous draft cites references that do not exist in the stored "
         "reference collection:\n" + "\n".join(lines) + "\n"
         "Rewrite the response. Correct each citation (search memory to find the "
-        "right one) or remove it. Never invent a replacement. If you are "
-        "deliberately naming an invalid reference (for example to tell the user "
-        "it does not exist), write it inside backticks."
+        "right one) or remove it. Never invent a replacement."
     )
 
 

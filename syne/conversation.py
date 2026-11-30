@@ -2898,7 +2898,8 @@ class Conversation:
         it runs out the last draft is sent with a warning tag.
 
         turn_stats["rewrites"] = {budget, used, triggers, outcome, citation}
-        (citation = the last citation verdict: checked, passed, failed, unknown). outcome:
+        (citation = the last citation verdict: checked, passed, failed, unknown;
+        {enabled: false} when /citation is off). outcome:
         clean, exhausted, checker_error (the checker failed, reply tagged
         "unavailable"), rewrite_failed, rewrite_empty, consent (a rewrite left
         a consent prompt pending), skipped (both steps off).
@@ -2916,11 +2917,15 @@ class Conversation:
         budget = max(0, min(20, budget))
         stats = {"budget": budget, "used": 0, "triggers": [], "outcome": "clean"}
 
-        try:
-            cit_setup = await self._citation_setup()
-        except Exception:
-            logger.exception("Citation setup crashed — citation check skipped this turn")
-            cit_setup = None
+        cit_setup = None
+        if not await _cit.is_enabled(get_config):
+            stats["citation"] = {"enabled": False}  # /citation off
+        else:
+            try:
+                cit_setup = await self._citation_setup()
+            except Exception:
+                logger.exception("Citation setup crashed — citation check skipped this turn")
+                cit_setup = None
         try:
             rc_setup = await self._rule_checker_setup()
         except Exception:
