@@ -31,7 +31,7 @@ from typing import Awaitable, Callable, Iterable, Optional
 from .memory import kg_refs as _R
 
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
-MARK = "[tidak terverifikasi]"
+MARK = "[unverified]"
 
 _REASONS = {
     "unknown_surah": "this unit/surah does not exist",

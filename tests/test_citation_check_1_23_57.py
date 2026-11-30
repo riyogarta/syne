@@ -71,7 +71,7 @@ def test_complete_types_default_and_override():
 
 def test_mark_unverified_once():
     s = CC.mark_unverified("QS 2:300 dan lagi QS 2:300", ["QS 2:300"])
-    assert s == "QS 2:300 [tidak terverifikasi] dan lagi QS 2:300 [tidak terverifikasi]"
+    assert s == "QS 2:300 [unverified] dan lagi QS 2:300 [unverified]"
     assert CC.mark_unverified(s, ["QS 2:300"]) == s
 
 
@@ -129,7 +129,7 @@ async def test_budget_spent_marks_citation(monkeypatch):
     fake, st = _conv([BAD, BAD])
     out = await _run(monkeypatch, fake, budget=1)
     assert st["outcome"] == "exhausted"
-    assert "QS 2:300 [tidak terverifikasi]" in out.content
+    assert "QS 2:300 [unverified]" in out.content
     assert out.content.startswith("⚠️ [Rewrite budget exhausted (1)")
     fake._rule_check_once.assert_not_called()
 
