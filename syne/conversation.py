@@ -2847,6 +2847,36 @@ class Conversation:
         self._ts_note_judge("memory_guard_judge", attempt, _jsink)
         return result
 
+    async def _citation_setup(self) -> Optional[dict]:
+        """Link-target indexes for the citation check (cached an hour by
+        kg_extract), or None when there is no target."""
+        from .db.connection import get_connection
+        from .memory.kg_extract import _target_rules, target_indexes
+        from .citation_check import complete_types
+
+        async with get_connection() as conn:
+            indexes = await target_indexes(conn)
+        if not indexes:
+            return None
+        targets, max_range = await _target_rules()
+        return {"indexes": indexes, "complete": complete_types(targets),
+                "max_range": max_range}
+
+    async def _citation_once(self, setup: dict, draft: str):
+        """One deterministic citation verdict on a draft."""
+        from .db.connection import get_connection
+        from .citation_check import check_citations
+
+        async def existing(node_type, names):
+            async with get_connection() as conn:
+                rows = await conn.fetch(
+                    "SELECT name FROM kg_entities WHERE entity_type = $1 "
+                    "AND name = ANY($2::text[])", node_type, names)
+            return {r["name"] for r in rows}
+
+        return await check_citations(draft, setup["indexes"], setup["complete"],
+                                     existing, setup["max_range"])
+
     @_keeps_lock_alive
     async def _verify_and_rewrite(
         self,
@@ -2860,18 +2890,21 @@ class Conversation:
     ) -> ChatResponse:
         """Rule checker + memory guard with one shared rewrite budget.
 
-        Riyo, 30 Nov 2026. Each round judges the draft with the rule checker,
-        then the memory guard. The first step that fails rewrites the draft
+        Riyo, 30 Nov 2026. Each round runs the citation check (deterministic,
+        syne/citation_check.py), then the rule checker, then the memory guard. The first step that fails rewrites the draft
         with its reason and the rewrite starts again at the rule checker, so
         the sent draft passed every step that ran. security.rewrite_budget
         (default 10, clamped 0-20) caps the rewrites of the whole turn; when
         it runs out the last draft is sent with a warning tag.
 
-        turn_stats["rewrites"] = {budget, used, triggers, outcome}. outcome:
+        turn_stats["rewrites"] = {budget, used, triggers, outcome, citation}
+        (citation = the last citation verdict: checked, passed, failed, unknown). outcome:
         clean, exhausted, checker_error (the checker failed, reply tagged
         "unavailable"), rewrite_failed, rewrite_empty, consent (a rewrite left
         a consent prompt pending), skipped (both steps off).
         """
+        import dataclasses as _dc
+        from . import citation_check as _cit
         from . import memory_guard as _mg
         from .db.models import get_config
         from .rule_checker import REWRITE_BUDGET_DEFAULT, VerdictState as _RCState
@@ -2884,6 +2917,11 @@ class Conversation:
         stats = {"budget": budget, "used": 0, "triggers": [], "outcome": "clean"}
 
         try:
+            cit_setup = await self._citation_setup()
+        except Exception:
+            logger.exception("Citation setup crashed — citation check skipped this turn")
+            cit_setup = None
+        try:
             rc_setup = await self._rule_checker_setup()
         except Exception:
             logger.exception("Rule checker setup crashed — rule check skipped this turn")
@@ -2893,20 +2931,40 @@ class Conversation:
         except Exception:
             logger.exception("Memory guard setup crashed — guard skipped this turn")
             mg_setup = None
-        if rc_setup is None and mg_setup is None:
+        if rc_setup is None and mg_setup is None and cit_setup is None:
             stats["outcome"] = "skipped"
             self._ts_note_rewrites(stats)
             return response
 
         current = response
         warnings: list = []
+        cit_failed: list = []
         attempt = 0
         while True:
             attempt += 1
             draft = current.content or ""
             failed = None  # (phase, nudge, what failed)
 
-            if rc_setup is not None:
+            if cit_setup is not None:
+                try:
+                    cres = await self._citation_once(cit_setup, draft)
+                except Exception:
+                    logger.exception("Citation check crashed — skipped for this turn")
+                    cit_setup, cres = None, None
+                if cres is not None:
+                    stats["citation"] = cres.summary()
+                    cit_failed = [raw for raw, _w in cres.failed]
+                    if cres.unknown:
+                        logger.info(f"Citation check: unknown {cres.unknown}")
+                    if cres.failed:
+                        logger.warning(
+                            f"Citation check: FAILED {cres.failed} "
+                            f"(round {attempt}, rewrites {stats['used']}/{budget})"
+                        )
+                        failed = ("citation", _cit.build_nudge(cres),
+                                  "citations " + ", ".join(cit_failed))
+
+            if failed is None and rc_setup is not None:
                 verdict = await self._rule_check_once(
                     rc_setup, draft, user_message, tools_ran, attempt,
                 )
@@ -2955,6 +3013,8 @@ class Conversation:
             phase, nudge, what = failed
             if stats["used"] >= budget:
                 stats["outcome"] = "exhausted"
+                if phase == "citation" and cit_failed:
+                    current = _dc.replace(current, content=_cit.mark_unverified(draft, cit_failed))
                 warnings.append(
                     f"⚠️ [Rewrite budget exhausted ({budget}) — response may violate: {what}]"
                 )
@@ -2969,7 +3029,7 @@ class Conversation:
             retry_ctx.append(ChatMessage(role="user", content=nudge))
             try:
                 new_resp = await self._llm_call(
-                    "rule_retry" if phase == "rule_check" else "memory_guard_retry",
+                    {"citation": "citation_retry", "rule_check": "rule_retry"}.get(phase, "memory_guard_retry"),
                     messages=retry_ctx,
                     tools=tool_schemas if tool_schemas else None,
                     stream_callbacks=None,  # a rewrite never streams

@@ -357,6 +357,9 @@ Every final reply is judged against the hard rules before it is sent; a violatio
 - `rule_checker_model` — used with `"provider"`. Empty = the default model (`provider.active_model`), never a per-chat override. Any key from `/models`; an Ollama entry is called directly on its `base_url`. A key that is missing or cannot be built is not replaced: the check fails open and the reply carries the "Rule checker unavailable" warning.
 - Owner picks Off / Default / Evaluator / any `/models` entry via `/checker`; `/checker timeout <sec>` sets the timeout.
 
+### Citation Check
+Runs before the rule checker in every round, always on, no LLM. References in the draft that match a link target's mention pattern in `kg.ref_sources` are checked against the KG: the unit exists, the item or range is in bounds, the item's node exists. A target is complete with `"complete": true` in its entry (the Qur'an is complete by default); a bad reference there triggers a rewrite from `security.rewrite_budget`, and when the budget is spent it is tagged `[tidak terverifikasi]` in the reply. In other targets it is only logged as unknown. References inside backticks are ignored. The verdict is in `turn_stats.rewrites.citation`. Not checked: quoted text, validity in time, interpretation.
+
 ## Sub-Agents
 
 | Key | Default | Type |

@@ -1,0 +1,143 @@
+"""Citation check: first step of the verification loop (Riyo, 30 Nov 2026).
+
+Deterministic, no LLM, no on/off switch. Every reference in a draft that
+matches a link target's mention pattern in kg.ref_sources ("QS 2:255",
+"QS. Al-Baqarah: 255", or a configured pattern such as a regulation article)
+is checked against the KG:
+
+- the unit exists (surah / document),
+- the item or range exists and is within bounds,
+- the item's node exists in kg_entities (ranges up to kg.max_mention_range).
+
+A target is complete when its entry sets "complete": true; the Qur'an
+(node type 'ayah') is complete by default. A reference that fails in a
+complete target is FAILED (draft rewritten, shared security.rewrite_budget).
+In any other target it is UNKNOWN (only logged): the collection may simply
+not hold that document yet.
+
+Text inside code spans and fenced code is ignored, so an invalid reference
+can be discussed on purpose by writing it as `QS 2:300`.
+
+Not covered: whether quoted text matches the stored text, whether a
+reference is still in force, and whether its interpretation is right.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable, Iterable, Optional
+
+from .memory import kg_refs as _R
+
+_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+MARK = "[tidak terverifikasi]"
+
+_REASONS = {
+    "unknown_surah": "this unit/surah does not exist",
+    "surah_conflict": "the name and the number point to different units",
+    "no_surah": "no unit given",
+    "ayah_out_of_range": "this item number does not exist in that unit",
+    "bad_range": "the range is invalid or runs past the end of the unit",
+    "item_not_in_kg": "this item is not in the stored reference",
+}
+
+ExistingFn = Callable[[str, list], Awaitable[set]]
+
+
+@dataclass
+class CitationResult:
+    checked: int = 0
+    passed: int = 0
+    failed: list = field(default_factory=list)    # [(raw, reason)]
+    unknown: list = field(default_factory=list)   # [(raw, reason)]
+
+    @property
+    def ok(self) -> bool:
+        return not self.failed
+
+    def summary(self) -> dict:
+        return {
+            "checked": self.checked,
+            "passed": self.passed,
+            "failed": [list(x) for x in self.failed],
+            "unknown": [list(x) for x in self.unknown],
+        }
+
+
+def strip_code(text: str) -> str:
+    return _CODE.sub(" ", text or "")
+
+
+def complete_types(targets: dict) -> set:
+    """Node types whose collection is complete ('ayah' unless set false)."""
+    out = set()
+    for cfg in (targets or {}).values():
+        if cfg.get("complete", cfg.get("node_type") == "ayah"):
+            out.add(cfg["node_type"])
+    return out
+
+
+async def check_citations(draft: str, indexes: Iterable, complete: set,
+                          existing: Optional[ExistingFn] = None,
+                          max_range: int = 50) -> CitationResult:
+    """Check every reference in draft against the target indexes."""
+    text = strip_code(draft)
+    res = CitationResult()
+    for index in indexes:
+        is_complete = index.node_type in complete
+        bucket = res.failed if is_complete else res.unknown
+        valid: list = []   # (raw, ref)
+        seen: set = set()
+        for m in re.finditer(index.mention, text):
+            raw = m.group(0).strip()
+            if raw in seen:
+                continue
+            seen.add(raw)
+            g = m.groupdict()
+            name = (g.get("name") or "").strip(" -'")
+            ref, why = _R.make_ref(index, name or None, _R._unit_num(g),
+                                   g.get("a1"), g.get("a2"))
+            res.checked += 1
+            if ref is None:
+                bucket.append((raw, why))
+            else:
+                valid.append((raw, ref))
+        if not valid:
+            continue
+        names = []
+        for _raw, ref in valid:
+            if ref.end - ref.start + 1 <= max_range:
+                names.extend(index.node_name(ref.surah, a) for a in ref.ayahs())
+        have = set(names)
+        if existing is not None and names:
+            have = await existing(index.node_type, sorted(set(names)))
+        for raw, ref in valid:
+            if ref.end - ref.start + 1 <= max_range and any(
+                index.node_name(ref.surah, a) not in have for a in ref.ayahs()
+            ):
+                bucket.append((raw, "item_not_in_kg"))
+            else:
+                res.passed += 1
+    return res
+
+
+def build_nudge(res: CitationResult) -> str:
+    lines = [f"- {raw}: {_REASONS.get(why, why)}" for raw, why in res.failed]
+    return (
+        "Your previous draft cites references that do not exist in the stored "
+        "reference collection:\n" + "\n".join(lines) + "\n"
+        "Rewrite the response. Correct each citation (search memory to find the "
+        "right one) or remove it. Never invent a replacement. If you are "
+        "deliberately naming an invalid reference (for example to tell the user "
+        "it does not exist), write it inside backticks."
+    )
+
+
+def mark_unverified(text: str, raws: Iterable[str]) -> str:
+    """Tag each failed reference in text with MARK (used when the budget is spent)."""
+    out = text or ""
+    for raw in sorted(set(raws), key=len, reverse=True):
+        out = re.sub(re.escape(raw) + r"(?!\s*" + re.escape(MARK) + ")",
+                     lambda m: f"{m.group(0)} {MARK}", out)
+    return out

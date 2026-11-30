@@ -35,6 +35,7 @@ def _conv(rc, mg, rc_on=True, mg_on=True, rewrites=None):
     recorded = {}
     fake = SimpleNamespace(
         _pending_consent_hash="",
+        _citation_setup=AsyncMock(return_value=None),
         _rule_checker_setup=AsyncMock(return_value={"x": 1} if rc_on else None),
         _memory_guard_setup=AsyncMock(return_value={"y": 1} if mg_on else None),
         _rule_check_once=AsyncMock(side_effect=rc),
