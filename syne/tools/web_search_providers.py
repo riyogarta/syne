@@ -134,6 +134,22 @@ def _clean_snippet(text: str, limit: int = SNIPPET_MAX) -> str:
     return text
 
 
+_MD_LINE_RE = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+|>[ \t]?|\d+\.[ \t]+)", re.M)
+_MD_RULE_RE = re.compile(r"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$", re.M)
+_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MD_EMPH_RE = re.compile(r"(\*\*|__|`)")
+
+
+def _strip_markdown(text: str) -> str:
+    """Drop markdown markup Exa sends in highlights (headings, bullets, rules,
+    links, bold, code ticks), keeping the words. Runs before whitespace is
+    collapsed, because heading/bullet markers are only matched at line start."""
+    text = _MD_RULE_RE.sub("", text or "")
+    text = _MD_LINE_RE.sub("", text)
+    text = _MD_LINK_RE.sub(r"\1", text)
+    return _MD_EMPH_RE.sub("", text)
+
+
 def _check(response) -> None:
     if response.status_code != 200:
         raise _error_for_status(response.status_code, response.text)
@@ -214,7 +230,8 @@ async def _exa(client, query: str, count: int, api_key: str, params: dict) -> li
     out = []
     for x in (r.json().get("results") or []):
         highlights = [h for h in (x.get("highlights") or []) if h]
-        snippet = _clean_snippet(" ... ".join(highlights) if highlights else (x.get("text") or ""))
+        raw = " ... ".join(highlights) if highlights else (x.get("text") or "")
+        snippet = _clean_snippet(_strip_markdown(raw))
         out.append({"title": x.get("title") or "", "url": x.get("url") or "", "snippet": snippet})
     return out
 

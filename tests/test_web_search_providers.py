@@ -200,6 +200,19 @@ async def test_exa_long_highlight_capped(monkeypatch):
     assert "\n" not in snip
 
 
+async def test_exa_strips_markdown(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    hl = ("# riyogarta\n\n- Login: riyogarta\n- Public repos: 4\n\n---\n\n"
+          "## Top Repositories\n\n* **riyogarta/syne** - AI Agent (13 stars)\n"
+          "### [Budi Luhur University](https://www.linkedin.com/school/x) `code`")
+    client = _Client(_Resp(200, {"results": [
+        {"title": "R", "url": "https://r", "highlights": [hl]}]}))
+    out = await wsp._exa(client, "q", 5, "K", {})
+    assert out[0]["snippet"] == (
+        "riyogarta Login: riyogarta Public repos: 4 Top Repositories "
+        "riyogarta/syne - AI Agent (13 stars) Budi Luhur University code")
+
+
 async def test_brave_strips_html(monkeypatch):
     monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
     client = _Client(_Resp(200, {"web": {"results": [
