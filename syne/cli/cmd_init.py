@@ -314,7 +314,7 @@ def init():
     console.print()
     console.print("  1. Tavily [green](recommended — 1,000 free searches/month, no credit card)[/green]")
     console.print("  2. Brave Search [dim](paid)[/dim]")
-    console.print("  3. Skip [dim](can be added later via chat)[/dim]")
+    console.print("  3. Skip [dim](can be added later via /search)[/dim]")
     console.print()
 
     web_search_choice = click.prompt("Select web search provider", type=click.IntRange(1, 3), default=1)
@@ -333,7 +333,7 @@ def init():
         if web_search_api_key:
             console.print("[green]✓ Tavily API key saved[/green]")
         else:
-            console.print("[dim]  Skipped — you can set it up later by giving Syne your API key via chat.[/dim]")
+            console.print("[dim]  Skipped — you can add a provider later via /search (Tavily, Brave, SerpApi, Exa AI).[/dim]")
     elif web_search_choice == 2:
         console.print()
         console.print("  [bold cyan]How to get a Brave Search API key:[/bold cyan]")
@@ -346,9 +346,9 @@ def init():
         if web_search_api_key:
             console.print("[green]✓ Brave Search API key saved[/green]")
         else:
-            console.print("[dim]  Skipped — you can set it up later by giving Syne your API key via chat.[/dim]")
+            console.print("[dim]  Skipped — you can add a provider later via /search (Tavily, Brave, SerpApi, Exa AI).[/dim]")
     else:
-        console.print("[dim]  Skipped — you can set it up later by giving Syne your API key via chat.[/dim]")
+        console.print("[dim]  Skipped — you can add a provider later via /search (Tavily, Brave, SerpApi, Exa AI).[/dim]")
 
     # 3c. Evaluator model (rule checker)
     # Auto-select evaluator model based on tier
@@ -597,12 +597,11 @@ def init():
             from syne.db.credentials import set_telegram_bot_token
             await set_telegram_bot_token(telegram_token)
             console.print("[green]✓ Telegram bot token saved to database[/green]")
-        # Save Brave Search API key to DB if provided
-        if web_search_api_key:
-            await set_config("web_search.api_key", web_search_api_key)
-            if web_search_driver:
-                await set_config("web_search.driver", web_search_driver)
-            console.print("[green]✓ Web search API key saved to database[/green]")
+        # Save the web search key as the first /search provider (default)
+        if web_search_api_key and web_search_driver:
+            from syne.tools.web_search_providers import add_provider
+            await add_provider(web_search_driver, web_search_api_key)
+            console.print("[green]✓ Web search provider saved to database (manage via /search)[/green]")
         # Save Codex OAuth credentials to DB if collected
         if codex_creds:
             await set_config("credential.codex_access_token", codex_creds["access_token"])

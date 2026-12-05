@@ -289,15 +289,19 @@ Safety limits for the `exec` tool (shell command execution).
 ### Web Tools
 | Key | Default | Type |
 |-----|---------|------|
-| `web_search.api_key` | `""` | string |
-| `web_search.driver` | `""` | string |
+| `web_search.providers` | `[]` | list (managed via /search) |
+| `web_search.active` | `""` | string (key of the default provider) |
 | `fetch_url.timeout` | `15` | integer (seconds) |
 
-- `web_search.api_key` — Web search API key. Supports Tavily (tvly-...) or Brave Search.
-  Tavily: get a free key at https://app.tavily.com (1,000 searches/month free).
-  Brave: https://brave.com/search/api/ (paid).
-  Empty string = web search disabled.
-- `web_search.driver` — `"tavily"` or `"brave"`. Auto-detected from key prefix if empty.
+- `web_search.providers` — Web search providers, managed by the owner via the Telegram
+  /search command (add, set default, test, rename, delete). Drivers: Tavily, Brave,
+  SerpApi (Google Search engine), Exa AI (mode auto/lite/deep-lite/deep).
+  Each API key lives in its own `credential.web_search_<key>` row.
+  List order = creation order = fallback order: the default provider is tried first,
+  then the others in list order. Empty list = web search disabled.
+- `web_search.active` — key of the default provider.
+- `web_search.api_key` / `web_search.driver` — legacy single-key settings. A non-empty
+  legacy key is carried over once as the first provider, then cleared.
 - `fetch_url.timeout` — HTTP request timeout for the `fetch_url` tool.
 - **Increase timeout when**: Fetching from slow servers or large pages.
 - **Warning**: High timeouts delay bot responses while waiting for external servers.

@@ -56,7 +56,8 @@ syne/
 │
 ├── tools/               — Built-in tools (registered in agent.py)
 │   ├── registry.py      — Tool dataclass, registration, execution with permission checks
-│   ├── web_search.py    — Brave Search API
+│   ├── web_search.py    — web_search tool (provider registry + fallback)
+│   ├── web_search_providers.py — Tavily/Brave/SerpApi/Exa drivers, /search registry
 │   ├── fetch_url.py     — HTTP fetch + HTML→text (SSRF-hardened)
 │   ├── file_ops.py      — file_read, file_write (sandboxed to workspace/)
 │   ├── read_source.py   — Read-only access to entire codebase

@@ -515,6 +515,8 @@ INSERT INTO config (key, value, description) VALUES
     ('exec.output_max_chars', '4000', 'Maximum output characters to return'),
     -- Web tools config
     ('web_search.api_key', '""', 'Web search API key — Tavily (tvly-...) or Brave Search'),
+    ('web_search.providers', '[]', 'Web search providers (managed via /search): list of {key, label, driver, credential_key, params}; list order = fallback order'),
+    ('web_search.active', '""', 'Key of the default web search provider (set via /search)'),
     ('web_search.driver', '""', 'Web search driver: "tavily" or "brave" (auto-detected from key prefix if empty)'),
     ('fetch_url.timeout', '15', 'Fetch URL (core tool) timeout in seconds'),
     -- Model registry (driver-based model system)
@@ -1561,3 +1563,11 @@ BEGIN
             FOR EACH STATEMENT EXECUTE FUNCTION memory_guard_on_delete();
     END IF;
 END $$;
+
+-- v1.23.62: web search provider registry (/search). The legacy single key
+-- (web_search.api_key) is carried over as the first provider at runtime
+-- (syne/tools/web_search_providers.py, load_providers).
+INSERT INTO config (key, value, description) VALUES
+    ('web_search.providers', '[]', 'Web search providers (managed via /search): list of {key, label, driver, credential_key, params}; list order = fallback order'),
+    ('web_search.active', '""', 'Key of the default web search provider (set via /search)')
+ON CONFLICT (key) DO NOTHING;

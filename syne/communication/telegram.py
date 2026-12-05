@@ -29,6 +29,7 @@ from .errors import model_tag
 from .turns import edit_marker
 from .registry import CHANNEL_TELEGRAM, register_channel, unregister_channel
 from .outbound import strip_server_paths, extract_media, extract_all_media, split_message, process_outbound
+from .telegram_search import WebSearchMenuMixin
 from ..llm.provider import LLMRateLimitError, LLMAuthError, LLMBadRequestError, LLMEmptyResponseError
 from ..db.models import (
     get_group,
@@ -206,7 +207,7 @@ async def _checker_default_model_label() -> str:
     return await _gc("provider.chat_model", "?")
 
 
-class TelegramChannel:
+class TelegramChannel(WebSearchMenuMixin):
     """Telegram bot adapter for Syne."""
 
     def __init__(self, agent: SyneAgent, bot_token: str):
@@ -304,6 +305,7 @@ class TelegramChannel:
         self.app.add_handler(CommandHandler("restartollama", self._cmd_restartollama))
         self.app.add_handler(CommandHandler("models", self._cmd_models))
         self.app.add_handler(CommandHandler("embedding", self._cmd_embedding))
+        self.app.add_handler(CommandHandler("search", self._cmd_search))
         self.app.add_handler(CommandHandler("evaluator", self._cmd_evaluator))
         self.app.add_handler(CommandHandler("browse", self._cmd_browse))
         self.app.add_handler(CommandHandler("wamembers", self._cmd_wamembers))
@@ -411,6 +413,7 @@ class TelegramChannel:
             BotCommand("createability", "Toggle ability-creation gate (owner only, on/off)"),
             BotCommand("dcmembers", "Manage Discord members (owner only)"),
             BotCommand("embedding", "Manage embedding models (owner only)"),
+            BotCommand("search", "Manage web search providers (owner only)"),
             BotCommand("evaluator", "Manage evaluator model (owner only)"),
             BotCommand("guard", "Memory guard: on/off and judge model (owner only)"),
             BotCommand("help", "Available commands"),
@@ -2680,7 +2683,9 @@ class TelegramChannel:
         motto = identity.get("motto", "")
 
         # Check tool configs
-        web_key = await get_config("web_search.api_key", "")
+        from ..tools.web_search_providers import load_providers as _ws_load
+        _ws_providers, _ = await _ws_load()
+        web_key = bool(_ws_providers)
         web_search_ready = bool(web_key)
         groq_key = await get_config("credential.groq_api_key", None)
         if not groq_key:
@@ -2753,6 +2758,7 @@ class TelegramChannel:
 *AI Models*
 /models — Manage LLM (chat) models
 /embedding — Manage embedding model
+/search — Manage web search providers
 /evaluator — Manage memory-evaluator model
 /imagegen — Switch image-generation provider
 /vision — Switch image-analysis provider
@@ -9294,6 +9300,8 @@ Or just send me a message!"""
             return await self._process_models_edit_label(user_id, chat_id, text, state, context)
         elif auth_type == "models_edit_model_id":
             return await self._process_models_edit_model_id(user_id, chat_id, text, state, context)
+        elif auth_type in ("wsearch_key", "wsearch_edit_label"):
+            return await self._process_wsearch_input(user_id, chat_id, text, state, context)
         elif auth_type == "embed_edit_label":
             return await self._process_embed_edit_label(user_id, chat_id, text, state, context)
         elif auth_type == "eval_add":
@@ -10772,6 +10780,9 @@ Or just send me a message!"""
 
         if data.startswith("models:"):
             await self._handle_models_callback(query, data)
+
+        elif data.startswith("wsearch:"):
+            await self._handle_wsearch_callback(query, data)
 
         elif data.startswith("embed:"):
             await self._handle_embed_callback(query, data)
