@@ -189,6 +189,27 @@ async def test_exa_request_body_and_snippet(monkeypatch):
     assert len(out[1]["snippet"]) == 300
 
 
+async def test_exa_long_highlight_capped(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    page = "# riyogarta/syne\n\n- Stars: 15\n" + "word " * 2000
+    client = _Client(_Resp(200, {"results": [
+        {"title": "S", "url": "https://s", "highlights": [page]}]}))
+    out = await wsp._exa(client, "q", 5, "K", {})
+    snip = out[0]["snippet"]
+    assert len(snip) <= wsp.SNIPPET_MAX and snip.endswith("...")
+    assert "\n" not in snip
+
+
+async def test_brave_strips_html(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    client = _Client(_Resp(200, {"web": {"results": [
+        {"title": "Riyogarta&#x27;s <b>page</b>", "url": "https://r",
+         "description": "<strong>Games Played: 49</strong> &amp; Won: 28"}]}}))
+    out = await wsp._brave(client, "q", 5, "K", {})
+    assert out == [{"title": "Riyogarta's page", "url": "https://r",
+                    "snippet": "Games Played: 49 & Won: 28"}]
+
+
 async def test_exa_402(monkeypatch):
     monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
     with pytest.raises(wsp.SearchProviderError) as e:

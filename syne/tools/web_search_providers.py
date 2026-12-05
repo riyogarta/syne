@@ -16,6 +16,7 @@ first entry, so an existing install keeps searching without re-creating it.
 """
 
 import asyncio
+import html
 import logging
 import re
 import time
@@ -116,6 +117,23 @@ def _error_for_status(status: int, body: str = "") -> SearchProviderError:
     return SearchProviderError(status, body or "request rejected")
 
 
+SNIPPET_MAX = 300
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean_snippet(text: str, limit: int = SNIPPET_MAX) -> str:
+    """Plain one-line snippet: no HTML tags/entities, whitespace collapsed, capped.
+
+    Brave wraps matches in <strong> and escapes quotes (&#x27;); Exa can send a
+    whole page (one highlight of 6,000+ chars) as a single highlight.
+    """
+    text = html.unescape(_TAG_RE.sub("", text or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        text = text[: limit - 3].rstrip() + "..."
+    return text
+
+
 def _check(response) -> None:
     if response.status_code != 200:
         raise _error_for_status(response.status_code, response.text)
@@ -146,7 +164,11 @@ async def _brave(client, query: str, count: int, api_key: str, params: dict) -> 
     )
     _check(r)
     return [
-        {"title": x.get("title") or "", "url": x.get("url") or "", "snippet": x.get("description") or ""}
+        {
+            "title": _clean_snippet(x.get("title") or ""),
+            "url": x.get("url") or "",
+            "snippet": _clean_snippet(x.get("description") or ""),
+        }
         for x in ((r.json().get("web") or {}).get("results") or [])
     ]
 
@@ -192,7 +214,7 @@ async def _exa(client, query: str, count: int, api_key: str, params: dict) -> li
     out = []
     for x in (r.json().get("results") or []):
         highlights = [h for h in (x.get("highlights") or []) if h]
-        snippet = " ... ".join(highlights) if highlights else (x.get("text") or "")[:300]
+        snippet = _clean_snippet(" ... ".join(highlights) if highlights else (x.get("text") or ""))
         out.append({"title": x.get("title") or "", "url": x.get("url") or "", "snippet": snippet})
     return out
 
