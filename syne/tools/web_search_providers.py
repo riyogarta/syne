@@ -18,8 +18,11 @@ first entry, so an existing install keeps searching without re-creating it.
 import asyncio
 import html
 import logging
+import math
 import re
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import httpx
@@ -44,17 +47,22 @@ TIMEOUT_S = 30
 _MAX_RETRIES = 3
 _BASE_DELAY = 2.0     # seconds
 _MIN_INTERVAL = 1.1   # seconds between requests (Brave free: 1 req/sec)
-_MAX_RETRY_WAIT = 30.0  # longer Retry-After on 429 = quota exhausted, no retry
+_MAX_RETRY_WAIT = 30.0  # 429 asking to wait longer: fall back now + cooldown
+_ERR_MAX = 150         # chars of a provider error shown (after sanitizing)
 _last_request_time: float = 0.0
+# provider key -> time.monotonic() deadline. Process memory only: a restart
+# clears it, and a successful search on the provider (incl. /search Test) ends it.
+_cooldowns: dict = {}
 
 
 class SearchProviderError(Exception):
     """A provider could not answer. ``code`` is the HTTP status when there is one."""
 
-    def __init__(self, code: Optional[int], text: str):
+    def __init__(self, code: Optional[int], text: str, retry_after: Optional[float] = None):
         super().__init__(f"{code} {text}" if code else text)
         self.code = code
         self.text = text
+        self.retry_after = retry_after  # set only for a 429 asking > _MAX_RETRY_WAIT
 
     @property
     def short(self) -> str:
@@ -81,26 +89,72 @@ async def _throttle():
     _last_request_time = time.monotonic()
 
 
+def _retry_after_seconds(response) -> Optional[float]:
+    """Retry-After in seconds. RFC 9110 allows delta-seconds or an HTTP-date."""
+    try:
+        raw = (response.headers.get("retry-after") or "").strip()
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+# Words a provider uses to say the quota or credit itself is gone, so waiting
+# a few seconds cannot help. 402/432/433 are credit statuses on their own.
+_QUOTA_MARKERS = (
+    "run out of searches",      # SerpApi 429
+    "quota_limited",            # Brave 429
+    "credit_exhausted",         # Brave 402
+    "usage_limit_exceeded",     # Brave 402
+    "no_more_credits",          # Exa 402
+    "budget_exceeded",          # Exa 402 (API key / team budget)
+    "exceeds your plan",        # Tavily 432
+)
+_QUOTA_STATUSES = (432, 433)    # Tavily: plan limit / pay-as-you-go limit
+
+
+def _says_quota(body: str) -> bool:
+    low = (body or "").lower()
+    return any(m in low for m in _QUOTA_MARKERS)
+
+
 async def _request(client, method: str, url: str, **kwargs):
-    """HTTP request with retry on 429/5xx (same policy as before the registry)."""
+    """HTTP request with retry on 429/5xx.
+
+    429: provider says the quota is gone -> return now (fall back);
+    Retry-After <= 30s -> wait and retry; Retry-After > 30s -> return now
+    (fall back, provider goes on cooldown); no Retry-After -> exponential
+    backoff; retries used up -> return (fall back).
+    """
     response = None
     for attempt in range(_MAX_RETRIES):
         await _throttle()
         response = await client.request(method, url, **kwargs)
-        if response.status_code == 429 or response.status_code >= 500:
+        status = response.status_code
+        if status == 429 or status >= 500:
+            if status == 429 and _says_quota(getattr(response, "text", "")):
+                return response
             if attempt < _MAX_RETRIES - 1:
-                retry_after = response.headers.get("retry-after")
-                try:
-                    delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
-                except ValueError:
-                    delay = _BASE_DELAY * (2 ** attempt)
-                if response.status_code == 429 and delay > _MAX_RETRY_WAIT:
-                    # Asked to wait longer than we would: a quota, not a burst.
-                    # Retrying cannot help, so hand over to the next provider.
+                wait = _retry_after_seconds(response)
+                if status == 429 and wait is not None and wait > _MAX_RETRY_WAIT:
                     return response
+                delay = wait if wait is not None else _BASE_DELAY * (2 ** attempt)
                 delay = min(delay, _MAX_RETRY_WAIT)
                 logger.warning(
-                    f"Web search {response.status_code}, retrying in {delay:.1f}s "
+                    f"Web search {status}, retrying in {delay:.1f}s "
                     f"(attempt {attempt + 1}/{_MAX_RETRIES})"
                 )
                 await asyncio.sleep(delay)
@@ -113,23 +167,38 @@ MSG_401 = "invalid or rejected API key"
 MSG_403 = "access denied or insufficient permissions"
 MSG_402 = "payment required or credits exhausted"
 MSG_429 = "rate limit or quota exceeded"
+MSG_QUOTA = "quota or credits exhausted"
 MSG_5XX = "provider server error"
 MSG_TIMEOUT = f"request timed out ({TIMEOUT_S}s)"
 MSG_NETWORK = "network or connection error"
 
 
-def _error_for_status(status: int, body: str = "") -> SearchProviderError:
+def _error_for_status(
+    status: int, body: str = "", retry_after: Optional[float] = None,
+) -> SearchProviderError:
+    """Map a failed response to a message. The body is kept whole here; it is
+    sanitized and only then truncated in search_with_entry."""
     if status == 401:
         return SearchProviderError(status, MSG_401)
     if status == 403:
         return SearchProviderError(status, MSG_403)
     if status == 402:
         return SearchProviderError(status, MSG_402)
+    if status in _QUOTA_STATUSES:
+        return SearchProviderError(status, MSG_QUOTA)
     if status == 429:
+        if _says_quota(body):
+            return SearchProviderError(status, MSG_QUOTA)
+        if retry_after is not None and retry_after > _MAX_RETRY_WAIT:
+            return SearchProviderError(
+                status,
+                f"rate limited (retry after {math.ceil(retry_after)}s, exceeds waiting limit)",
+                retry_after=retry_after,
+            )
         return SearchProviderError(status, MSG_429)
     if status >= 500:
         return SearchProviderError(status, MSG_5XX)
-    body = re.sub(r"\s+", " ", body or "").strip()[:150]
+    body = re.sub(r"\s+", " ", body or "").strip()
     return SearchProviderError(status, body or "request rejected")
 
 
@@ -168,7 +237,9 @@ def _strip_markdown(text: str) -> str:
 
 def _check(response) -> None:
     if response.status_code != 200:
-        raise _error_for_status(response.status_code, response.text)
+        raise _error_for_status(
+            response.status_code, response.text, _retry_after_seconds(response)
+        )
 
 
 # Query-string / header style secrets that a raw provider or httpx message
@@ -186,6 +257,15 @@ def _redact(text: str, *secrets: str) -> str:
         if s and len(s) >= 6:
             text = text.replace(s, "***")
     return _SECRET_RE.sub(r"\1***", text)
+
+
+def sanitize_error(text: str, *secrets: str, limit: int = _ERR_MAX) -> str:
+    """Raw error -> sanitize -> truncate. Redacting before cutting means a key
+    split by the limit can never slip past the exact-key and pattern match."""
+    clean = re.sub(r"\s+", " ", _redact(str(text or ""), *secrets)).strip()
+    if len(clean) > limit:
+        clean = clean[: limit - 3].rstrip() + "..."
+    return clean
 
 
 # ============================================================
@@ -240,7 +320,7 @@ async def _serpapi(client, query: str, count: int, api_key: str, params: dict) -
             raise SearchProviderError(401, MSG_401)
         if "run out of searches" in low or "out of searches" in low:
             raise SearchProviderError(402, MSG_402)
-        raise SearchProviderError(None, err[:150])
+        raise SearchProviderError(None, err)
     return [
         {"title": x.get("title") or "", "url": x.get("link") or "", "snippet": x.get("snippet") or ""}
         for x in (data.get("organic_results") or [])
@@ -414,14 +494,22 @@ async def search_with_entry(entry: dict, query: str, count: int) -> list:
         raise SearchProviderError(None, "API key missing")
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
-            return await fn(client, query, count, api_key, entry.get("params") or {})
+            results = await fn(client, query, count, api_key, entry.get("params") or {})
     except SearchProviderError as e:
-        raise SearchProviderError(e.code, _redact(e.text, api_key)) from None
+        raise SearchProviderError(
+            e.code, sanitize_error(e.text, api_key), retry_after=e.retry_after
+        ) from None
     except httpx.TimeoutException:
         raise SearchProviderError(None, MSG_TIMEOUT) from None
     except httpx.HTTPError as e:
-        logger.debug(f"web search network error: {_redact(str(e), api_key)}")
+        logger.debug(f"web search network error: {sanitize_error(str(e), api_key, limit=500)}")
         raise SearchProviderError(None, MSG_NETWORK) from None
+    except Exception as e:  # driver bug: report it, never with the key in it
+        msg = sanitize_error(str(e), api_key) or type(e).__name__
+        logger.error(f"Web search provider {entry.get('key')} crashed: {msg}")
+        raise SearchProviderError(None, msg) from None
+    _cooldowns.pop(entry.get("key"), None)  # a success ends any cooldown
+    return results
 
 
 def fallback_order(providers: list, active: str) -> list:
@@ -457,6 +545,18 @@ NOT_CONFIGURED = (
 )
 
 
+def cooldown_left(key: str) -> float:
+    """Seconds a provider still sits out after a long Retry-After (0 = usable)."""
+    until = _cooldowns.get(key)
+    if until is None:
+        return 0.0
+    left = until - time.monotonic()
+    if left <= 0:
+        _cooldowns.pop(key, None)
+        return 0.0
+    return left
+
+
 async def run_search(query: str, count: int = 5) -> str:
     """Search with the default provider, falling back through the list."""
     providers, active = await load_providers()
@@ -465,15 +565,23 @@ async def run_search(query: str, count: int = 5) -> str:
 
     failures: list[tuple[dict, SearchProviderError]] = []
     for entry in fallback_order(providers, active):
+        key = entry.get("key")
+        left = cooldown_left(key)
+        if left > 0:
+            failures.append((entry, SearchProviderError(
+                429, f"rate limited (cooling down, {math.ceil(left)}s left)")))
+            continue
         try:
             results = await search_with_entry(entry, query, count)
         except SearchProviderError as e:
-            logger.warning(f"Web search provider {entry.get('key')} failed: {e.short}")
+            if e.retry_after:
+                _cooldowns[key] = time.monotonic() + e.retry_after
+            logger.warning(f"Web search provider {key} failed: {e.short}")
             failures.append((entry, e))
             continue
-        except Exception as e:  # never let one driver break the chain
-            msg = _redact(str(e))[:150] or type(e).__name__
-            logger.error(f"Web search provider {entry.get('key')} crashed: {msg}")
+        except Exception as e:  # never let one provider break the chain
+            msg = sanitize_error(str(e)) or type(e).__name__
+            logger.error(f"Web search provider {key} crashed: {msg}")
             failures.append((entry, SearchProviderError(None, msg)))
             continue
 

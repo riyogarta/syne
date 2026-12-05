@@ -23,6 +23,7 @@ def store(monkeypatch):
     monkeypatch.setattr(wsp, "set_config", set_config)
     monkeypatch.setattr(wsp, "delete_config", delete_config)
     monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    wsp._cooldowns.clear()
     return data
 
 
@@ -288,7 +289,7 @@ async def test_no_retry_on_key_or_credit_errors(monkeypatch, status):
     assert client.calls == 1
 
 
-async def test_429_long_retry_after_is_quota_no_retry(monkeypatch):
+async def test_429_long_retry_after_falls_back_not_quota(monkeypatch):
     monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
     slept = []
 
@@ -301,7 +302,8 @@ async def test_429_long_retry_after_is_quota_no_retry(monkeypatch):
     with pytest.raises(wsp.SearchProviderError) as e:
         await wsp._brave(client, "q", 5, "K", {})
     assert client.calls == 1 and slept == []
-    assert e.value.short == "429 rate limit or quota exceeded"
+    assert e.value.short == "429 rate limited (retry after 3600s, exceeds waiting limit)"
+    assert e.value.retry_after == 3600
 
 
 async def test_429_short_retry_after_is_retried(monkeypatch):
@@ -363,3 +365,135 @@ async def test_failure_and_no_results_are_distinct(store, monkeypatch):
     failed = await web_search_handler("q")
     assert failed.startswith("Error: Web search failed.")
     assert failed.endswith(wsp.NOT_EVIDENCE)
+
+
+# ---- v1.23.66: 429 diagnosis, RFC 9110 Retry-After, sanitize->truncate, cooldown ----
+
+def _patch_sleep(monkeypatch):
+    slept = []
+
+    async def fake_sleep(s):
+        slept.append(s)
+    monkeypatch.setattr(wsp.asyncio, "sleep", fake_sleep)
+    return slept
+
+
+def _http_date(seconds):
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    return format_datetime(datetime.now(timezone.utc) + timedelta(seconds=seconds), usegmt=True)
+
+
+async def test_429_retry_after_http_date_long(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    slept = _patch_sleep(monkeypatch)
+    r = _Resp(429, {})
+    r.headers = {"retry-after": _http_date(125)}
+    client = _SeqClient([r])
+    with pytest.raises(wsp.SearchProviderError) as e:
+        await wsp._brave(client, "q", 5, "K", {})
+    assert client.calls == 1 and slept == []
+    assert 100 < e.value.retry_after <= 125
+    assert e.value.short.startswith("429 rate limited (retry after 12")
+    assert e.value.short.endswith("s, exceeds waiting limit)")
+
+
+async def test_429_retry_after_http_date_short_is_waited(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    slept = _patch_sleep(monkeypatch)
+    r = _Resp(429, {})
+    r.headers = {"retry-after": _http_date(10)}
+    client = _SeqClient([r, _Resp(200, {"web": {"results": []}})])
+    assert await wsp._brave(client, "q", 5, "K", {}) == []
+    assert client.calls == 2 and len(slept) == 1 and 5 < slept[0] <= 10
+
+
+@pytest.mark.parametrize("body", [
+    '{"error": "Your account has run out of searches."}',
+    '{"type": "ErrorResponse", "error": {"code": "QUOTA_LIMITED", "status": 429}}',
+])
+async def test_429_quota_body_no_retry(monkeypatch, body):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    slept = _patch_sleep(monkeypatch)
+    client = _SeqClient([_Resp(429, {}, body)])
+    with pytest.raises(wsp.SearchProviderError) as e:
+        await wsp._brave(client, "q", 5, "K", {})
+    assert client.calls == 1 and slept == []
+    assert e.value.short == "429 quota or credits exhausted"
+    assert e.value.retry_after is None
+
+
+async def test_429_without_retry_after_backs_off_then_falls_back(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    slept = _patch_sleep(monkeypatch)
+    client = _SeqClient([_Resp(429, {})])
+    with pytest.raises(wsp.SearchProviderError) as e:
+        await wsp._brave(client, "q", 5, "K", {})
+    assert client.calls == 3 and slept == [2.0, 4.0]
+    assert e.value.short == "429 rate limit or quota exceeded"
+
+
+async def test_tavily_432_is_quota(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    body = '{"detail": {"error": "This request exceeds your plan\'s set usage limit."}}'
+    client = _SeqClient([_Resp(432, {}, body)])
+    with pytest.raises(wsp.SearchProviderError) as e:
+        await wsp._tavily(client, "q", 5, "K", {})
+    assert client.calls == 1
+    assert e.value.short == "432 quota or credits exhausted"
+
+
+async def test_sanitize_before_truncate(store, monkeypatch):
+    key = "tvly-" + "Q" * 40
+    await wsp.add_provider("tavily", key)
+
+    async def long_err(client, query, count, api_key, params):
+        raise wsp.SearchProviderError(400, "x" * 140 + " " + api_key + " tail")
+    monkeypatch.setattr(wsp, "_DRIVER_FUNCS", {"tavily": long_err})
+    out = await web_search_handler("q")
+    assert "tvly-" not in out and "QQQQ" not in out
+
+
+async def test_crash_with_bare_key_redacted(store, monkeypatch):
+    key = "bare-key-ABCDEFGH12345"
+    await wsp.add_provider("brave", key)
+
+    async def crash(client, query, count, api_key, params):
+        raise ValueError(f"weird state {api_key}")
+    monkeypatch.setattr(wsp, "_DRIVER_FUNCS", {"brave": crash})
+    out = await web_search_handler("q")
+    assert key not in out and "***" in out
+
+
+async def test_cooldown_skips_provider_until_expired(store, monkeypatch):
+    a = await wsp.add_provider("tavily", "t" * 20)
+    await wsp.add_provider("brave", "b" * 20)
+    calls = []
+    _fake_drivers(monkeypatch, {
+        "tavily": wsp.SearchProviderError(
+            429, "rate limited (retry after 120s, exceeds waiting limit)", retry_after=120),
+        "brave": HIT,
+    }, calls)
+    out = await web_search_handler("q")
+    assert calls == ["tavily", "brave"]
+    assert ("Tavily (tavily) failed (429 rate limited (retry after 120s, "
+            "exceeds waiting limit))") in out
+    assert 0 < wsp.cooldown_left(a["key"]) <= 120
+
+    calls.clear()
+    out = await web_search_handler("q")
+    assert calls == ["brave"]
+    assert "429 rate limited (cooling down, " in out
+
+    wsp._cooldowns[a["key"]] = wsp.time.monotonic() - 1  # expired
+    calls.clear()
+    await web_search_handler("q")
+    assert calls[0] == "tavily"
+
+
+async def test_success_ends_cooldown(store, monkeypatch):
+    a = await wsp.add_provider("tavily", "t" * 20)
+    wsp._cooldowns[a["key"]] = wsp.time.monotonic() + 999
+    _fake_drivers(monkeypatch, {"tavily": HIT}, [])
+    await wsp.search_with_entry(a, "test", 3)  # what /search Test runs
+    assert wsp.cooldown_left(a["key"]) == 0

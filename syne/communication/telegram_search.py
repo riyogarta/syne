@@ -135,7 +135,7 @@ class WebSearchMenuMixin:
             except wsp.SearchProviderError as e:
                 note = f"🧪 <b>{label}</b>: failed, {html.escape(e.short)}."
             except Exception as e:
-                note = f"🧪 <b>{label}</b>: failed, {html.escape(str(e)[:150])}."
+                note = f"🧪 <b>{label}</b>: failed, {html.escape(wsp.sanitize_error(str(e)) or type(e).__name__)}."
             await query.message.reply_text(note, parse_mode="HTML")
 
         elif data.startswith("wsearch:edit_label:"):
