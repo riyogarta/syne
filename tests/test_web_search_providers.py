@@ -82,7 +82,8 @@ async def test_single_provider_failure_message(store, monkeypatch):
     out = await web_search_handler("q")
     assert out == (
         "Error: Web search failed. Exa Auto (exa) returned 402: credits exhausted.\n"
-        "No backup provider is configured. Add another provider via /search."
+        "No backup provider is configured. Add another provider via /search.\n"
+        + wsp.NOT_EVIDENCE
     )
 
 
@@ -130,7 +131,8 @@ async def test_all_failed_message(store, monkeypatch):
         "1. Exa Auto (exa): 402 credits exhausted\n"
         "2. Tavily (tavily): 429 rate limited after 3 retries\n"
         "3. SerpApi (serpapi): request timed out (30s)\n"
-        "Check the providers via /search."
+        "Check the providers via /search.\n"
+        + wsp.NOT_EVIDENCE
     )
 
 
@@ -227,7 +229,7 @@ async def test_exa_402(monkeypatch):
     monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
     with pytest.raises(wsp.SearchProviderError) as e:
         await wsp._exa(_Client(_Resp(402, {})), "q", 5, "K", {"type": "lite"})
-    assert e.value.short == "402 credits exhausted"
+    assert e.value.short == "402 payment required or credits exhausted"
 
 
 async def test_serpapi_parsing_and_errors(monkeypatch):
@@ -245,8 +247,119 @@ async def test_serpapi_parsing_and_errors(monkeypatch):
     with pytest.raises(wsp.SearchProviderError) as e:
         await wsp._serpapi(_Client(_Resp(200, {
             "error": "Your account has run out of searches."})), "q", 5, "K", {})
-    assert e.value.short == "402 credits exhausted"
+    assert e.value.short == "402 payment required or credits exhausted"
 
     with pytest.raises(wsp.SearchProviderError) as e:
         await wsp._serpapi(_Client(_Resp(401, {}, "Invalid API key")), "q", 5, "K", {})
     assert e.value.short == "401 invalid or rejected API key"
+
+
+# ---- v1.23.65: status table, retry policy, redaction, failure != absence ----
+
+@pytest.mark.parametrize("status,text", [
+    (401, "invalid or rejected API key"),
+    (403, "access denied or insufficient permissions"),
+    (402, "payment required or credits exhausted"),
+    (429, "rate limit or quota exceeded"),
+    (500, "provider server error"),
+    (503, "provider server error"),
+])
+def test_status_messages(status, text):
+    assert wsp._error_for_status(status).short == f"{status} {text}"
+
+
+class _SeqClient:
+    """Returns the given responses in order (last one repeats)."""
+    def __init__(self, resps):
+        self.resps = list(resps)
+        self.calls = 0
+
+    async def request(self, method, url, **kw):
+        self.calls += 1
+        return self.resps[min(self.calls, len(self.resps)) - 1]
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+async def test_no_retry_on_key_or_credit_errors(monkeypatch, status):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    client = _SeqClient([_Resp(status, {})])
+    with pytest.raises(wsp.SearchProviderError):
+        await wsp._brave(client, "q", 5, "K", {})
+    assert client.calls == 1
+
+
+async def test_429_long_retry_after_is_quota_no_retry(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+    slept = []
+
+    async def fake_sleep(s):
+        slept.append(s)
+    monkeypatch.setattr(wsp.asyncio, "sleep", fake_sleep)
+    r = _Resp(429, {})
+    r.headers = {"retry-after": "3600"}
+    client = _SeqClient([r])
+    with pytest.raises(wsp.SearchProviderError) as e:
+        await wsp._brave(client, "q", 5, "K", {})
+    assert client.calls == 1 and slept == []
+    assert e.value.short == "429 rate limit or quota exceeded"
+
+
+async def test_429_short_retry_after_is_retried(monkeypatch):
+    monkeypatch.setattr(wsp, "_MIN_INTERVAL", 0)
+
+    async def fake_sleep(s):
+        pass
+    monkeypatch.setattr(wsp.asyncio, "sleep", fake_sleep)
+    r = _Resp(429, {})
+    r.headers = {"retry-after": "1"}
+    ok = _Resp(200, {"web": {"results": []}})
+    client = _SeqClient([r, ok])
+    assert await wsp._brave(client, "q", 5, "K", {}) == []
+    assert client.calls == 2
+
+
+def test_redact():
+    key = "sk-SECRET-123456"
+    msg = f"GET https://serpapi.com/search.json?q=x&api_key={key}&engine=google failed"
+    out = wsp._redact(msg, key)
+    assert key not in out and "api_key=***" in out
+    assert wsp._redact("Authorization: Bearer abcdefghij") == "Authorization: Bearer ***"
+    assert wsp._redact('{"x-api-key": "zzzzzzzz"}') == '{"x-api-key": "***"}'
+
+
+async def test_key_never_leaks_from_any_failure_path(store, monkeypatch):
+    import httpx
+    key = "serp-LEAKY-KEY-998877"
+    await wsp.add_provider("serpapi", key)
+
+    async def boom(client, query, count, api_key, params):
+        raise httpx.ConnectError(
+            f"connect failed for https://serpapi.com/search.json?api_key={api_key}")
+    monkeypatch.setattr(wsp, "_DRIVER_FUNCS", {"serpapi": boom})
+    out = await web_search_handler("q")
+    assert key not in out
+    assert "network or connection error" in out
+
+    async def raw(client, query, count, api_key, params):
+        raise wsp.SearchProviderError(400, f"bad request, key {api_key} rejected")
+    monkeypatch.setattr(wsp, "_DRIVER_FUNCS", {"serpapi": raw})
+    out = await web_search_handler("q")
+    assert key not in out and "***" in out
+
+    async def crash(client, query, count, api_key, params):
+        raise RuntimeError(f"unexpected api_key={api_key}")
+    monkeypatch.setattr(wsp, "_DRIVER_FUNCS", {"serpapi": crash})
+    out = await web_search_handler("q")
+    assert key not in out
+
+
+async def test_failure_and_no_results_are_distinct(store, monkeypatch):
+    await wsp.add_provider("tavily", "t" * 20)
+    _fake_drivers(monkeypatch, {"tavily": []}, [])
+    empty = await web_search_handler("q")
+    assert empty == "No results found for: q"
+    assert wsp.NOT_EVIDENCE not in empty
+    _fake_drivers(monkeypatch, {"tavily": wsp.SearchProviderError(500, "provider server error")}, [])
+    failed = await web_search_handler("q")
+    assert failed.startswith("Error: Web search failed.")
+    assert failed.endswith(wsp.NOT_EVIDENCE)

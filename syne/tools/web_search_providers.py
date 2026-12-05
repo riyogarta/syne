@@ -44,6 +44,7 @@ TIMEOUT_S = 30
 _MAX_RETRIES = 3
 _BASE_DELAY = 2.0     # seconds
 _MIN_INTERVAL = 1.1   # seconds between requests (Brave free: 1 req/sec)
+_MAX_RETRY_WAIT = 30.0  # longer Retry-After on 429 = quota exhausted, no retry
 _last_request_time: float = 0.0
 
 
@@ -93,7 +94,11 @@ async def _request(client, method: str, url: str, **kwargs):
                     delay = float(retry_after) if retry_after else _BASE_DELAY * (2 ** attempt)
                 except ValueError:
                     delay = _BASE_DELAY * (2 ** attempt)
-                delay = min(delay, 30.0)
+                if response.status_code == 429 and delay > _MAX_RETRY_WAIT:
+                    # Asked to wait longer than we would: a quota, not a burst.
+                    # Retrying cannot help, so hand over to the next provider.
+                    return response
+                delay = min(delay, _MAX_RETRY_WAIT)
                 logger.warning(
                     f"Web search {response.status_code}, retrying in {delay:.1f}s "
                     f"(attempt {attempt + 1}/{_MAX_RETRIES})"
@@ -104,15 +109,26 @@ async def _request(client, method: str, url: str, **kwargs):
     return response
 
 
+MSG_401 = "invalid or rejected API key"
+MSG_403 = "access denied or insufficient permissions"
+MSG_402 = "payment required or credits exhausted"
+MSG_429 = "rate limit or quota exceeded"
+MSG_5XX = "provider server error"
+MSG_TIMEOUT = f"request timed out ({TIMEOUT_S}s)"
+MSG_NETWORK = "network or connection error"
+
+
 def _error_for_status(status: int, body: str = "") -> SearchProviderError:
-    if status in (401, 403):
-        return SearchProviderError(status, "invalid or rejected API key")
+    if status == 401:
+        return SearchProviderError(status, MSG_401)
+    if status == 403:
+        return SearchProviderError(status, MSG_403)
     if status == 402:
-        return SearchProviderError(status, "credits exhausted")
+        return SearchProviderError(status, MSG_402)
     if status == 429:
-        return SearchProviderError(status, f"rate limited after {_MAX_RETRIES} retries")
+        return SearchProviderError(status, MSG_429)
     if status >= 500:
-        return SearchProviderError(status, "server error")
+        return SearchProviderError(status, MSG_5XX)
     body = re.sub(r"\s+", " ", body or "").strip()[:150]
     return SearchProviderError(status, body or "request rejected")
 
@@ -153,6 +169,23 @@ def _strip_markdown(text: str) -> str:
 def _check(response) -> None:
     if response.status_code != 200:
         raise _error_for_status(response.status_code, response.text)
+
+
+# Query-string / header style secrets that a raw provider or httpx message
+# may echo back (SerpApi sends the key in the URL).
+_SECRET_RE = re.compile(
+    r"((?:api[_-]?key|x-api-key|token|authorization|bearer)[\"']?\s*[=:]\s*[\"']?(?:bearer\s+)?)[^\s&\"',;]+",
+    re.I,
+)
+
+
+def _redact(text: str, *secrets: str) -> str:
+    """Mask API keys in a message before it reaches the user or the log."""
+    text = text or ""
+    for s in secrets:
+        if s and len(s) >= 6:
+            text = text.replace(s, "***")
+    return _SECRET_RE.sub(r"\1***", text)
 
 
 # ============================================================
@@ -204,9 +237,9 @@ async def _serpapi(client, query: str, count: int, api_key: str, params: dict) -
             return []
         low = err.lower()
         if "api key" in low:
-            raise SearchProviderError(401, "invalid or rejected API key")
+            raise SearchProviderError(401, MSG_401)
         if "run out of searches" in low or "out of searches" in low:
-            raise SearchProviderError(402, "credits exhausted")
+            raise SearchProviderError(402, MSG_402)
         raise SearchProviderError(None, err[:150])
     return [
         {"title": x.get("title") or "", "url": x.get("link") or "", "snippet": x.get("snippet") or ""}
@@ -382,12 +415,13 @@ async def search_with_entry(entry: dict, query: str, count: int) -> list:
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
             return await fn(client, query, count, api_key, entry.get("params") or {})
-    except SearchProviderError:
-        raise
+    except SearchProviderError as e:
+        raise SearchProviderError(e.code, _redact(e.text, api_key)) from None
     except httpx.TimeoutException:
-        raise SearchProviderError(None, f"request timed out ({TIMEOUT_S}s)")
+        raise SearchProviderError(None, MSG_TIMEOUT) from None
     except httpx.HTTPError as e:
-        raise SearchProviderError(None, f"connection error: {str(e)[:120] or type(e).__name__}")
+        logger.debug(f"web search network error: {_redact(str(e), api_key)}")
+        raise SearchProviderError(None, MSG_NETWORK) from None
 
 
 def fallback_order(providers: list, active: str) -> list:
@@ -412,6 +446,11 @@ def format_results(query: str, results: list, count: int) -> str:
     return f"Search results for: {query}\n\n" + "\n\n".join(lines)
 
 
+NOT_EVIDENCE = (
+    "This is a search service failure, not evidence that the information "
+    "is unavailable online."
+)
+
 NOT_CONFIGURED = (
     "Error: Web search is not configured. No search provider has been added.\n"
     "Ask the owner to add one via /search."
@@ -433,8 +472,9 @@ async def run_search(query: str, count: int = 5) -> str:
             failures.append((entry, e))
             continue
         except Exception as e:  # never let one driver break the chain
-            logger.error(f"Web search provider {entry.get('key')} crashed: {e}")
-            failures.append((entry, SearchProviderError(None, str(e)[:150] or type(e).__name__)))
+            msg = _redact(str(e))[:150] or type(e).__name__
+            logger.error(f"Web search provider {entry.get('key')} crashed: {msg}")
+            failures.append((entry, SearchProviderError(None, msg)))
             continue
 
         body = format_results(query, results, count)
@@ -447,11 +487,13 @@ async def run_search(query: str, count: int = 5) -> str:
         entry, err = failures[0]
         return (
             f"Error: Web search failed. {_name(entry)} {err.sentence}.\n"
-            "No backup provider is configured. Add another provider via /search."
+            "No backup provider is configured. Add another provider via /search.\n"
+            + NOT_EVIDENCE
         )
     lines = [f"{i}. {_name(f)}: {err.short}" for i, (f, err) in enumerate(failures, 1)]
     return (
         f"Error: Web search failed on all {len(failures)} providers:\n"
         + "\n".join(lines)
-        + "\nCheck the providers via /search."
+        + "\nCheck the providers via /search.\n"
+        + NOT_EVIDENCE
     )
