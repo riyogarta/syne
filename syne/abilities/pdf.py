@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from syne.abilities.base import Ability
+from syne.abilities.base import Ability, _get_workspace_root
 from syne.abilities import _inline_md, _media
 
 logger = logging.getLogger("syne.ability.pdf")
@@ -738,13 +738,17 @@ class PdfAbility(Ability):
     _VISION_MAX_PAGES = 10  # max pages to send to vision (cost/time guard)
     _VISION_DPI = 150  # render resolution — balance quality vs size
     _VISION_CONCURRENCY = 5  # parallel vision calls (avoid provider rate limit)
-    _VISION_OVERALL_TIMEOUT = 90  # seconds — give up if vision takes too long
+    _VISION_OVERALL_TIMEOUT = 180  # seconds — give up if vision takes too long
+    _VISION_RETRIES = 3  # attempts per page for transient errors (429/5xx/timeout)
+    _VISION_RETRY_DELAY = 2.0  # seconds before the 2nd attempt, doubled after
 
     # Prompts (specialized per page type)
     _PROMPT_OCR = (
-        "Transcribe all visible text in this PDF page verbatim. "
-        "If there are diagrams, tables, or images, briefly describe them. "
-        "Preserve the reading order top-to-bottom."
+        "Transcribe ALL visible text in this PDF page verbatim, top-to-bottom. "
+        "Tables: transcribe every row and every cell, do not skip rows. "
+        "Do NOT summarize, do NOT describe what the document is about, "
+        "do NOT write things like 'the table lists ...'. Output the text itself. "
+        "Only for a pure picture without text, give a one-line description."
     )
     _PROMPT_DRAWING = (
         "This page contains a technical/architectural drawing (CAD, blueprint, floor plan, schematic). "
@@ -853,8 +857,15 @@ class PdfAbility(Ability):
             per_page_vision: dict[int, str] = {}
             vision_used = 0
             if vision_budget:
-                per_page_vision = await self._describe_pages_via_vision(doc, vision_budget)
-                vision_used = sum(1 for v in per_page_vision.values() if v)
+                per_page_vision = await self._describe_pages_via_vision(
+                    doc, vision_budget, hint=user_prompt or "",
+                    partial_ok=bool(input_data.get("vision_partial_ok")),
+                    image_dir=input_data.get("page_image_dir") or "",
+                )
+                vision_used = sum(
+                    1 for v in per_page_vision.values()
+                    if v and not v.startswith("[Vision failed")
+                )
 
             doc.close()
 
@@ -901,9 +912,18 @@ class PdfAbility(Ability):
         if vision_skipped:
             stats.append(f"{vision_skipped} skipped (vision limit {self._VISION_MAX_PAGES})")
         header = f"PDF: {filename or 'document.pdf'} ({', '.join(stats)})"
+        _img_dir = input_data.get("page_image_dir") or ""
+        if _img_dir and vision_budget:
+            header += (
+                f"\nPage images: {_img_dir}/page<N>.png "
+                "(read one closer with image_analysis_local)"
+            )
         return f"{header}\n\n{full_text}{truncated}"
 
-    async def _describe_pages_via_vision(self, doc, page_jobs: list[tuple[int, str]]) -> dict[int, str]:
+    async def _describe_pages_via_vision(
+        self, doc, page_jobs: list[tuple[int, str]], hint: str = "",
+        partial_ok: bool = False, image_dir: str = "",
+    ) -> dict[int, str]:
         """Render PDF pages as images and send to image_analysis ability in parallel.
 
         Args:
@@ -929,6 +949,12 @@ class PdfAbility(Ability):
                 mat = fitz.Matrix(zoom, zoom)
                 pix = page.get_pixmap(matrix=mat, alpha=False)
                 img_bytes = pix.tobytes("png")
+                if image_dir:
+                    try:
+                        with open(os.path.join(image_dir, f"page{idx + 1}.png"), "wb") as fh:
+                            fh.write(img_bytes)
+                    except OSError:
+                        pass
                 img_b64 = _b64.b64encode(img_bytes).decode("ascii")
                 rendered.append((idx, mode, img_b64))
             except Exception as e:
@@ -937,23 +963,43 @@ class PdfAbility(Ability):
         # Parallel vision calls with concurrency cap
         sem = asyncio.Semaphore(self._VISION_CONCURRENCY)
 
+        hint = (hint or "").strip()[:500]
+
+        def _transient(err: str) -> bool:
+            return bool(re.search(
+                r"HTTP (429|5\d\d)|timeout|timed out|unavailable|overloaded|rate limit",
+                err or "", re.IGNORECASE,
+            ))
+
         async def _one(idx: int, mode: str, img_b64: str) -> tuple[int, str | None, str | None]:
             prompt = self._PROMPT_DRAWING if mode == "drawing" else self._PROMPT_OCR
+            if hint:
+                prompt += (
+                    f"\n\nThe reader is looking for: {hint}\n"
+                    "Transcribe every part related to that in full."
+                )
+            err = "empty vision result"
             async with sem:
-                try:
-                    result = await ia.execute(
-                        params={
-                            "image_base64": img_b64,
-                            "mime_type": "image/png",
-                            "prompt": prompt,
-                        },
-                        context={},
-                    )
-                    if result.get("success") and result.get("result"):
-                        return idx, str(result["result"]).strip(), None
-                    return idx, None, result.get("error") or "empty vision result"
-                except Exception as e:
-                    return idx, None, f"{type(e).__name__}: {e}"
+                for attempt in range(self._VISION_RETRIES):
+                    try:
+                        result = await ia.execute(
+                            params={
+                                "image_base64": img_b64,
+                                "mime_type": "image/png",
+                                "prompt": prompt,
+                            },
+                            context={},
+                        )
+                        if result.get("success") and result.get("result"):
+                            return idx, str(result["result"]).strip(), None
+                        err = result.get("error") or "empty vision result"
+                    except Exception as e:
+                        err = f"{type(e).__name__}: {e}"
+                    if attempt == self._VISION_RETRIES - 1 or not _transient(err):
+                        break
+                    logger.info(f"PDF vision page {idx + 1}: {err[:120]}; retry {attempt + 2}")
+                    await asyncio.sleep(self._VISION_RETRY_DELAY * (2 ** attempt))
+            return idx, None, err
 
         tasks = [_one(idx, mode, b64) for idx, mode, b64 in rendered]
         try:
@@ -966,9 +1012,17 @@ class PdfAbility(Ability):
                 f"PDF vision timed out after {self._VISION_OVERALL_TIMEOUT}s"
             ) from e
         errors = [f"page {idx + 1}: {err}" for idx, _desc, err in outputs if err]
-        if errors:
+        if errors and not partial_ok:
             raise RuntimeError("PDF vision failed — " + "; ".join(errors))
-        return {idx: desc for idx, desc, _err in outputs if desc}
+        out = {idx: desc for idx, desc, _err in outputs if desc}
+        for idx, _desc, err in outputs:
+            if err:
+                note = f"[Vision failed after retries: {err}]"
+                if image_dir:
+                    page_png = os.path.join(image_dir, f"page{idx + 1}.png")
+                    note += f" Page image saved: {page_png} (read it with image_analysis_local)"
+                out[idx] = note
+        return out
 
     # pip package name → import name mapping
     _DEPS = {
@@ -1047,6 +1101,7 @@ class PdfAbility(Ability):
                     },
                     "url": {"type": "string"},
                     "pdf_base64": {"type": "string", "description": "Base64-encoded PDF (for read_from_base64)"},
+                    "prompt": {"type": "string", "description": "For read_from_base64: what to look for; scanned pages are transcribed with this in focus"},
                     "out_name": {"type": "string"},
                     "timeout_s": {"type": "integer", "default": 20},
                     "verify_ssl": {"type": "boolean", "default": True},
@@ -1198,10 +1253,25 @@ class PdfAbility(Ability):
                 # for scanned (image-only) pages and technical drawings.
                 # Without this, a scanned PDF stored in memory read as empty.
                 filename = params.get("filename") or "document.pdf"
+                # Stored PDFs: one bad page must not hide the others, and the
+                # rendered pages stay on disk so a page can be re-read closer.
+                image_dir = ""
+                try:
+                    stem = _safe_filename(os.path.splitext(filename)[0]) or "pdf"
+                    image_dir = os.path.join(
+                        _get_workspace_root(), "temp", f"pdfpages_{stem}_{_now_ts()}"
+                    )
+                    os.makedirs(image_dir, exist_ok=True)
+                except Exception:
+                    image_dir = ""
                 full_text = await self.pre_process(
                     "document",
-                    {"base64": pdf_b64, "filename": filename, "mime_type": "application/pdf"},
-                    "",
+                    {
+                        "base64": pdf_b64, "filename": filename,
+                        "mime_type": "application/pdf",
+                        "vision_partial_ok": True, "page_image_dir": image_dir,
+                    },
+                    params.get("prompt") or "",
                 ) or ""
                 truncated = "[... truncated at" in full_text
 

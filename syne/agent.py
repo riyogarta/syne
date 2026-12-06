@@ -2539,7 +2539,8 @@ class SyneAgent:
             try:
                 result = await ab.execute(
                     {"action": "read_from_base64", "pdf_base64": b64,
-                     "filename": blob.get("filename") or "document.pdf"},
+                     "filename": blob.get("filename") or "document.pdf",
+                     "prompt": prompt or ""},
                     {"session_id": str(getattr(conv, "session_id", "")) if conv else ""},
                 )
             except Exception as e:
