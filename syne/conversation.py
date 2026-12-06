@@ -293,10 +293,10 @@ def scripted_consent_reply(tool_name: str, result: str, args: Optional[dict] = N
         _c = " ".join(str((args or {}).get("content") or "").split())
         if len(_c) > 120:
             _c = _c[:120].rstrip() + " …"
-        return f"✅ Memori sudah diperbarui: {_c}" if _c else "✅ Memori sudah diperbarui."
+        return f"✅ Memory updated: {_c}" if _c else "✅ Memory updated."
     if text.lower().startswith("error"):
-        return f"❌ Memori gagal diperbarui: {text}"
-    return f"✅ {text}" if text else "✅ Selesai."
+        return f"❌ Memory update failed: {text}"
+    return f"✅ {text}" if text else "✅ Done."
 
 
 class Conversation:
