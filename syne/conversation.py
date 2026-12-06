@@ -254,6 +254,28 @@ def consent_approved_result(hash_hex: str, result: str) -> str:
     )
 
 
+HELD_TURN_NOTE = "[Yes/No confirmation buttons were sent to the user. Nothing else was said.]"
+
+
+def held_turn_transcript_text(content: str, pending_hash: str) -> str:
+    """Assistant text to persist for a turn that ended on a held consent.
+
+    When a consent is pending at end-of-turn, the user receives ONLY the
+    canonical Yes/No prompt; the model's own draft ("waiting for your
+    approval ...") is discarded and never sent. Persisting that unsent draft
+    put it in history right before the "ya" from the Yes button, and the
+    model then retracted it after the action ran ("I said it was waiting,
+    but it already ran"). Persist what actually happened instead. If the
+    draft itself carries the button marker it WAS sent as is, so keep it.
+    """
+    if not pending_hash:
+        return content
+    from .consent import CONSENT_BUTTON_MARKER
+    if CONSENT_BUTTON_MARKER in (content or ""):
+        return content
+    return HELD_TURN_NOTE
+
+
 class Conversation:
     """Manages a single conversation session."""
 
@@ -2378,9 +2400,13 @@ class Conversation:
                 logger.exception("Verification loop crashed — sending response as-is")
 
         # Save assistant response, with this turn's instrumentation
+        # A held consent sends only the Yes/No prompt: persist that fact,
+        # not the discarded draft (see held_turn_transcript_text).
         _turn_stats = self._ts_finish()
         await self.save_message(
-            "assistant", response.content,
+            "assistant",
+            held_turn_transcript_text(
+                response.content, getattr(self, "_pending_consent_hash", "") or ""),
             metadata={"turn_stats": _turn_stats} if _turn_stats else None,
         )
 
