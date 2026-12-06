@@ -276,6 +276,25 @@ def held_turn_transcript_text(content: str, pending_hash: str) -> str:
     return HELD_TURN_NOTE
 
 
+# Tools whose Yes-button result is answered by script, not by the LLM.
+# Nothing follows these actions, so an LLM continuation only adds risk:
+# it re-reads the transcript and narrates about the button itself.
+SCRIPTED_CONSENT_TOOLS = frozenset({"memory_update"})
+
+
+def scripted_consent_reply(tool_name: str, result: str):
+    """Fixed reply after Yes for SCRIPTED_CONSENT_TOOLS, else None."""
+    if tool_name not in SCRIPTED_CONSENT_TOOLS:
+        return None
+    text = (result or "").strip()
+    m = _re.match(r"^Memory id (\d+) updated\.?$", text)
+    if m:
+        return f"✅ Memori #{m.group(1)} sudah diperbarui."
+    if text.lower().startswith("error"):
+        return f"❌ Memori gagal diperbarui: {text}"
+    return f"✅ {text}" if text else "✅ Selesai."
+
+
 class Conversation:
     """Manages a single conversation session."""
 
@@ -1820,6 +1839,17 @@ class Conversation:
                 f"original tool_use — the LLM will likely re-issue the "
                 f"tool_use next turn."
             )
+
+        # Scripted reply (Riyo, 6 Des 2026): for SCRIPTED_CONSENT_TOOLS the
+        # Yes click is answered by code with a fixed message. No LLM turn.
+        _scripted = scripted_consent_reply(pending_tool, result_str)
+        if _scripted is not None:
+            try:
+                await self.save_message("assistant", _scripted)
+            except Exception as e:
+                logger.warning(f"Consent bypass: save scripted reply failed: {e}")
+            logger.info(f"Consent bypass: scripted reply for {pending_tool}, no LLM turn")
+            return _scripted
 
         # ─── LLM continuation ───────────────────────────────────────────────
         # This is what makes multi-step workflows finish. After surgery,
