@@ -403,6 +403,13 @@ INSERT INTO abilities (name, description, version, source, module_path, requires
     ('office', 'Create Microsoft Office documents (Word, Excel, PowerPoint)', '1.0', 'bundled', 'syne.abilities.office', 'family')
 ON CONFLICT (name) DO NOTHING;
 
+-- PDF reading limits (v1.23.77). Seeds every key the pdf ability reads from
+-- abilities.config so the owner can see and tune them. `defaults || config`
+-- keeps any value already set; only missing keys are filled. Idempotent.
+UPDATE abilities
+SET config = '{"max_pdf_mb": 25, "max_text_chars": 50000, "vision_min_text_chars": 30, "drawing_min_vectors": 20, "drawing_max_text_chars": 800, "mixed_min_image_cover": 0.25, "vision_max_pages": 10, "vision_dpi": 150, "vision_concurrency": 5, "vision_page_timeout": 400, "vision_retries": 3, "vision_retry_delay": 2.0}'::jsonb || COALESCE(config, '{}'::jsonb)
+WHERE name = 'pdf';
+
 -- ============================================================
 -- GROUPS: Registered chat groups/channels
 -- ============================================================

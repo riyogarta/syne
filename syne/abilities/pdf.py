@@ -748,7 +748,9 @@ class PdfAbility(Ability):
 
     # Owner-tunable limits: abilities.config of 'pdf' (key -> attr, type, min, max, scale).
     # Set with update_ability(action='config', name='pdf', config='{"vision_max_pages": 20}').
-    # A key removed from the config falls back to the class default above.
+    # Defaults are seeded into the DB by schema.sql (missing keys only), so a
+    # key removed from the config comes back on the next `syne update`.
+    # Keep schema.sql in sync when a default here changes.
     _CONFIG_KEYS = {
         "max_pdf_mb": ("_MAX_PDF_BYTES", int, 1, 200, 1024 * 1024),
         "max_text_chars": ("_MAX_TEXT_CHARS", int, 5_000, 500_000, 1),
@@ -1236,7 +1238,7 @@ class PdfAbility(Ability):
             "- Comparison PDF: `pdf(action='make_comparison', title='...')`\n"
             "- Reading limits (owner): `update_ability(action='config', name='pdf', "
             "config='{\"vision_max_pages\": 20}')`. Keys: "
-            + ", ".join(self._CONFIG_KEYS) + ". Remove a key to restore its default."
+            + ", ".join(self._CONFIG_KEYS) + ". Defaults are seeded by schema.sql."
         )
 
 
