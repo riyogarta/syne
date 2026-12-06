@@ -1191,20 +1191,26 @@ class PdfAbility(Ability):
 
                 import fitz  # PyMuPDF
                 doc = fitz.open(stream=content, filetype="pdf")
-                texts = []
-                for i in range(doc.page_count):
-                    page = doc.load_page(i)
-                    texts.append(page.get_text("text").strip())
-                full_text = "\n\n".join([t for t in texts if t])
                 pages = doc.page_count
                 doc.close()
+
+                # Same pipeline as an uploaded PDF: text per page, plus vision
+                # for scanned (image-only) pages and technical drawings.
+                # Without this, a scanned PDF stored in memory read as empty.
+                filename = params.get("filename") or "document.pdf"
+                full_text = await self.pre_process(
+                    "document",
+                    {"base64": pdf_b64, "filename": filename, "mime_type": "application/pdf"},
+                    "",
+                ) or ""
+                truncated = "[... truncated at" in full_text
 
                 return {
                     "success": True,
                     "result": {
                         "page_count": pages,
-                        "text": full_text[: self._MAX_TEXT_CHARS],
-                        "truncated": len(full_text) > self._MAX_TEXT_CHARS,
+                        "text": full_text,
+                        "truncated": truncated,
                     },
                 }
 
