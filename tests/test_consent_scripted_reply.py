@@ -23,3 +23,16 @@ def test_memory_update_error():
 def test_other_tools_keep_llm_continuation():
     assert scripted_consent_reply("shell", "ok") is None
     assert scripted_consent_reply("file_write", "written") is None
+
+
+def test_memory_update_refused_is_failure():
+    out = scripted_consent_reply(
+        "memory_update",
+        "Refused: memory id 7 is category 'rules', which is protected and cannot be overwritten via memory_update.",
+    )
+    assert out.startswith("❌ Memory update failed")
+
+
+def test_memory_update_empty_or_unexpected_is_failure():
+    assert scripted_consent_reply("memory_update", "").startswith("❌")
+    assert scripted_consent_reply("memory_update", "something odd").startswith("❌")

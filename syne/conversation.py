@@ -294,9 +294,9 @@ def scripted_consent_reply(tool_name: str, result: str, args: Optional[dict] = N
         if len(_c) > 120:
             _c = _c[:120].rstrip() + " …"
         return f"✅ Memory updated: {_c}" if _c else "✅ Memory updated."
-    if text.lower().startswith("error"):
-        return f"❌ Memory update failed: {text}"
-    return f"✅ {text}" if text else "✅ Done."
+    # Only the exact success string counts as success. Anything else
+    # (Error..., Refused..., empty, unexpected) is a failure.
+    return f"❌ Memory update failed: {text}" if text else "❌ Memory update failed."
 
 
 class Conversation:
