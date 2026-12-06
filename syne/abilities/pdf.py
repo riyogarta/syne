@@ -739,9 +739,65 @@ class PdfAbility(Ability):
     _VISION_MAX_PAGES = 10  # max pages to send to vision (cost/time guard)
     _VISION_DPI = 150  # render resolution — balance quality vs size
     _VISION_CONCURRENCY = 5  # parallel vision calls (avoid provider rate limit)
-    _VISION_OVERALL_TIMEOUT = 180  # seconds — give up if vision takes too long
+    # Per page, all retries included, counted from the moment the page gets a
+    # vision slot (queue time is not counted). Default: 3 attempts x 120 s
+    # (longest HTTP timeout in image_analysis, the Ollama driver) + retry delays.
+    _VISION_PAGE_TIMEOUT = 400
     _VISION_RETRIES = 3  # attempts per page for transient errors (429/5xx/timeout)
     _VISION_RETRY_DELAY = 2.0  # seconds before the 2nd attempt, doubled after
+
+    # Owner-tunable limits: abilities.config of 'pdf' (key -> attr, type, min, max, scale).
+    # Set with update_ability(action='config', name='pdf', config='{"vision_max_pages": 20}').
+    # A key removed from the config falls back to the class default above.
+    _CONFIG_KEYS = {
+        "max_pdf_mb": ("_MAX_PDF_BYTES", int, 1, 200, 1024 * 1024),
+        "max_text_chars": ("_MAX_TEXT_CHARS", int, 5_000, 500_000, 1),
+        "vision_min_text_chars": ("_VISION_MIN_TEXT_CHARS", int, 0, 1_000, 1),
+        "drawing_min_vectors": ("_DRAWING_MIN_VECTORS", int, 1, 10_000, 1),
+        "drawing_max_text_chars": ("_DRAWING_MAX_TEXT_CHARS", int, 0, 100_000, 1),
+        "mixed_min_image_cover": ("_MIXED_MIN_IMAGE_COVER", float, 0.0, 1.0, 1),
+        "vision_max_pages": ("_VISION_MAX_PAGES", int, 0, 200, 1),
+        "vision_dpi": ("_VISION_DPI", int, 72, 300, 1),
+        "vision_concurrency": ("_VISION_CONCURRENCY", int, 1, 20, 1),
+        "vision_page_timeout": ("_VISION_PAGE_TIMEOUT", int, 10, 3_600, 1),
+        "vision_retries": ("_VISION_RETRIES", int, 1, 10, 1),
+        "vision_retry_delay": ("_VISION_RETRY_DELAY", float, 0.0, 60.0, 1),
+    }
+
+    def _apply_config(self, config: dict | None) -> None:
+        """Apply owner overrides from abilities.config onto this instance."""
+        cfg = config if isinstance(config, dict) else {}
+        for key in getattr(self, "_cfg_applied", set()):
+            self.__dict__.pop(self._CONFIG_KEYS[key][0], None)
+        applied: set[str] = set()
+        for key, (attr, typ, lo, hi, scale) in self._CONFIG_KEYS.items():
+            if key not in cfg:
+                continue
+            try:
+                val = typ(cfg[key])
+            except (TypeError, ValueError):
+                logger.warning(f"pdf config {key}={cfg[key]!r} is not {typ.__name__}; using default")
+                continue
+            if val < lo or val > hi:
+                clamped = min(max(val, lo), hi)
+                logger.warning(f"pdf config {key}={val} out of range {lo}-{hi}; using {clamped}")
+                val = clamped
+            setattr(self, attr, val * scale if scale != 1 else val)
+            applied.add(key)
+        self._cfg_applied = applied
+
+    async def _load_config_from_db(self) -> dict:
+        try:
+            import json
+            from ..db.connection import get_connection
+            async with get_connection() as conn:
+                row = await conn.fetchrow("SELECT config FROM abilities WHERE name = $1", "pdf")
+                if row and row["config"]:
+                    c = row["config"]
+                    return json.loads(c) if isinstance(c, str) else dict(c)
+        except Exception as e:
+            logger.debug(f"pdf: could not load config from DB: {e}")
+        return {}
 
     # Prompts (specialized per page type)
     _PROMPT_OCR = (
@@ -780,6 +836,7 @@ class PdfAbility(Ability):
         # Only handle PDFs — let other docs fall through
         if "pdf" not in mime and not filename.lower().endswith(".pdf"):
             return None
+        self._apply_config(config)
 
         # Channels hand over either base64 or a saved file path (WhatsApp and
         # Discord store large files on disk), same contract as office.
@@ -956,7 +1013,7 @@ class PdfAbility(Ability):
                        (selects the vision prompt).
 
         Returns dict {page_index: description}. Raises if any page fails.
-        Bounded by _VISION_CONCURRENCY (parallelism) + _VISION_OVERALL_TIMEOUT.
+        Bounded by _VISION_CONCURRENCY (parallelism) + _VISION_PAGE_TIMEOUT per page.
         """
         import base64 as _b64
         from .image_analysis import ImageAnalysisAbility
@@ -995,6 +1052,29 @@ class PdfAbility(Ability):
                 err or "", re.IGNORECASE,
             ))
 
+        async def _attempts(idx: int, prompt: str, img_b64: str) -> tuple[int, str | None, str | None]:
+            err = "empty vision result"
+            for attempt in range(self._VISION_RETRIES):
+                try:
+                    result = await ia.execute(
+                        params={
+                            "image_base64": img_b64,
+                            "mime_type": "image/png",
+                            "prompt": prompt,
+                        },
+                        context={},
+                    )
+                    if result.get("success") and result.get("result"):
+                        return idx, str(result["result"]).strip(), None
+                    err = result.get("error") or "empty vision result"
+                except Exception as e:
+                    err = f"{type(e).__name__}: {e}"
+                if attempt == self._VISION_RETRIES - 1 or not _transient(err):
+                    break
+                logger.info(f"PDF vision page {idx + 1}: {err[:120]}; retry {attempt + 2}")
+                await asyncio.sleep(self._VISION_RETRY_DELAY * (2 ** attempt))
+            return idx, None, err
+
         async def _one(idx: int, mode: str, img_b64: str) -> tuple[int, str | None, str | None]:
             prompt = self._PROMPT_DRAWING if mode == "drawing" else self._PROMPT_OCR
             if hint:
@@ -1002,39 +1082,20 @@ class PdfAbility(Ability):
                     f"\n\nThe reader is looking for: {hint}\n"
                     "Transcribe every part related to that in full."
                 )
-            err = "empty vision result"
+            # The time limit is per page and starts once the page has a slot:
+            # queued pages are not penalised, and one slow page can no longer
+            # throw away pages that already succeeded.
             async with sem:
-                for attempt in range(self._VISION_RETRIES):
-                    try:
-                        result = await ia.execute(
-                            params={
-                                "image_base64": img_b64,
-                                "mime_type": "image/png",
-                                "prompt": prompt,
-                            },
-                            context={},
-                        )
-                        if result.get("success") and result.get("result"):
-                            return idx, str(result["result"]).strip(), None
-                        err = result.get("error") or "empty vision result"
-                    except Exception as e:
-                        err = f"{type(e).__name__}: {e}"
-                    if attempt == self._VISION_RETRIES - 1 or not _transient(err):
-                        break
-                    logger.info(f"PDF vision page {idx + 1}: {err[:120]}; retry {attempt + 2}")
-                    await asyncio.sleep(self._VISION_RETRY_DELAY * (2 ** attempt))
-            return idx, None, err
+                try:
+                    return await asyncio.wait_for(
+                        _attempts(idx, prompt, img_b64),
+                        timeout=self._VISION_PAGE_TIMEOUT,
+                    )
+                except asyncio.TimeoutError:
+                    return idx, None, f"timed out after {self._VISION_PAGE_TIMEOUT}s"
 
         tasks = [_one(idx, mode, b64) for idx, mode, b64 in rendered]
-        try:
-            outputs = await asyncio.wait_for(
-                asyncio.gather(*tasks),
-                timeout=self._VISION_OVERALL_TIMEOUT,
-            )
-        except asyncio.TimeoutError as e:
-            raise RuntimeError(
-                f"PDF vision timed out after {self._VISION_OVERALL_TIMEOUT}s"
-            ) from e
+        outputs = await asyncio.gather(*tasks)
         mode_of = dict(page_jobs)
         errors = [
             f"page {idx + 1}: {err}" for idx, _desc, err in outputs
@@ -1172,7 +1233,10 @@ class PdfAbility(Ability):
             "- Make from URL: `pdf(action='make_from_url', url='https://...', out_name='file.pdf')`\n"
             "- Read PDF URL: `pdf(action='read_from_url', url='https://.../file.pdf')`\n"
             "- Read PDF base64: `pdf(action='read_from_base64', pdf_base64='...')`\n"
-            "- Comparison PDF: `pdf(action='make_comparison', title='...')`"
+            "- Comparison PDF: `pdf(action='make_comparison', title='...')`\n"
+            "- Reading limits (owner): `update_ability(action='config', name='pdf', "
+            "config='{\"vision_max_pages\": 20}')`. Keys: "
+            + ", ".join(self._CONFIG_KEYS) + ". Remove a key to restore its default."
         )
 
 
@@ -1267,6 +1331,10 @@ class PdfAbility(Ability):
                 pdf_b64 = params.get("pdf_base64") or ""
                 if not pdf_b64:
                     raise ValueError("pdf_base64 is required")
+                cfg = context.get("config")
+                if cfg is None:
+                    cfg = await self._load_config_from_db()
+                self._apply_config(cfg)
                 import base64
                 content = base64.b64decode(pdf_b64)
                 if len(content) > self._MAX_PDF_BYTES:
@@ -1300,6 +1368,7 @@ class PdfAbility(Ability):
                         "vision_partial_ok": True, "page_image_dir": image_dir,
                     },
                     params.get("prompt") or "",
+                    config=cfg,
                 ) or ""
                 truncated = "[... truncated at" in full_text
 
