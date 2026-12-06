@@ -733,6 +733,7 @@ class PdfAbility(Ability):
     _VISION_MIN_TEXT_CHARS = 30  # below this → page treated as image-only
     _DRAWING_MIN_VECTORS = 20  # above this → page has technical drawing (CAD-like)
     _DRAWING_MAX_TEXT_CHARS = 800  # if also < this much text → drawing dominates
+    _MIXED_MIN_IMAGE_COVER = 0.25  # text page whose embedded images cover >= this share → also vision
 
     # Vision budget
     _VISION_MAX_PAGES = 10  # max pages to send to vision (cost/time guard)
@@ -836,11 +837,26 @@ class PdfAbility(Ability):
                     pass
                 per_page_vector_count.append(vec_count)
 
+                # Share of the page covered by embedded raster images
+                # (scanned tables, screenshots, photos of text).
+                img_cover = 0.0
+                try:
+                    page_area = page.rect.get_area() or 1.0
+                    for info in page.get_image_info():
+                        r = fitz.Rect(info["bbox"]) & page.rect
+                        if not r.is_empty:
+                            img_cover += r.get_area()
+                    img_cover = min(img_cover / page_area, 1.0)
+                except Exception:
+                    pass
+
                 # Classify
                 if len(t) < self._VISION_MIN_TEXT_CHARS:
                     per_page_mode.append("image")  # image-only → OCR
                 elif vec_count >= self._DRAWING_MIN_VECTORS and len(t) < self._DRAWING_MAX_TEXT_CHARS:
                     per_page_mode.append("drawing")  # technical drawing → text + vision
+                elif img_cover >= self._MIXED_MIN_IMAGE_COVER:
+                    per_page_mode.append("mixed")  # text + large image → text + vision OCR
                 else:
                     per_page_mode.append("text")  # regular text page
 
@@ -848,9 +864,11 @@ class PdfAbility(Ability):
             # Prioritize: drawing pages by vector count desc, then image pages
             drawing_idx = [i for i, m in enumerate(per_page_mode) if m == "drawing"]
             image_idx = [i for i, m in enumerate(per_page_mode) if m == "image"]
+            mixed_idx = [i for i, m in enumerate(per_page_mode) if m == "mixed"]
             drawing_idx.sort(key=lambda i: per_page_vector_count[i], reverse=True)
             vision_queue: list[tuple[int, str]] = [(i, "drawing") for i in drawing_idx] + \
-                                                  [(i, "image") for i in image_idx]
+                                                  [(i, "image") for i in image_idx] + \
+                                                  [(i, "mixed") for i in mixed_idx]
             vision_budget = vision_queue[: self._VISION_MAX_PAGES]
             vision_skipped = len(vision_queue) - len(vision_budget)
 
@@ -879,7 +897,10 @@ class PdfAbility(Ability):
                 if t.strip():
                     section.append(t)
                 if v.strip():
-                    label = "Drawing" if mode == "drawing" else "Vision OCR"
+                    label = {
+                        "drawing": "Drawing",
+                        "mixed": "Vision OCR (page has images)",
+                    }.get(mode, "Vision OCR")
                     section.append(f"[{label}]\n{v}")
                 if section:
                     parts.append(f"--- Page {i + 1} ---\n" + "\n\n".join(section))
@@ -900,6 +921,7 @@ class PdfAbility(Ability):
         n_text = sum(1 for m in per_page_mode if m == "text")
         n_drawing = sum(1 for m in per_page_mode if m == "drawing")
         n_image = sum(1 for m in per_page_mode if m == "image")
+        n_mixed = sum(1 for m in per_page_mode if m == "mixed")
         stats = [f"{pages} pages", f"{len(full_text)} chars"]
         if n_text:
             stats.append(f"{n_text} text")
@@ -907,6 +929,8 @@ class PdfAbility(Ability):
             stats.append(f"{n_drawing} drawing")
         if n_image:
             stats.append(f"{n_image} image")
+        if n_mixed:
+            stats.append(f"{n_mixed} text+image")
         if vision_used:
             stats.append(f"{vision_used} via vision")
         if vision_skipped:
@@ -1011,7 +1035,11 @@ class PdfAbility(Ability):
             raise RuntimeError(
                 f"PDF vision timed out after {self._VISION_OVERALL_TIMEOUT}s"
             ) from e
-        errors = [f"page {idx + 1}: {err}" for idx, _desc, err in outputs if err]
+        mode_of = dict(page_jobs)
+        errors = [
+            f"page {idx + 1}: {err}" for idx, _desc, err in outputs
+            if err and mode_of.get(idx) != "mixed"
+        ]
         if errors and not partial_ok:
             raise RuntimeError("PDF vision failed — " + "; ".join(errors))
         out = {idx: desc for idx, desc, _err in outputs if desc}
