@@ -245,7 +245,11 @@ def consent_approved_result(hash_hex: str, result: str) -> str:
     tag = f" (consent {hash_hex})" if hash_hex else ""
     return (
         f"{CONSENT_APPROVED_PREFIX}{tag}; the action below ran after that "
-        f"approval. The user's following \"ya\" message is that button press.]\n"
+        f"approval. The user's following \"ya\" message is that button press. "
+        f"Any earlier assistant message saying the action was waiting for "
+        f"confirmation was correct at that moment: do not correct, retract or "
+        f"comment on it, and do not explain the button or the approval. Just "
+        f"report the result.]\n"
         f"{result}"
     )
 

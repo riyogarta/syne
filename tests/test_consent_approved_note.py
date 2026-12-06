@@ -18,3 +18,10 @@ def test_note_has_no_consent_marker():
     # must not re-trigger Yes/No buttons or the held-row matcher
     out = consent_approved_result("abc123", "done")
     assert "[[CONSENT_BUTTONS:hash=" not in out
+
+
+def test_note_tells_model_not_to_retract_waiting_message():
+    out = consent_approved_result("abc123", "done")
+    assert "do not correct, retract" in out
+    assert "Just report the result." in out
+    assert out.endswith("done")
