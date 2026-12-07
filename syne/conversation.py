@@ -1443,7 +1443,7 @@ class Conversation:
             m.get("id") for m in (memories or []) if m.get("id") is not None
         ]
         # 2c. Rule-built KG links of the recalled reference chunks: memory
-        #     id -> its 'chunk' entity -> ayahs -> other chunks. Appended after
+        #     id -> its 'chunk' entity -> target items -> other chunks. Appended after
         #     the keyword lines; config kg.chunk_link_limit = 0 turns it off.
         if memories:
             try:

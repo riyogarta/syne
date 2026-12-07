@@ -219,7 +219,7 @@ JOIN kg_entities oe ON oe.id = x.object_id
 """
 
 
-_AYAH_SQL = """
+_TARGET_SQL = """
 SELECT e.id, e.name
 FROM kg_entities e
 WHERE e.entity_type = ANY($3::text[]) AND e.name = ANY($1::text[])
@@ -231,10 +231,10 @@ WHERE e.entity_type = ANY($3::text[]) AND e.name = ANY($1::text[])
         AND s.origin = 'llm' AND s.created_at >= $2)
 """
 
-_AYAH_MAX_RANGE = 10   # a longer "QS 2:1-286" mention seeds nothing
+_TARGET_MAX_RANGE = 10   # a mentioned range longer than this seeds nothing
 
 
-async def _ayah_seeds(conn, query: str, era) -> list:
+async def _target_seeds(conn, query: str, era) -> list:
     """Node IDs of the link-target items mentioned in the message that
     have relations from the KG worker, in the order
     mentioned. Every link target in kg.ref_sources is tried."""
@@ -244,10 +244,10 @@ async def _ayah_seeds(conn, query: str, era) -> list:
         for index in await target_indexes(conn):
             refs, _rej = _refs.parse_mentions(query, index)
             for ref in refs:
-                if ref.end - ref.start + 1 > _AYAH_MAX_RANGE:
+                if ref.end - ref.start + 1 > _TARGET_MAX_RANGE:
                     continue
-                for a in ref.ayahs():
-                    n = index.node_name(ref.surah, a)
+                for a in ref.item_range():
+                    n = index.node_name(ref.unit, a)
                     if n not in names:
                         names.append(n)
                         if index.node_type not in types:
@@ -257,7 +257,7 @@ async def _ayah_seeds(conn, query: str, era) -> list:
         return []
     if not names:
         return []
-    rows = await conn.fetch(_AYAH_SQL, names, era, types)
+    rows = await conn.fetch(_TARGET_SQL, names, era, types)
     order = {n: i for i, n in enumerate(names)}
     return [int(r["id"]) for r in sorted(rows, key=lambda r: order.get(r["name"], 1 << 20))]
 
@@ -363,7 +363,7 @@ async def recall_kg(
                     if int(r["id"]) not in seeds:
                         seeds.append(int(r["id"]))
             if re.search(r"\d", query or ""):
-                for eid in await _ayah_seeds(conn, query, era):
+                for eid in await _target_seeds(conn, query, era):
                     if eid not in seeds:
                         seeds.append(eid)
             if mids:

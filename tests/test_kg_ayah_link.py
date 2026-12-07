@@ -21,8 +21,8 @@ AYAH_ROWS = [
 
 @pytest.fixture(autouse=True)
 def _fresh_index(monkeypatch):
-    monkeypatch.setitem(K._AYAH_INDEX, "index", None)
-    monkeypatch.setitem(K._AYAH_INDEX, "at", 0.0)
+    monkeypatch.setitem(K._TARGET_CACHE, "index", None)
+    monkeypatch.setitem(K._TARGET_CACHE, "at", 0.0)
 
     async def gc(key, default=None):
         return QF.REF_SOURCES if key == "kg.ref_sources" else default
@@ -50,7 +50,7 @@ def _index():
     ("QS. Al-Baqarah 2:255", (2, 255)),
 ])
 def test_single_ayah_parsed(name, ref):
-    assert Q.parse_single_ayah(name, _index()) == ref
+    assert Q.parse_single_item(name, _index()) == ref
 
 
 @pytest.mark.parametrize("name", [
@@ -59,14 +59,14 @@ def test_single_ayah_parsed(name, ref):
     "gemini-3.8-flash", "Paket C 3", "QS Al-Baqarah 2:300", "QS. Al-Qamar (2): 46",
 ])
 def test_not_a_single_ayah(name):
-    assert Q.parse_single_ayah(name, _index()) is None
+    assert Q.parse_single_item(name, _index()) is None
 
 
 def test_build_surah_index_unchanged():
     q = ["Al-Quran - Al-Qamar (القمر) - Bulan\nSurat ke-54, Makkiyah, Ayat 1-55"]
     i = QF.build_surah_index(q, {"Bulan": 54})
     j = QF.surah_index_from({54: "Al-Qamar"}, {54: 55}, {"Bulan": 54})
-    assert (i.names, i.ayah_counts, i.keys) == (j.names, j.ayah_counts, j.keys)
+    assert (i.names, i.item_counts, i.keys) == (j.names, j.item_counts, j.keys)
 
 
 # ── resolve_entity ────────────────────────────────────────────────────────
@@ -97,8 +97,8 @@ class _AConn:
 async def test_verse_name_joins_ayah_entity():
     c = _AConn()
     s = {k: v[0] for k, v in K.DEFAULTS.items()}
-    assert await K.resolve_entity(c, "QS. Al-Qamar: 46", "concept", None, s) == (132676, "ayah")
-    assert await K.resolve_entity(c, "QS 2:255", "item", None, s) == (132676, "ayah")
+    assert await K.resolve_entity(c, "QS. Al-Qamar: 46", "concept", None, s) == (132676, "target")
+    assert await K.resolve_entity(c, "QS 2:255", "item", None, s) == (132676, "target")
     assert c.lookups == ["QS 54:46", "QS 2:255"]
     assert c.fetches == 1                       # index cached
 
@@ -133,7 +133,7 @@ async def test_recall_seeds_mentioned_ayah(monkeypatch):
             calls.append((sql, a))
             if "description FROM kg_entities" in sql:
                 return AYAH_ROWS
-            if sql is R._AYAH_SQL:
+            if sql is R._TARGET_SQL:
                 return [{"id": 132676, "name": "QS 54:46"}]
             if sql is R._MATCH_SQL:
                 return []
@@ -154,7 +154,7 @@ async def test_recall_seeds_mentioned_ayah(monkeypatch):
     monkeypatch.setattr(R, "get_config", gc)
     monkeypatch.setattr(R, "get_connection", gconn)
     lines = await R.recall_kg("apa kata QS Al-Qamar: 46 dan QS 2:1-286", [])
-    ayah_call = next(a for sql, a in calls if sql is R._AYAH_SQL)
+    ayah_call = next(a for sql, a in calls if sql is R._TARGET_SQL)
     assert ayah_call[0] == ["QS 54:46"]          # long range seeds nothing
     expand = [a for sql, a in calls if "unnest($1::int[])" in sql]
     assert expand[0][0] == [132676]

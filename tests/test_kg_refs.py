@@ -47,7 +47,7 @@ def test_parse_quran_chunk():
 
 
 def test_index_counts(idx):
-    assert idx.ayah_counts[2] == 286
+    assert idx.item_counts[2] == 286
     assert idx.names[2] == "Al-Baqarah"
 
 
@@ -102,9 +102,9 @@ def test_mention_rejects(idx):
         "QS. Ibrahim (15): 4", idx)
     assert refs == []
     reasons = {why for _raw, why in rejects}
-    assert "unknown_surah" in reasons
-    assert "ayah_out_of_range" in reasons
-    assert "surah_conflict" in reasons
+    assert "unknown_unit" in reasons
+    assert "item_out_of_range" in reasons
+    assert "unit_conflict" in reasons
 
 
 def test_mentions_dedup(idx):
@@ -139,7 +139,7 @@ def test_part():
 
 
 def test_ref_helpers():
-    assert list(R.Ref(2, 5, 7).ayahs()) == [5, 6, 7]
+    assert list(R.Ref(2, 5, 7).item_range()) == [5, 6, 7]
     assert QF.ayah_entity_name(2, 255) == "QS 2:255"
 
 

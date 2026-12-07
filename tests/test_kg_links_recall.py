@@ -193,10 +193,10 @@ def test_qs_pattern_surat_and_ayat_punct():
 async def test_migration_44_is_a_no_op():
     from syne.db import migrations as M
     entry = next(m for m in M.MIGRATIONS if m[0] == 44)
-    assert entry[1] is M._m44_kg_qs_pattern_and_aliases
+    assert entry[1] is M._m44_noop
     conn = MagicMock()
     conn.execute = AsyncMock()
-    await M._m44_kg_qs_pattern_and_aliases(conn)
+    await M._m44_noop(conn)
     conn.execute.assert_not_called()          # v1.23.80: no corpus in code
 
 
@@ -210,13 +210,13 @@ def test_qs_pattern_name_comma_surah_colon_ayah():
     refs, rejects = R.parse_mentions("(QS. As-Saff, 61:4) dan (QS. Al-Ahq\u0101f, 46:21)", i)
     assert refs == [R.Ref(61, 4, 4), R.Ref(46, 21, 21)] and rejects == []
     refs, rejects = R.parse_mentions("QS. As-Saff, 46:4", i)
-    assert refs == [] and rejects[0][1] == "surah_conflict"
+    assert refs == [] and rejects[0][1] == "unit_conflict"
 
 
 async def test_migration_45_is_a_no_op():
     from syne.db import migrations as M
-    assert (45, M._m45_kg_qs_pattern_surah_comma, "transactional") in M.MIGRATIONS
+    assert (45, M._m45_noop, "transactional") in M.MIGRATIONS
     conn = MagicMock()
     conn.execute = AsyncMock()
-    await M._m45_kg_qs_pattern_surah_comma(conn)
+    await M._m45_noop(conn)
     conn.execute.assert_not_called()

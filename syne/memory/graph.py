@@ -396,7 +396,7 @@ async def recall_graph(
 
 # Links of recalled reference chunks (rule-built KG, v1.22.65).
 _KG_LINK_HOP1 = 200        # hop-1 relations fetched for the recalled chunks
-_KG_LINK_PER_AYAH = 20     # hop-2 relations fetched per target node reached
+_KG_LINK_PER_NODE = 20     # hop-2 relations fetched per target node reached
 # Structural predicates of the rule-built KG. Every other predicate (cites,
 # and the title_predicate of each kg.ref_sources entry) links a chunk to what
 # it is about and is shown first from hop 1.
@@ -535,14 +535,14 @@ async def recall_chunk_links(
                            seed_rank.get(int(r["object_id"]), big))
 
             hop1 = sorted(hop1, key=lambda r: (_srank(r), int(r["rid"])))
-            ayah_ids: list[int] = []
+            node_ids: list[int] = []
             for r in hop1:
                 for eid, et in ((r["subject_id"], r["s_type"]), (r["object_id"], r["o_type"])):
-                    if et in node_types and int(eid) not in ayah_ids:
-                        ayah_ids.append(int(eid))
+                    if et in node_types and int(eid) not in node_ids:
+                        node_ids.append(int(eid))
 
             hop2: list = []
-            if ayah_ids:
+            if node_ids:
                 cond2 = "AND LOWER(TRIM(m.category)) = ANY($4)" if extra else ""
                 hop2 = await conn.fetch(
                     f"""
@@ -564,7 +564,7 @@ async def recall_chunk_links(
                     JOIN kg_entities o ON o.id = x.object_id
                     ORDER BY x.ord, {order_out}, x.rid
                     """,
-                    ayah_ids, _KG_LINK_PER_AYAH, seed_ids, *extra,
+                    node_ids, _KG_LINK_PER_NODE, seed_ids, *extra,
                 )
     except Exception as e:
         logger.error(f"Chunk link recall failed: {e}")

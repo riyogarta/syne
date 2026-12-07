@@ -47,9 +47,9 @@ def _split_keywords(raw: str) -> list[str]:
 def _matches(keyword: str, haystack: str) -> bool:
     """Word-boundary match.
 
-    Substring matching is wrong here: the Indonesian trigger 'ayat' would fire on
+    Substring matching is wrong here: the Indonesian trigger 'bayar' would fire on
     'pembayaran', and 'pln' on 'plnya'. Boundaries are computed on the normalized
-    text so multi-word keywords ('surat al kahfi') still work.
+    text so multi-word keywords ('tagihan listrik') still work.
     """
     kw = _normalize(keyword)
     if not kw:

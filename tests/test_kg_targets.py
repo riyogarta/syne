@@ -69,7 +69,7 @@ def test_plan_links_non_quran_target():
     assert (note, "cites", "polis 7 pasal 12") in rels
     assert (note, "cites", "polis 7 pasal 3") in rels and (note, "cites", "polis 7 pasal 4") in rels
     assert (note, "cites", "qs 2:25") in rels                     # Qur'an unchanged
-    assert plan.rejects[("catatan", "unknown_surah")] == 1        # "polis mobil"
+    assert plan.rejects[("catatan", "unknown_unit")] == 1        # "polis mobil"
     assert plan.entities[("polis 7 pasal 12", "pasal")] == \
         ("Polis 7 Pasal 12", "pasal", "Kesehatan Keluarga 12")
 
@@ -77,8 +77,8 @@ def test_plan_links_non_quran_target():
 def test_plain_normalizer():
     i = R.build_target_index([ROWS[1]["content"]], R.target_config(SOURCES["polis"]))
     assert i.resolve("KESEHATAN-keluarga") == 7 and i.resolve("Kesehatan") is None
-    assert R.parse_single_ayah("polis kesehatan keluarga pasal 12", i) == (7, 12)
-    assert R.parse_single_ayah("polis kesehatan keluarga pasal 21", i) is None
+    assert R.parse_single_item("polis kesehatan keluarga pasal 12", i) == (7, 12)
+    assert R.parse_single_item("polis kesehatan keluarga pasal 21", i) is None
 
 
 # ── extraction joins the target node ─────────────────────────────────────
@@ -111,8 +111,8 @@ class _Conn:
 
 @pytest.fixture
 def _cfg(monkeypatch):
-    monkeypatch.setitem(K._AYAH_INDEX, "index", None)
-    monkeypatch.setitem(K._AYAH_INDEX, "at", 0.0)
+    monkeypatch.setitem(K._TARGET_CACHE, "index", None)
+    monkeypatch.setitem(K._TARGET_CACHE, "at", 0.0)
     store = {"kg.ref_sources": SOURCES}
 
     async def gc(key, default=None):
@@ -125,8 +125,8 @@ async def test_resolve_entity_joins_non_quran_node(_cfg):
     c = _Conn()
     s = {k: v[0] for k, v in K.DEFAULTS.items()}
     assert await K.resolve_entity(c, "Polis Kesehatan Keluarga pasal 12", "concept", None, s) \
-        == (4242, "ayah")
-    assert await K.resolve_entity(c, "QS 2:255", "concept", None, s) == (4242, "ayah")
+        == (4242, "target")
+    assert await K.resolve_entity(c, "QS 2:255", "concept", None, s) == (4242, "target")
     assert c.lookups == [("Polis 7 Pasal 12", "pasal"), ("QS 2:255", "ayah")]
     assert "pasal" in K.reference_types()
 

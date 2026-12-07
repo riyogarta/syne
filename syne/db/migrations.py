@@ -1268,16 +1268,16 @@ async def _m43_seed_kg_rule_config(conn) -> None:
         )
 
 
-async def _m44_kg_qs_pattern_and_aliases(conn) -> None:
-    """Was: Qur'an mention pattern and aliases (v1.22.66).
+async def _m44_noop(conn) -> None:
+    """Was: a corpus mention pattern and aliases (v1.22.66).
 
     Since v1.23.80 the code carries no corpus (corpus config lives in the
     database only), so this is a no-op; the number is kept for ordering.
     """
 
 
-async def _m45_kg_qs_pattern_surah_comma(conn) -> None:
-    """Was: Qur'an mention pattern update (v1.22.67).
+async def _m45_noop(conn) -> None:
+    """Was: a corpus mention pattern update (v1.22.67).
 
     Since v1.23.80 the code carries no corpus (corpus config lives in the
     database only), so this is a no-op; the number is kept for ordering.
@@ -1457,7 +1457,7 @@ async def _m55_kg_link_targets(conn) -> None:
     """Link-target rules move into kg.ref_sources (Riyo, 18 Nov 2026). Idempotent.
 
     Refreshes the kg.* descriptions from default_config() and deletes the
-    legacy kg.qs_pattern. (Until v1.23.80 it also turned a Qur'an entry
+    legacy kg.qs_pattern key. (Until v1.23.80 it also turned a corpus entry
     without a 'target' into one from code defaults; the code carries no
     corpus any more.)
     """
@@ -1509,7 +1509,7 @@ async def _m58_guard_contains_title_target(conn) -> None:
     """v1.23.10 (Riyo, 19 Nov 2026). Idempotent.
 
     1. Memory guard DDL again: 'contains' no longer counts as a reference,
-       so two chunks holding the same ayah do not lock each other.
+       so two chunks holding the same target item do not lock each other.
     2. kg.ref_sources: an entry with a title pattern and no title_target
        gets one when exactly one link target exists (jsonb key order must
        not decide which reference a title points at).
@@ -1822,8 +1822,8 @@ async def _m71_citation_enabled(conn) -> None:
         "ON CONFLICT (key) DO NOTHING", ENABLED_KEY, ENABLED_DESC)
 
 
-async def _m72_qs_mention_pattern(conn) -> None:
-    """Was: Qur'an mention pattern update (v1.23.79, review v1.23.38-77).
+async def _m72_noop(conn) -> None:
+    """Was: a corpus mention pattern update (v1.23.79, review v1.23.38-77).
 
     Since v1.23.80 the code carries no corpus (corpus config lives in the
     database only), so this is a no-op; the number is kept for ordering.
@@ -1898,8 +1898,8 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (41, _m41_remove_auto_capture, "transactional"),
     (42, _m42_kg_relation_sources, "transactional"),
     (43, _m43_seed_kg_rule_config, "transactional"),
-    (44, _m44_kg_qs_pattern_and_aliases, "transactional"),
-    (45, _m45_kg_qs_pattern_surah_comma, "transactional"),
+    (44, _m44_noop, "transactional"),
+    (45, _m45_noop, "transactional"),
     (46, _m46_memory_guard_config, "transactional"),
     (47, _m47_rule_checker_model, "transactional"),
     (48, _m48_memory_guard_max_retries, "transactional"),
@@ -1926,7 +1926,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (69, _m69_drop_kg_daily_limit, "transactional"),
     (70, _m70_shared_rewrite_budget, "transactional"),
     (71, _m71_citation_enabled, "transactional"),
-    (72, _m72_qs_mention_pattern, "transactional"),
+    (72, _m72_noop, "transactional"),
     (73, _m73_corpus_config_in_db, "transactional"),
 ]
 

@@ -216,10 +216,10 @@ async def _have(_t, names):
     ("QS 2:255-3:5", []),                       # cross-surah range: start checked only
     ("QS. Al-Ikhlas: 112:1", []),               # name: surah:ayah
     ("QS An-Nas: 114:1", []),
-    ("QS al-Baqarah: 2:300", ["ayah_out_of_range"]),
+    ("QS al-Baqarah: 2:300", ["item_out_of_range"]),
     ("QS. Al-Baqarah: 255", []),
     ("QS 2:286-287", ["bad_range"]),
-    ("QS. Al-Ikhlas: 2:1", ["surah_conflict"]),
+    ("QS. Al-Ikhlas: 2:1", ["unit_conflict"]),
 ])
 def test_qs_mentions(text, failed):
     from syne import citation_check as CC
@@ -229,7 +229,7 @@ def test_qs_mentions(text, failed):
 
 
 def test_migration_72_is_a_no_op():
-    from syne.db.migrations import _m72_qs_mention_pattern
+    from syne.db.migrations import _m72_noop
 
     class C:
         async def fetchval(self, *a):
@@ -238,7 +238,7 @@ def test_migration_72_is_a_no_op():
         async def execute(self, *a):
             raise AssertionError("must not write")
 
-    asyncio.run(_m72_qs_mention_pattern(C()))
+    asyncio.run(_m72_noop(C()))
 
 
 def test_unverified_tag_not_in_code_url_or_decimal():

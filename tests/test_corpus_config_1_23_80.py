@@ -18,6 +18,8 @@ from syne.memory.engine import MemoryEngine
 from tests import quran_fixture as QF
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+# v1.23.81: corpus terms are gone from core names, reason codes and regex groups too.
+CORPUS_TERMS = re.compile(r"surah|\bayahs?\b|\bayat\b|\bQS\b|_ayah|ayah_", re.I)
 # Corpus names. Generic API words stay allowed, e.g. the regex group name
 # 'surah' that an owner's title/head patterns may use.
 CORPUS_WORDS = re.compile(r"alquran|qur'?an|ibnukatsir|asbab|bukhari|riyadhus|"
@@ -53,7 +55,8 @@ def test_core_sources_name_no_corpus():
                 "syne/config_guide.py", "syne/db/schema.sql"):
         code = (ROOT / rel).read_text()
         hits = [ln for ln in code.splitlines()
-                if CORPUS_WORDS.search(ln) and "v1.23.80" not in ln]
+                if (CORPUS_WORDS.search(ln) or CORPUS_TERMS.search(ln))
+                and "v1.23.80" not in ln]
         assert not hits, (rel, hits[:3])
 
 
@@ -63,9 +66,9 @@ def test_kind_alone_is_not_a_target():
 
 
 def test_empty_index_matches_nothing():
-    i = R.SurahIndex()
+    i = R.RefIndex()
     assert R.parse_mentions("QS 2:255", i) == ([], [])
-    assert R.parse_ayah_ref("QS 2:255", i) is None
+    assert R.parse_ref("QS 2:255", i) is None
 
 
 def test_complete_only_when_set():
@@ -100,8 +103,8 @@ def test_append_only_from_config():
 
 
 def test_reference_types_from_config(monkeypatch):
-    monkeypatch.setitem(K._AYAH_INDEX, "types", ["ayah"])
-    monkeypatch.setitem(K._AYAH_INDEX, "protected", ["kaidah_entry", "ayah"])
+    monkeypatch.setitem(K._TARGET_CACHE, "types", ["ayah"])
+    monkeypatch.setitem(K._TARGET_CACHE, "protected", ["kaidah_entry", "ayah"])
     assert K.reference_types() == ["chunk", "ayah", "kaidah_entry"]
 
 
@@ -124,3 +127,11 @@ def test_predicate_order_from_config():
     # the order an owner sets to keep contains, asbab_of, cites, the rest
     assert O("p", ["asbab_of", "bad'); x", "cites"]) == (
         "CASE p WHEN 'contains' THEN 0 WHEN 'asbab_of' THEN 1 WHEN 'cites' THEN 2 ELSE 3 END")
+
+
+def test_surah_group_is_not_a_unit():
+    """v1.23.81: only the group 'unit' names the unit in head/title patterns."""
+    idx = QF.surah_index_from({2: "Al-Baqarah"}, {2: 286})
+    assert R.parse_title("T 2:5", r"^T (?P<surah>\d+):(?P<a1>\d+)$", idx) == (None, "no_unit")
+    assert R.parse_title("T 2:5", r"^T (?P<unit>\d+):(?P<a1>\d+)$", idx) == (R.Ref(2, 5, 5), "ok")
+    assert R.parse_head("T 2:5", r"^T (?P<surah>\d+):(?P<a1>\d+)") is None

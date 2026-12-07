@@ -15,8 +15,8 @@ CFG: dict = {}
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setitem(K._AYAH_INDEX, "index", None)
-    monkeypatch.setitem(K._AYAH_INDEX, "at", 0.0)
+    monkeypatch.setitem(K._TARGET_CACHE, "index", None)
+    monkeypatch.setitem(K._TARGET_CACHE, "at", 0.0)
     CFG.clear()
 
     async def gc(key, default=None):
@@ -33,14 +33,14 @@ def _index():
 
 def test_parse_ayah_ref_range():
     i = _index()
-    r = Q.parse_ayah_ref("QS 18:71-73", i)
-    assert (r.surah, r.start, r.end) == (18, 71, 73)
-    r = Q.parse_ayah_ref("QS. Al-Baqarah: 255-257", i)
-    assert (r.surah, r.start, r.end) == (2, 255, 257)
-    assert Q.parse_ayah_ref("QS 2:255-300", i) is None
-    assert Q.parse_ayah_ref("QS 2:257-255", i) is None
-    assert Q.parse_single_ayah("QS 18:71-73", i) is None
-    assert Q.parse_single_ayah("QS 18:71", i) == (18, 71)
+    r = Q.parse_ref("QS 18:71-73", i)
+    assert (r.unit, r.start, r.end) == (18, 71, 73)
+    r = Q.parse_ref("QS. Al-Baqarah: 255-257", i)
+    assert (r.unit, r.start, r.end) == (2, 255, 257)
+    assert Q.parse_ref("QS 2:255-300", i) is None
+    assert Q.parse_ref("QS 2:257-255", i) is None
+    assert Q.parse_single_item("QS 18:71-73", i) is None
+    assert Q.parse_single_item("QS 18:71", i) == (18, 71)
 
 
 class WConn:

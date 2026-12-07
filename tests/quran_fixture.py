@@ -123,7 +123,7 @@ DEFAULT_TITLE_PATTERNS = {
         r"(?:\s*-\s*(?P<a2>\d+))?(?:\s*\((?:bagian|part) \d+/\d+\))?\s*$"
     ),
     "asbabnuzul": (
-        r"^Asbab Nuzul \u2014 QS\.? (?P<name>.+?) (?P<surah>\d+):(?P<a1>\d+)"
+        r"^Asbab Nuzul \u2014 QS\.? (?P<name>.+?) (?P<unit>\d+):(?P<a1>\d+)"
         r"(?:\s*-\s*(?P<a2>\d+))?\s*$"
     ),
 }
@@ -156,8 +156,8 @@ def build_surah_index(quran_chunks, aliases=None):
     return R.build_target_index(quran_chunks, {**quran_target(), "aliases": {}}, aliases)
 
 
-def surah_index_from(names, ayah_counts, aliases=None):
-    return R.target_index_from(names, ayah_counts, {**quran_target(), "aliases": aliases or {}})
+def surah_index_from(names, item_counts, aliases=None):
+    return R.target_index_from(names, item_counts, {**quran_target(), "aliases": aliases or {}})
 
 
 def ayah_entity_name(surah, ayah):

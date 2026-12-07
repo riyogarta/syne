@@ -33,12 +33,12 @@ async def test_valid_reference_passes():
 
 async def test_out_of_range_fails():
     r = await _chk("Lihat QS 2:300.")
-    assert r.failed == [("QS 2:300", "ayah_out_of_range")]
+    assert r.failed == [("QS 2:300", "item_out_of_range")]
 
 
 async def test_unknown_surah_fails():
     r = await _chk("Lihat QS 200:1.")
-    assert r.failed and r.failed[0][1] == "unknown_surah"
+    assert r.failed and r.failed[0][1] == "unknown_unit"
 
 
 async def test_backticks_ignored():
@@ -55,7 +55,7 @@ async def test_missing_node_fails():
 
 async def test_partial_target_only_unknown():
     r = await _chk("Lihat QS 2:300.", complete=set())
-    assert r.ok and r.unknown == [("QS 2:300", "ayah_out_of_range")]
+    assert r.ok and r.unknown == [("QS 2:300", "item_out_of_range")]
 
 
 async def test_no_reference():
@@ -87,13 +87,13 @@ def test_mark_unverified_not_start_of_range():
 
 
 def test_nudge_names_reason():
-    n = CC.build_nudge(CC.CitationResult(failed=[("QS 2:300", "ayah_out_of_range")]))
+    n = CC.build_nudge(CC.CitationResult(failed=[("QS 2:300", "item_out_of_range")]))
     assert "QS 2:300" in n and "does not exist" in n and "backtick" not in n
 
 
 # ── loop wiring ─────────────────────────────────────────────────────────
 
-BAD = CC.CitationResult(checked=1, failed=[("QS 2:300", "ayah_out_of_range")])
+BAD = CC.CitationResult(checked=1, failed=[("QS 2:300", "item_out_of_range")])
 GOOD = CC.CitationResult(checked=1, passed=1)
 CLEAN = CheckResult(VerdictState.CLEAN)
 

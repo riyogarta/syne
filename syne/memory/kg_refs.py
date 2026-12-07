@@ -148,13 +148,13 @@ def target_node_types(sources) -> list[str]:
 def parse_head(content: str, pattern: str) -> Optional[tuple[int, str, int, int]]:
     """(unit, name, first_item, last_item) from a target chunk's head, else None.
 
-    Groups: unit (or surah), a1, optional a2, optional name.
+    Groups: unit, a1, optional a2, optional name.
     """
     m = re.match(pattern, content or "")
     if not m:
         return None
     g = m.groupdict()
-    unit = g.get("unit") or g.get("surah")
+    unit = g.get("unit")
     if not unit or not g.get("a1"):
         return None
     a1 = int(g["a1"])
@@ -165,11 +165,11 @@ def parse_head(content: str, pattern: str) -> Optional[tuple[int, str, int, int]
 
 
 @dataclass
-class SurahIndex:
+class RefIndex:
     """Index of one link target: unit names, item counts and lookup keys,
     plus the target's rules (empty = matches nothing)."""
     names: dict[int, str] = field(default_factory=dict)
-    ayah_counts: dict[int, int] = field(default_factory=dict)
+    item_counts: dict[int, int] = field(default_factory=dict)
     keys: dict[str, int] = field(default_factory=dict)
     ambiguous: set[str] = field(default_factory=set)
     norm: Normalizer = field(default_factory=Normalizer)
@@ -194,13 +194,10 @@ class SurahIndex:
         return f"{self.names.get(unit, '')} {item}".strip()
 
 
-RefIndex = SurahIndex
-
-
-def _empty_index(cfg: Optional[dict]) -> SurahIndex:
+def _empty_index(cfg: Optional[dict]) -> RefIndex:
     if cfg is None:
-        return SurahIndex()
-    return SurahIndex(
+        return RefIndex()
+    return RefIndex(
         norm=normalizer_from(cfg.get("normalize")),
         node_type=cfg["node_type"], node_format=cfg["node_format"],
         node_regex=cfg["node_regex"], head=cfg["head"], mention=cfg["mention"],
@@ -209,7 +206,7 @@ def _empty_index(cfg: Optional[dict]) -> SurahIndex:
 
 
 def build_target_index(chunks: Iterable[str], cfg: dict,
-                       extra_aliases: Optional[dict] = None) -> SurahIndex:
+                       extra_aliases: Optional[dict] = None) -> RefIndex:
     """Index of a target from its stored chunks (heads) + its aliases."""
     idx = _empty_index(cfg)
     for content in chunks:
@@ -221,19 +218,19 @@ def build_target_index(chunks: Iterable[str], cfg: dict,
             idx.names.setdefault(unit, name)
         else:
             idx.names.setdefault(unit, "")
-        idx.ayah_counts[unit] = max(idx.ayah_counts.get(unit, 0), a2)
+        idx.item_counts[unit] = max(idx.item_counts.get(unit, 0), a2)
     return _index_keys(idx, {**(cfg.get("aliases") or {}), **(extra_aliases or {})})
 
 
-def target_index_from(names: dict, counts: dict, cfg: dict) -> SurahIndex:
+def target_index_from(names: dict, counts: dict, cfg: dict) -> RefIndex:
     """Index of a target from known unit names and item counts (read back
     from its node entities)."""
     idx = _empty_index(cfg)
-    idx.names, idx.ayah_counts = dict(names), dict(counts)
+    idx.names, idx.item_counts = dict(names), dict(counts)
     return _index_keys(idx, cfg.get("aliases") or {})
 
 
-def _index_keys(idx: SurahIndex, aliases: Optional[dict]) -> SurahIndex:
+def _index_keys(idx: RefIndex, aliases: Optional[dict]) -> RefIndex:
     """Lookup keys from idx.names, then aliases. A key claimed by two
     different units is dropped (ambiguous) unless an alias pins it."""
     claims: dict[str, set] = {}
@@ -263,46 +260,46 @@ def _index_keys(idx: SurahIndex, aliases: Optional[dict]) -> SurahIndex:
 
 @dataclass(frozen=True)
 class Ref:
-    surah: int   # the unit (e.g. a chapter)
+    unit: int    # e.g. a chapter
     start: int
     end: int
 
-    def ayahs(self) -> range:
+    def item_range(self) -> range:
         return range(self.start, self.end + 1)
 
 
-def make_ref(index: SurahIndex, name: Optional[str], surah_num,
+def make_ref(index: RefIndex, name: Optional[str], unit_num,
              a1, a2=None) -> tuple[Optional[Ref], str]:
     """Validated Ref, or (None, reason). Never guesses."""
     by_name = index.resolve(name) if name and name.strip() else None
-    snum = int(surah_num) if surah_num else None
+    snum = int(unit_num) if unit_num else None
     if name and name.strip() and by_name is None and snum is None:
-        return None, "unknown_surah"
+        return None, "unknown_unit"
     if snum and by_name and snum != by_name:
-        return None, "surah_conflict"
-    surah = snum or by_name
-    if not surah:
-        return None, "no_surah"
-    count = index.ayah_counts.get(surah)
+        return None, "unit_conflict"
+    unit = snum or by_name
+    if not unit:
+        return None, "no_unit"
+    count = index.item_counts.get(unit)
     if not count:
-        return None, "unknown_surah"
+        return None, "unknown_unit"
     start = int(a1)
     end = int(a2) if a2 else start
     if start < 1 or start > count:
-        return None, "ayah_out_of_range"
+        return None, "item_out_of_range"
     if end < start or end > count:
         return None, "bad_range"
-    return Ref(surah, start, end), "ok"
+    return Ref(unit, start, end), "ok"
 
 
 def _unit_num(g: dict):
-    return g.get("snum") or g.get("snum2") or g.get("unit") or g.get("surah")
+    return g.get("snum") or g.get("snum2") or g.get("unit")
 
 
 DEFAULT_PART_PATTERN = r"\s*\((?:bagian|part)\s+(?P<i>\d+)\s*/\s*(?P<n>\d+)\)"
 
 
-def parse_mentions(text: str, index: SurahIndex,
+def parse_mentions(text: str, index: RefIndex,
                    pattern: Optional[str] = None
                    ) -> tuple[list[Ref], list[tuple[str, str]]]:
     """Mentions of the index's target in text -> (refs, rejects[(raw, reason)]).
@@ -325,14 +322,14 @@ def parse_mentions(text: str, index: SurahIndex,
 
 
 def parse_title(title: str, pattern: str,
-                index: SurahIndex) -> tuple[Optional[Ref], str]:
+                index: RefIndex) -> tuple[Optional[Ref], str]:
     """Ref written in a chunk title, or (None, reason)."""
     m = re.match(pattern, (title or "").strip())
     if not m:
         return None, "no_match"
     g = m.groupdict()
     return make_ref(index, (g.get("name") or "").strip() or None,
-                    g.get("surah") or g.get("unit"), g.get("a1"), g.get("a2"))
+                    g.get("unit"), g.get("a1"), g.get("a2"))
 
 
 def parse_part(title: str, pattern: str = DEFAULT_PART_PATTERN
@@ -349,7 +346,7 @@ def parse_part(title: str, pattern: str = DEFAULT_PART_PATTERN
     return base, i, n
 
 
-def parse_ayah_ref(name: str, index: SurahIndex,
+def parse_ref(name: str, index: RefIndex,
                    pattern: Optional[str] = None) -> Optional[Ref]:
     """Ref when the WHOLE name is one item or one range of the target, else None.
 
@@ -368,13 +365,10 @@ def parse_ayah_ref(name: str, index: SurahIndex,
     return ref
 
 
-parse_ref = parse_ayah_ref
-
-
-def parse_single_ayah(name: str, index: SurahIndex,
+def parse_single_item(name: str, index: RefIndex,
                       pattern: Optional[str] = None) -> Optional[tuple[int, int]]:
     """(unit, item) when the WHOLE name is exactly one item, else None."""
-    ref = parse_ayah_ref(name, index, pattern)
+    ref = parse_ref(name, index, pattern)
     if ref is None or ref.end != ref.start:
         return None
-    return ref.surah, ref.start
+    return ref.unit, ref.start

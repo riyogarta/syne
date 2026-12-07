@@ -399,9 +399,9 @@ def parse_extraction(raw: str, s: dict) -> dict:
 Embedder = Callable[[str], Awaitable[Optional[list]]]
 
 
-_AYAH_INDEX: dict = {"at": 0.0, "index": None, "pattern": None, "max_range": 50,
+_TARGET_CACHE: dict = {"at": 0.0, "index": None, "pattern": None, "max_range": 50,
                      "types": [], "protected": []}
-_AYAH_INDEX_TTL = 3600.0
+_TARGET_CACHE_TTL = 3600.0
 
 
 async def _target_rules() -> tuple:
@@ -428,8 +428,8 @@ async def target_indexes(conn) -> list:
     entities (unit names from their descriptions, "Al-Qamar 46") and its
     rules in kg.ref_sources. Cached for an hour."""
     now = time.monotonic()
-    if _AYAH_INDEX["index"] is not None and now - _AYAH_INDEX["at"] < _AYAH_INDEX_TTL:
-        return _AYAH_INDEX["index"]
+    if _TARGET_CACHE["index"] is not None and now - _TARGET_CACHE["at"] < _TARGET_CACHE_TTL:
+        return _TARGET_CACHE["index"]
     targets, max_range, protected = await _target_rules()
     out: list = []
     for cfg in targets.values():
@@ -451,7 +451,7 @@ async def target_indexes(conn) -> list:
             if nm:
                 names.setdefault(unit, nm)
         out.append(_refs.target_index_from(names, counts, cfg))
-    _AYAH_INDEX.update(at=now, index=out, pattern=None, max_range=max_range,
+    _TARGET_CACHE.update(at=now, index=out, pattern=None, max_range=max_range,
                        types=[i.node_type for i in out], protected=protected)
     return out
 
@@ -460,7 +460,7 @@ def reference_types() -> list:
     """REFERENCE_TYPES plus the node types of the link targets and the
     protected types (config) loaded so far by target_indexes()."""
     out = list(REFERENCE_TYPES)
-    for t in (_AYAH_INDEX.get("types") or []) + (_AYAH_INDEX.get("protected") or []):
+    for t in (_TARGET_CACHE.get("types") or []) + (_TARGET_CACHE.get("protected") or []):
         if t not in out:
             out.append(t)
     return out
@@ -475,20 +475,11 @@ async def loaded_reference_types(conn) -> list:
     return reference_types()
 
 
-async def ayah_index(conn) -> tuple:
-    """(index, mention pattern) of the first link target (empty index when
-    there is none). Kept for callers from before v1.23.02."""
-    idxs = await target_indexes(conn)
-    if not idxs:
-        return _refs.SurahIndex(), ""
-    return idxs[0], idxs[0].mention
-
-
 async def resolve_ref(conn, name: str) -> Optional[int]:
     """ID of the target node when the whole name is exactly one item of a
     link target."""
     for index in await target_indexes(conn):
-        ref = _refs.parse_single_ayah(name, index)
+        ref = _refs.parse_single_item(name, index)
         if not ref:
             continue
         return await conn.fetchval(
@@ -503,12 +494,12 @@ async def resolve_ref_span(conn, name: str) -> list:
     target. A range becomes one ID per item (decision 14 Nov 2026); a range
     longer than kg.max_mention_range gives []."""
     for index in await target_indexes(conn):
-        ref = _refs.parse_ayah_ref(name, index)
+        ref = _refs.parse_ref(name, index)
         if ref is None:
             continue
-        if ref.end - ref.start + 1 > _AYAH_INDEX["max_range"]:
+        if ref.end - ref.start + 1 > _TARGET_CACHE["max_range"]:
             return []
-        names = [index.node_name(ref.surah, a) for a in ref.ayahs()]
+        names = [index.node_name(ref.unit, a) for a in ref.item_range()]
         rows = await conn.fetch(
             "SELECT id, name FROM kg_entities WHERE name = ANY($1::text[]) AND entity_type = $2",
             names, index.node_type,
@@ -518,18 +509,13 @@ async def resolve_ref_span(conn, name: str) -> list:
     return []
 
 
-# Names from before v1.23.02.
-resolve_ayah = resolve_ref
-resolve_ayah_span = resolve_ref_span
-
-
 async def resolve_entity(conn, name: str, etype: str, embed: Optional[Embedder],
                          s: dict, scope: Optional[str] = None) -> tuple:
-    """(entity id, how): how = ayah | person | norm | embedding | new.
+    """(entity id, how): how = target | person | norm | embedding | new.
 
     A name that is exactly one item of a link target joins
     that target's node of the reference graph (not for persons: "Yusuf 12"
-    may be a name). how stays 'ayah' for any target.
+    may be a name).
 
     v1.23.15: a name joins only an entity of the same type and the same
     scope (person_scope): "Al Azhar" the org and "Azhar" the person stay
@@ -538,12 +524,12 @@ async def resolve_entity(conn, name: str, etype: str, embed: Optional[Embedder],
     """
     if etype != "person" and re.search(r"\d", name or ""):
         try:
-            aid = await resolve_ayah(conn, name)
+            aid = await resolve_ref(conn, name)
         except Exception as e:
-            logger.debug(f"KG ayah link skipped ({name!r}): {e}")
+            logger.debug(f"KG target link skipped ({name!r}): {e}")
             aid = None
         if aid:
-            return aid, "ayah"
+            return aid, "target"
     norm = entity_norm(name, etype)        # v1.23.31: titles off for persons
     if etype == "person" and scope is None:
         # v1.23.32: every name of an owner/family person is one entity.
@@ -1404,9 +1390,9 @@ async def write_graph(conn, extracted: dict, source_type: str, source_id: int,
         span: list = []
         if e["type"] != "person" and re.search(r"\d", e["name"] or ""):
             try:
-                span = await resolve_ayah_span(conn, e["name"])
+                span = await resolve_ref_span(conn, e["name"])
             except Exception as ex:
-                logger.debug(f"KG ayah link skipped ({e['name']!r}): {ex}")
+                logger.debug(f"KG target link skipped ({e['name']!r}): {ex}")
                 span = []
         if span:
             ids[e["name"].lower()] = span
@@ -1963,7 +1949,7 @@ async def prepare_embeddings(extracted: dict, embed: Optional[Embedder],
                 continue
             if e["type"] != "person" and re.search(r"\d", name or ""):
                 try:
-                    if await resolve_ayah_span(conn, name) or await resolve_ayah(conn, name):
+                    if await resolve_ref_span(conn, name) or await resolve_ref(conn, name):
                         continue
                 except Exception:
                     pass

@@ -54,7 +54,7 @@ def test_plan_links():
     assert (c10, "next_part", c11) in rels
     # hadith mention linked, unknown surah rejected
     assert (c20, "cites", "qs 2:25") in rels
-    assert plan.rejects[("bukhari", "unknown_surah")] == 1
+    assert plan.rejects[("bukhari", "unknown_unit")] == 1
     # categories outside ref sources are ignored
     assert not any("[#30]" in s for (s, _p, _o) in rels)
     assert plan.chunks == 5

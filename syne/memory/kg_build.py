@@ -176,8 +176,8 @@ def plan_links(rows: list[dict], sources: dict, aliases: Optional[dict] = None,
                     plan.reject(cat, title, why)
                 else:
                     pred = src.get("title_predicate") or "about"
-                    for a in title_ref.ayahs():
-                        plan.relate(ck, pred, node_key(title_idx, title_ref.surah, a), mid)
+                    for a in title_ref.item_range():
+                        plan.relate(ck, pred, node_key(title_idx, title_ref.unit, a), mid)
 
         if src.get("mentions"):
             for index in indexes.values():
@@ -188,10 +188,10 @@ def plan_links(rows: list[dict], sources: dict, aliases: Optional[dict] = None,
                     if index is title_idx and ref == title_ref:
                         continue
                     if ref.end - ref.start + 1 > max_range:
-                        plan.reject(cat, f"{ref.surah}:{ref.start}-{ref.end}", "range_too_long")
+                        plan.reject(cat, f"{ref.unit}:{ref.start}-{ref.end}", "range_too_long")
                         continue
-                    for a in ref.ayahs():
-                        plan.relate(ck, "cites", node_key(index, ref.surah, a), mid)
+                    for a in ref.item_range():
+                        plan.relate(ck, "cites", node_key(index, ref.unit, a), mid)
 
         pp = R.parse_part(title, part_pattern)
         if pp:

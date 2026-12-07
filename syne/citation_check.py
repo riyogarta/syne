@@ -48,10 +48,10 @@ async def is_enabled(get_config) -> bool:
     return bool(v)
 
 _REASONS = {
-    "unknown_surah": "this unit/surah does not exist",
-    "surah_conflict": "the name and the number point to different units",
-    "no_surah": "no unit given",
-    "ayah_out_of_range": "this item number does not exist in that unit",
+    "unknown_unit": "this unit does not exist",
+    "unit_conflict": "the name and the number point to different units",
+    "no_unit": "no unit given",
+    "item_out_of_range": "this item number does not exist in that unit",
     "bad_range": "the range is invalid or runs past the end of the unit",
     "item_not_in_kg": "this item is not in the stored reference",
 }
@@ -122,13 +122,13 @@ async def check_citations(draft: str, indexes: Iterable, complete: set,
         names = []
         for _raw, ref in valid:
             if ref.end - ref.start + 1 <= max_range:
-                names.extend(index.node_name(ref.surah, a) for a in ref.ayahs())
+                names.extend(index.node_name(ref.unit, a) for a in ref.item_range())
         have = set(names)
         if existing is not None and names:
             have = await existing(index.node_type, sorted(set(names)))
         for raw, ref in valid:
             if ref.end - ref.start + 1 <= max_range and any(
-                index.node_name(ref.surah, a) not in have for a in ref.ayahs()
+                index.node_name(ref.unit, a) not in have for a in ref.item_range()
             ):
                 bucket.append((raw, "item_not_in_kg"))
             else:
@@ -153,9 +153,9 @@ _NO_MARK = re.compile(r"```.*?```|`[^`\n]*`|\]\([^)\n]*\)|https?://\S+", re.S)
 def mark_unverified(text: str, raws: Iterable[str]) -> str:
     """Tag each failed reference in text with MARK (used when the budget is spent).
 
-    Not inside code or a URL (review v1.23.38-77: "`QS 2:300 [unverified]`",
+    Not inside code or a URL (review v1.23.38-77: "`REF 2:300 [unverified]`",
     and the tag inside a link target), and not in front of a decimal part
-    ("QS 2:30 [unverified].5")."""
+    ("REF 2:30 [unverified].5")."""
     out = text or ""
     for raw in sorted(set(raws), key=len, reverse=True):
         spans = [m.span() for m in _NO_MARK.finditer(out)]
@@ -164,8 +164,8 @@ def mark_unverified(text: str, raws: Iterable[str]) -> str:
             if any(a <= m.start() < b for a, b in spans):
                 return m.group(0)
             return f"{m.group(0)} {MARK}"
-        # (?!\d): "QS 2:30" must not match the start of "QS 2:300";
-        # (?!\s*[-\u2013]\s*\d): nor the start of the range "QS 2:30-35".
+        # (?!\d): "REF 2:30" must not match the start of "REF 2:300";
+        # (?!\s*[-\u2013]\s*\d): nor the start of the range "REF 2:30-35".
         out = re.sub(re.escape(raw) + r"(?!\d)(?![.,]\d)(?!\s*[-\u2013]\s*\d)(?!\s*"
                      + re.escape(MARK) + ")", tag, out)
     return out
