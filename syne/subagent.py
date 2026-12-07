@@ -391,8 +391,6 @@ class SubAgentManager:
             "## IMPORTANT CONSTRAINTS:\n"
             "- You have a LIMITED number of tool call rounds. Use them wisely.\n"
             "- NEVER use 'sleep' inside exec to wait/monitor — it wastes rounds.\n"
-            "- For long tasks: launch as background script (nohup) then STOP. "
-            "Do NOT poll/monitor progress — the user can check manually.\n"
             "- Prefer doing the actual work directly over writing scripts to do it later.\n"
             "- Shell commands that need owner consent are BLOCKED here (nobody can approve\n"
             "  them) and stop the task immediately. Use only allowed commands; never try\n"
@@ -464,9 +462,7 @@ class SubAgentManager:
                     role="system",
                     content=(
                         f"WARNING: You have used {round_num}/{max_rounds} rounds. "
-                        "Wrap up your work soon. If the task needs a long-running process, "
-                        "launch it as a background script (nohup) and finish — do NOT monitor "
-                        "it with sleep loops, that wastes rounds."
+                        "Wrap up your work soon. Do NOT monitor anything with sleep loops, that wastes rounds."
                     ),
                 ))
 
