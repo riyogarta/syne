@@ -262,7 +262,8 @@ async def check_shell(command: str, *, db_pool=None, consent_enabled: bool = Tru
         cand = ""
         if result.candidates:
             cand = (f" Unrecognized binaries: {', '.join(result.candidates)}"
-                    " (owner can add via /allowlist add BINARY).")
+                    " (owner can add via /allowlist add BINARY, or only one "
+                    "sub-command via /allowlist add BINARY ARGS).")
         return (f"dry_run verdict: HARD_DENY (never runs, cannot be approved). "
                 f"Reason: {result.reason}.{cand}")
     if result.verdict == Verdict.CONSENT:

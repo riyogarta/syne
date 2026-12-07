@@ -211,4 +211,4 @@ def test_config_guide_names_every_reject_code():
 def test_config_guide_tells_owner_how_to_unblock_kg_build():
     from syne.config_guide import CONFIG_GUIDE as G
     sec = G[G.index("## Corpus"):G.index("## Session")]
-    assert "/allowlist add syne" in sec and "dry_run=true" in sec
+    assert "/allowlist add syne memory kg-build" in sec and "dry_run=true" in sec

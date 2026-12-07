@@ -464,6 +464,35 @@ def _first_binary(segment: str) -> Optional[str]:
     return binary or None
 
 
+# Characters an allowlist entry may never contain: an entry is a binary or a
+# binary + leading arguments, never a shell construct.
+_ENTRY_FORBIDDEN = re.compile(r"[;&|<>`$()\\\n\r*?\[\]{}'\"#~]")
+
+
+def parse_allow_entry(entry) -> Optional[tuple]:
+    """(binary, leading args) of a runtime allowlist entry, or None when it is
+    not a valid entry. 'rg' -> ('rg', ()); 'syne memory kg-build' ->
+    ('syne', ('memory', 'kg-build')). A path form keeps only the basename
+    of the binary ('/usr/bin/rg' -> 'rg')."""
+    text = str(entry or "").strip()
+    if not text or _ENTRY_FORBIDDEN.search(text):
+        return None
+    toks = text.split()
+    binary = toks[0].rsplit("/", 1)[-1]
+    if not binary:
+        return None
+    return binary, tuple(toks[1:])
+
+
+def normalize_allow_entry(entry) -> Optional[str]:
+    """Canonical text of an allowlist entry (single spaces, binary basename),
+    or None when invalid."""
+    parsed = parse_allow_entry(entry)
+    if parsed is None:
+        return None
+    return " ".join((parsed[0],) + parsed[1])
+
+
 def _check_danger(segment_norm: str) -> Optional[str]:
     for reason, pat in _DANGER_SIGNALS:
         if pat.search(segment_norm):
@@ -481,8 +510,12 @@ def analyze(
 
     Args:
         command: the raw shell command string.
-        extra_allow: runtime allowlist binaries (from the DB table) merged on
-                     top of DEFAULT_ALLOWLIST.
+        extra_allow: runtime allowlist entries (from the DB table) merged on
+                     top of DEFAULT_ALLOWLIST. An entry is a binary ('rg',
+                     every use allowed) or a binary with leading arguments
+                     ('syne memory kg-build': only commands that start with
+                     those exact tokens; anything else from that binary
+                     stays denied).
 
     Returns:
         Analysis(verdict, reason, candidates, segments).
@@ -492,8 +525,15 @@ def analyze(
         return Analysis(Verdict.HARD_DENY, "empty command")
 
     allow = set(DEFAULT_ALLOWLIST)
-    if extra_allow:
-        allow |= {str(b).strip().rsplit('/', 1)[-1] for b in extra_allow if str(b).strip()}
+    prefixes: dict[str, list[tuple]] = {}
+    for _entry in (extra_allow or []):
+        _parsed = parse_allow_entry(_entry)
+        if _parsed is None:
+            continue
+        if _parsed[1]:
+            prefixes.setdefault(_parsed[0], []).append(_parsed[1])
+        else:
+            allow.add(_parsed[0])
 
     deny_bins = {str(b).strip().lower().rsplit('/', 1)[-1]
                  for b in (extra_deny_bins or []) if str(b).strip()}
@@ -637,9 +677,22 @@ def analyze(
             continue
 
         known = binary in allow
+        via = None
+        if not known and binary in prefixes:
+            # v1.23.86: an entry with arguments allows only commands that
+            # start with exactly those tokens (a whitelist of sub-commands).
+            _pargs = _args_after_binary(seg) or []
+            for _p in prefixes[binary]:
+                if tuple(_pargs[:len(_p)]) == _p:
+                    known, via = True, " ".join((binary,) + _p)
+                    break
         danger = _check_danger(seg_norm)
 
-        if not known:
+        if not known and binary in prefixes:
+            verdict = _stricter(verdict, Verdict.HARD_DENY)
+            _allowed = ", ".join("'" + " ".join((binary,) + p) + "'" for p in prefixes[binary])
+            reasons.append(f"'{binary}' is allowlisted only as {_allowed} [{seg_norm}]")
+        elif not known:
             # DEFAULT-DENY: unknown binary never runs, regardless of danger.
             verdict = _stricter(verdict, Verdict.HARD_DENY)
             reasons.append(f"unknown binary '{binary}' [{seg_norm}]")
@@ -650,7 +703,7 @@ def analyze(
             verdict = _stricter(verdict, Verdict.CONSENT)
             reasons.append(f"allowlisted '{binary}' but danger: {danger} [{seg_norm}]")
         else:
-            reasons.append(f"ok '{binary}' [{seg_norm}]")
+            reasons.append(f"ok '{via or binary}' [{seg_norm}]")
 
     reason = "; ".join(reasons)
     return Analysis(verdict, reason, candidates=candidates, segments=seg_dump)
@@ -673,7 +726,10 @@ def describe_policy() -> str:
     return (
         "Shell guard policy, generated from shell_guard.py (source of truth: "
         "trust this over any memory about shell permissions). Owner-added "
-        "/allowlist and denylist entries also apply: call with dry_run=true "
+        "/allowlist and denylist entries also apply (an /allowlist entry is a "
+        "binary, or a binary with leading arguments such as 'syne memory "
+        "kg-build' that allows only commands starting with those tokens): "
+        "call with dry_run=true "
         "to check an exact command before claiming it can or cannot run.\n"
         f"- Runs without approval: {allow}; git read-only ({git_ro}); "
         f"sed -n without -i; awk without -i/-f; {pip_bins} read-only ({pip_ro}); "

@@ -1743,7 +1743,11 @@ class SyneAgent:
             return (
                 f"⛔ Blocked by shell guard: {_res.reason}{_cand}\n\n"
                 "This command is hard-denied and cannot be approved. If a listed "
-                "binary is legitimate, the owner can add it via: /allowlist add BINARY"
+                "binary is legitimate, suggest to the owner the narrowest entry that "
+                "covers the task: /allowlist add BINARY ARGS opens only commands "
+                "starting with those tokens (e.g. /allowlist add syne memory "
+                "kg-build); /allowlist add BINARY opens every use of the binary, "
+                "all its sub-commands included"
             )
 
         if _res.outcome == Outcome.NEEDS_CONSENT:

@@ -543,13 +543,16 @@ Non-negotiable properties:
 
 ```
 /allowlist                            → show current allowlist + candidates
-/allowlist add npm                    → promote npm to ALLOW
-/allowlist remove foo                 → revoke
+/allowlist add npm                    → promote npm to ALLOW (every sub-command)
+/allowlist add syne memory kg-build   → allow only commands starting with these tokens
+/allowlist remove foo                 → revoke (give the entry exactly as listed)
 /denylist                             → show denies
 /denylist add-pattern 'gnome-keyring' → block anything matching the regex
 ```
 
 Runtime lists layer over the hardcoded floor — floor is authoritative for security; runtime is the operator's carve-outs.
+
+Prefer the narrowest entry. `/allowlist add syne` lets the agent run every `syne` command, including `restart`, `stop`, `update` and `uninstall`; `/allowlist add syne memory kg-build` lets it run only that one (with any extra arguments, e.g. `--dry-run`), and every other `syne` command stays hard-denied. An entry with arguments cannot reopen interpreters or consent-tier binaries, and danger signals still apply.
 
 Shell guard is standalone: no imports from Syne internals, no DB, no I/O in `analyze()`. Pure so it can be unit-tested exhaustively. The DB-backed runtime allowlist/denylist is injected as arguments — a DB hiccup fails closed to the floor, never widens the gate.
 
@@ -843,7 +846,7 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 | `/clear` | Clear conversation history | Owner |
 | `/reasoning [on/off]` | Toggle reasoning visibility | Owner |
 | `/consent [on/off]` | Toggle consent gate for destructive tools | Owner |
-| `/allowlist` | Manage shell_guard runtime allowlist (add/remove binaries) | Owner |
+| `/allowlist` | Manage shell_guard runtime allowlist (add/remove a binary, or a binary + sub-command such as `syne memory kg-build`) | Owner |
 | `/denylist` | Manage shell_guard runtime denylist (binaries + patterns) | Owner |
 | `/models` | Manage LLM models (thinking, reasoning, context, params) | Owner |
 | `/embedding` | Manage embedding models | Owner |

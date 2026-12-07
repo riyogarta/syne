@@ -3704,7 +3704,9 @@ Or just send me a message!"""
         Usage:
           /allowlist              → show approved binaries + pending candidates
           /allowlist add <bin>    → approve a binary (opens the default-deny gate)
-          /allowlist rm  <bin>    → remove an approved binary
+          /allowlist add <bin> <args…> → approve only commands starting with
+                                    those tokens, e.g. `syne memory kg-build`
+          /allowlist rm  <entry>  → remove an approved entry
           /allowlist reject <bin> → mark a candidate rejected (stop proposing it)
 
         The allowlist is the ONLY runtime opener of shell_guard's default-deny
@@ -3723,9 +3725,20 @@ Or just send me a message!"""
         parts = update.message.text.split(maxsplit=2)
         sub = parts[1].strip().lower() if len(parts) > 1 else None
         arg = parts[2].strip() if len(parts) > 2 else None
-        # normalize a binary name (strip path, take first token)
+        # v1.23.86: an entry is a binary or a binary + leading arguments
+        # ('syne memory kg-build'); normalized to the binary basename and
+        # single spaces. Shell constructs are refused.
         if arg:
-            arg = arg.split()[0].rsplit("/", 1)[-1]
+            from ..shell_guard import normalize_allow_entry
+            entry = normalize_allow_entry(arg)
+            if entry is None:
+                await update.message.reply_text(
+                    "❌ Not a valid entry: give a binary, optionally followed by "
+                    "the leading arguments to allow (no quotes, no ; | & $ > < "
+                    "or wildcards). Example: `/allowlist add syne memory kg-build`",
+                    parse_mode="Markdown")
+                return
+            arg = entry
 
         try:
             pool = get_pool()
@@ -3754,7 +3767,8 @@ Or just send me a message!"""
                 for r in cands:
                     samp = (r['sample_command'] or '')[:40]
                     lines.append(f"  • `{r['bin_name']}`  ×{r['seen_count']}  — `{samp}`")
-                lines.append("\nApprove with `/allowlist add <bin>`")
+                lines.append("\nApprove with `/allowlist add <bin>`, or only a sub-command: "
+                             "`/allowlist add <bin> <args…>`")
             else:
                 lines.append("_No pending candidates._")
             await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
@@ -3766,10 +3780,17 @@ Or just send me a message!"""
                     "INSERT INTO shell_allowlist (bin_name, added_by, note) VALUES ($1, $2, $3) "
                     "ON CONFLICT (bin_name) DO NOTHING", arg, "owner", "via /allowlist")
                 await conn.execute(
-                    "UPDATE shell_allowlist_candidates SET status='approved' WHERE bin_name=$1", arg)
-            await update.message.reply_text(
-                f"✅ `{arg}` added to allowlist. It can now run (subject to forbidden + danger checks).",
-                parse_mode="Markdown")
+                    "UPDATE shell_allowlist_candidates SET status='approved' WHERE bin_name=$1",
+                    arg.split()[0])
+            if " " in arg:
+                msg = (f"✅ `{arg}` added to allowlist. Only commands that start with "
+                       f"`{arg}` can run; other `{arg.split()[0]}` commands stay blocked "
+                       "(forbidden + danger checks still apply).")
+            else:
+                msg = (f"✅ `{arg}` added to allowlist. Every `{arg}` command can now run, "
+                       "with all its sub-commands (subject to forbidden + danger checks). "
+                       f"To allow only one, use `/allowlist add {arg} <args…>` instead.")
+            await update.message.reply_text(msg, parse_mode="Markdown")
             return
 
         if sub in ("rm", "remove", "del") and arg:
@@ -3785,12 +3806,15 @@ Or just send me a message!"""
         if sub == "reject" and arg:
             async with pool.acquire() as conn:
                 await conn.execute(
-                    "UPDATE shell_allowlist_candidates SET status='rejected' WHERE bin_name=$1", arg)
+                    "UPDATE shell_allowlist_candidates SET status='rejected' WHERE bin_name=$1",
+                    arg.split()[0])
             await update.message.reply_text(f"🚫 `{arg}` marked rejected.", parse_mode="Markdown")
             return
 
         await update.message.reply_text(
-            "Usage:\n`/allowlist` — list\n`/allowlist add <bin>`\n`/allowlist rm <bin>`\n"
+            "Usage:\n`/allowlist` — list\n`/allowlist add <bin>`\n"
+            "`/allowlist add <bin> <args…>` — only commands starting with these tokens\n"
+            "`/allowlist rm <entry>`\n"
             "`/allowlist reject <bin>`", parse_mode="Markdown")
 
     async def _cmd_denylist(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
