@@ -104,10 +104,10 @@ Syne ships with **no corpus**. A corpus is the owner's own reference library (la
 | `kg.chunk_link_limit` | `10` | integer (0 = off) |
 
 **How a corpus is built**
-1. Store the source text as memories, one chunk per memory, in its own category (e.g. `uu`). The first line of a chunk is its title.
-2. Put the category in `memory.append_only_categories`, so a new chunk that looks similar never overwrites an existing one (edits go through memory_update).
-3. Describe the corpus in `kg.ref_sources` (below).
-4. Run `syne memory kg-build` (add `--dry-run` first to see links and rejects). The agent can run it with the shell tool when `syne` is in the shell allowlist (`shell(command=..., dry_run=true)` tells); otherwise the owner runs it on the server. Re-run it after every change to `kg.ref_sources` or new chunks. Index changes reach the chat within an hour, or at once after a restart.
+1. Put the new category (e.g. `uu`) in `memory.append_only_categories` FIRST, so while the chunks are stored a new chunk that looks similar never overwrites an earlier one (edits go through memory_update).
+2. Store the source text as memories, one chunk per memory, in that category. The first line of a chunk is its title; a long section split in parts ends its title with "(bagian i/n)" (see `kg.part_pattern`).
+3. Describe the corpus in `kg.ref_sources` (below). Before changing an existing `kg.ref_sources`, copy its value to a backup key (e.g. `kg.ref_sources.bak_<date>`): one wrong pattern makes the next build drop every link of that category.
+4. Run `syne memory kg-build` (add `--dry-run` first to see links and rejects). Check first with `shell(command='syne memory kg-build --dry-run', dry_run=true)`. If it is allowed, run it yourself. If it is blocked (unknown binary 'syne'), do not stop silently: tell the owner the build is waiting and give both choices: (a) send `/allowlist add syne` in Telegram, after which you run the build yourself (now and on every later change), or (b) run `syne memory kg-build` on the server themselves (the full command, nothing else needed). Until one is done, the new config has no effect on links. Re-run it after every change to `kg.ref_sources` or new chunks. Index changes reach the chat within an hour, or at once after a restart.
 
 **`kg.ref_sources` entries** (key = memory category):
 - **Link target** — a collection of numbered items (unit:item, e.g. law:article, chapter:verse). `target` object:
@@ -152,7 +152,10 @@ Then `memory.append_only_categories` = `["uu", "uu_komentar", "artikel_hukum"]`.
 - `kg.protected_entity_types` — extra entity types never pruned when a memory is deleted (chunk and every `node_type` above are always kept).
 - `kg.link_predicate_order` — order of `title_predicate`s when recall shows other chunks linked to the same item: after `contains`, before `cites`; unlisted ones last.
 - `memory.category_routes` — keyword routing so the corpus is searched only when the question is about it (see Category Routing).
-- Rejects in `syne memory kg-build --dry-run` (`no_match`, `unknown_unit`, `unit_conflict`, `item_out_of_range`, `bad_range`, `bad_target`) show which pattern or alias needs fixing.
+- `kg.part_pattern` — regex (groups `i`, `n`) that finds "(bagian i/n)" / "(part i/n)" in a chunk title. Parts with the same title are linked part i -> part i+1 (`next_part`), and recall shows one document once instead of every part. Change it only when your corpus marks parts another way.
+- `kg.max_mention_range` — a cited range longer than this (e.g. "Pasal 1-200") is not linked and the citation check does not check it item by item. Raise it only if long ranges are normal in your corpus.
+- `kg.chunk_link_limit` — how many KG lines recall adds per turn from the links of the recalled chunks (chunk -> item -> other chunks). Lower it to save context, 0 turns it off.
+- Rejects in `syne memory kg-build --dry-run` show which pattern or alias needs fixing: `no_match` (a target chunk's start does not match `head`), `bad_target` (the `target` object is incomplete or a regex is invalid), `unknown_target` (a `title` with several targets and no `title_target`), `no_unit` (no unit number or name), `unknown_unit` (unit not found, add an alias), `unit_conflict` (name and number point to different units), `item_out_of_range`, `bad_range`, `range_too_long`.
 
 ## Session
 

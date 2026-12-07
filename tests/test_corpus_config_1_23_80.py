@@ -191,3 +191,24 @@ def test_config_guide_corpus_example_works():
     r = asyncio.run(CC.check_citations("UU 27 Pasal 80 dan UU PDP Pasal 3", [idx],
                                        CC.complete_types(targets), have, 50))
     assert r.checked == 2 and r.failed == [("UU 27 Pasal 80", "item_out_of_range")]
+
+
+def test_config_guide_names_every_reject_code():
+    from syne.config_guide import CONFIG_GUIDE as G
+    sec = G[G.index("## Corpus"):G.index("## Session")]
+    codes = set()
+    for rel in ("syne/memory/kg_refs.py", "syne/memory/kg_build.py"):
+        code = (ROOT / rel).read_text()
+        codes |= set(re.findall(r'return None, "([a-z_]+)"', code))
+        codes |= set(re.findall(r'plan\.reject\([^)]*"([a-z_]+)"\)', code))
+    codes.discard("ok")
+    assert codes and not [c for c in codes if f"`{c}`" not in sec], codes
+    for key in ("kg.part_pattern", "kg.max_mention_range", "kg.chunk_link_limit"):
+        assert f"- `{key}`" in sec
+    assert sec.index("memory.append_only_categories` FIRST") < sec.index("2. Store the source text")
+
+
+def test_config_guide_tells_owner_how_to_unblock_kg_build():
+    from syne.config_guide import CONFIG_GUIDE as G
+    sec = G[G.index("## Corpus"):G.index("## Session")]
+    assert "/allowlist add syne" in sec and "dry_run=true" in sec
