@@ -10,6 +10,7 @@ from syne.memory import graph as G
 from syne.memory import kg_build as B
 from syne.memory import kg_extract as K
 from syne.memory import kg_refs as R
+from tests import quran_fixture as QF
 
 POLIS = {
     "node_type": "pasal",
@@ -22,7 +23,7 @@ POLIS = {
 }
 
 SOURCES = {
-    "alquran": {"kind": "quran"},
+    "alquran": {"target": QF.quran_target()},
     "polis": {"target": POLIS},
     "catatan": {"mentions": True},
 }
@@ -46,13 +47,13 @@ def _rels(plan):
     return {(s[0], p, o[0]) for (s, p, o) in plan.relations}
 
 
-def test_target_config_quran_defaults_and_legacy():
-    t = R.target_config({"kind": "quran", "aliases": {"Gua": 18}})
-    assert t["node_type"] == "ayah" and t["mention"] == R.DEFAULT_QS_PATTERN
+def test_target_config_only_from_the_entry():
+    t = R.target_config({"target": QF.quran_target(aliases={"Gua": 18})})
+    assert t["node_type"] == "ayah" and t["mention"] == QF.DEFAULT_QS_PATTERN
     assert t["aliases"] == {"Gua": 18}
-    assert R.target_config({"kind": "quran"}, "X")["mention"] == "X"
-    own = R.target_config({"kind": "quran", "target": {"mention": "Y"}}, "X")
-    assert own["mention"] == "Y"
+    # v1.23.80: 'kind' brings no code defaults any more
+    assert R.target_config({"kind": "quran"}) is None
+    assert R.target_config({"kind": "quran", "target": {"mention": "Y"}}) is None
     assert R.target_config({"mentions": True}) is None
     assert R.target_config({"target": {"node_type": "x"}}) is None          # incomplete
     assert R.target_config({"target": {**POLIS, "mention": "("}}) is None   # bad regex
@@ -175,36 +176,27 @@ async def test_target_types_fallback_and_sanitized():
     async def gc(key, default=None):
         return {"x": {"target": {**POLIS, "node_type": "bad'); drop"}}}
     with patch("syne.memory.graph.get_config", gc):
-        assert await G._target_types() == ["ayah"]
+        assert await G._target_types() == []        # no fallback corpus
 
 
 # ── migration 55 ─────────────────────────────────────────────────────────
 
-async def test_migration_55_moves_qs_pattern_and_aliases():
+async def test_migration_55_keeps_entries_and_drops_qs_pattern():
+    """v1.23.80: migration 55 no longer builds a corpus from code defaults."""
     from syne.db import migrations as M
     assert (55, M._m55_kg_link_targets, "transactional") in M.MIGRATIONS
-    assert M.CURRENT_SCHEMA_VERSION >= 55
-    old_src = {"alquran": {"kind": "quran", "aliases": {"Gua": 18}},
-               "bukhari": {"mentions": True}}
-    vals = {"kg.qs_pattern": json.dumps("OWNER-EDIT"), "kg.ref_sources": json.dumps(old_src)}
     conn = MagicMock()
-    conn.fetchval = AsyncMock(side_effect=lambda sql: next(
-        v for k, v in vals.items() if f"'{k}'" in sql))
+    conn.fetchval = AsyncMock(return_value=json.dumps({"alquran": {"kind": "quran"}}))
     conn.execute = AsyncMock()
     await M._m55_kg_link_targets(conn)
     calls = conn.execute.call_args_list
-    upd = next(c for c in calls if "SET value" in c.args[0])
-    new = json.loads(upd.args[1])
-    t = new["alquran"]["target"]
-    assert t["mention"] == "OWNER-EDIT" and t["aliases"] == {"Gua": 18}
-    assert "aliases" not in new["alquran"] and new["bukhari"] == {"mentions": True}
-    assert R.target_config(new["alquran"]) == {**R.quran_target("OWNER-EDIT", {"Gua": 18})}
+    assert not any("SET value" in c.args[0] for c in calls)
     assert "DELETE FROM config WHERE key = 'kg.qs_pattern'" in calls[-1].args[0]
 
 
 async def test_migration_55_idempotent():
     from syne.db import migrations as M
-    src = {"alquran": {"kind": "quran", "target": R.quran_target()}}
+    src = {"alquran": {"kind": "quran", "target": QF.quran_target()}}
     conn = MagicMock()
     conn.fetchval = AsyncMock(side_effect=lambda sql: None if "qs_pattern" in sql
                               else json.dumps(src))

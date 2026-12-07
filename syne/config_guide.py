@@ -73,7 +73,7 @@ Maps trigger keywords to target categories. Empty object = disabled (original be
 
 ```json
 {
-  "islam, fiqih, ayat, hadits, shalat": ["fiqih", "alquran", "bukhari", "muslim"],
+  "pajak, faktur, spt": ["tax", "invoices"],
   "rumah, listrik, pln": ["home"]
 }
 ```
@@ -362,7 +362,7 @@ Every final reply is judged against the hard rules before it is sent; a violatio
 - Owner picks Off / Default / Evaluator / any `/models` entry via `/checker`; `/checker timeout <sec>` sets the timeout.
 
 ### Citation Check
-Runs before the rule checker in every round, no LLM. On by default; the owner switches it with `/citation` (`citation.enabled`, for evaluation runs only). References in the draft that match a link target's mention pattern in `kg.ref_sources` are checked against the KG: the unit exists, the item or range is in bounds, the item's node exists. A target is complete with `"complete": true` in its entry (the Qur'an is complete by default); a bad reference there triggers a rewrite from `security.rewrite_budget`, and when the budget is spent it is tagged `[unverified]` in the reply. In other targets it is only logged as unknown. References inside backticks are ignored. The verdict is in `turn_stats.rewrites.citation`. Not checked: quoted text, validity in time, interpretation.
+Runs before the rule checker in every round, no LLM. On by default; the owner switches it with `/citation` (`citation.enabled`, for evaluation runs only). References in the draft that match a link target's mention pattern in `kg.ref_sources` are checked against the KG: the unit exists, the item or range is in bounds, the item's node exists. A target is complete with `"complete": true` in its `target` object (nothing is complete by default); a bad reference there triggers a rewrite from `security.rewrite_budget`, and when the budget is spent it is tagged `[unverified]` in the reply. In other targets it is only logged as unknown. References inside backticks are ignored. The verdict is in `turn_stats.rewrites.citation`. Not checked: quoted text, validity in time, interpretation.
 
 ## Sub-Agents
 

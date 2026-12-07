@@ -3,6 +3,7 @@ import pytest
 
 from syne.memory import kg_extract as K
 from syne.memory import kg_refs as Q
+from tests import quran_fixture as QF
 
 AYAH_ROWS = [
     {"name": "QS 2:286", "description": "Al-Baqarah 286"},
@@ -19,13 +20,15 @@ def _fresh(monkeypatch):
     CFG.clear()
 
     async def gc(key, default=None):
+        if key == "kg.ref_sources":
+            return CFG.get(key, QF.REF_SOURCES)
         return CFG.get(key, default)
     monkeypatch.setattr(K, "get_config", gc)
 
 
 def _index():
-    return Q.surah_index_from({2: "Al-Baqarah", 18: "Al-Kahf", 54: "Al-Qamar"},
-                              {2: 286, 18: 110, 54: 55}, Q.DEFAULT_SURAH_ALIASES)
+    return QF.surah_index_from({2: "Al-Baqarah", 18: "Al-Kahf", 54: "Al-Qamar"},
+                              {2: 286, 18: 110, 54: 55}, QF.DEFAULT_SURAH_ALIASES)
 
 
 def test_parse_ayah_ref_range():

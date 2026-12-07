@@ -25,19 +25,26 @@ def test_schema_sql_carries_ddl():
         assert P.KG_PRUNE_SCHEMA_SQL in f.read()
 
 
-def test_kept_types_are_reference_types():
-    m = re.search(r"ARRAY\[([^\]]*)\]::text\[\]", P.KG_PRUNE_SCHEMA_SQL)
-    assert re.findall(r"'([^']+)'", m.group(1)) == K.REFERENCE_TYPES
+def test_kept_types_come_from_config_not_code():
+    """v1.23.80: no corpus types in core. Kept: chunk, link-target node
+    types (kg.ref_sources) and the owner's kg.protected_entity_types."""
+    sql = P.KG_PRUNE_SCHEMA_SQL
+    assert "<> ALL(kg_protected_types())" in sql
+    assert "'kg.protected_entity_types'" in sql and "'kg.ref_sources'" in sql
+    assert K.REFERENCE_TYPES == ["chunk"] and "SELECT 'chunk'" in sql
+    for word in ("ayah", "quran", "kaidah"):
+        assert word not in sql.lower()
 
 
 def test_ddl_splits_into_statements():
     stmts = [s.strip() for s in _split_sql_statements(P.KG_PRUNE_SCHEMA_SQL)]
-    assert len(stmts) == 4
+    assert len(stmts) == 5
     assert stmts[0].startswith("CREATE INDEX IF NOT EXISTS idx_kg_entities_chunk_description")
-    assert stmts[1].startswith("CREATE OR REPLACE FUNCTION kg_prune_sources")
-    assert stmts[2].startswith("CREATE OR REPLACE FUNCTION kg_prune_on_delete")
-    assert all(s.endswith("$$ LANGUAGE plpgsql;") for s in stmts[1:3])
-    assert stmts[3].startswith("DO $$") and stmts[3].endswith("END $$;")
+    assert stmts[1].startswith("CREATE OR REPLACE FUNCTION kg_protected_types")
+    assert stmts[2].startswith("CREATE OR REPLACE FUNCTION kg_prune_sources")
+    assert stmts[3].startswith("CREATE OR REPLACE FUNCTION kg_prune_on_delete")
+    assert all(s.endswith("$$ LANGUAGE plpgsql;") for s in stmts[1:4])
+    assert stmts[4].startswith("DO $$") and stmts[4].endswith("END $$;")
 
 
 def test_migration_56_registered():
@@ -86,15 +93,26 @@ CREATE TABLE kg_relation_sources (
     PRIMARY KEY (relation_id, source_type, source_id));
 CREATE TABLE kg_extract_log (source_type VARCHAR(20) NOT NULL, source_id INT NOT NULL,
     status VARCHAR(10) NOT NULL DEFAULT 'done', PRIMARY KEY (source_type, source_id));
+CREATE TABLE config (id SERIAL PRIMARY KEY, key VARCHAR(100) UNIQUE NOT NULL,
+    value JSONB NOT NULL, description TEXT);
 """
+# The owner's corpus (v1.23.80): its node type is kept because it is a link target.
+_OWNER_SOURCES = '{"alquran": {"target": {"node_type": "ayah"}}, "bukhari": {"mentions": true}}'
 
 
-async def _db():
+async def _db(sources=_OWNER_SOURCES, protected=None):
     import asyncpg
     conn = await asyncpg.connect(_DB)
     schema = "kgprune_" + uuid.uuid4().hex[:10]
     await conn.execute(f"CREATE SCHEMA {schema}; SET search_path TO {schema}")
     await conn.execute(_BASE)
+    if sources is not None:
+        await conn.execute("INSERT INTO config (key, value) VALUES ('kg.ref_sources', $1::jsonb)",
+                           sources)
+    if protected is not None:
+        await conn.execute(
+            "INSERT INTO config (key, value) VALUES ('kg.protected_entity_types', $1::jsonb)",
+            protected)
     for stmt in _split_sql_statements(P.KG_PRUNE_SCHEMA_SQL):
         await conn.execute(stmt)
     return conn, schema
@@ -313,3 +331,26 @@ async def test_monthly_prune_failure_not_recorded_retried_later(monkeypatch):
 def test_worker_calls_monthly_prune():
     import inspect
     assert "await gated(maybe_prune())" in inspect.getsource(K.run_worker)
+
+
+@pg
+async def test_protected_types_come_from_config():
+    """v1.23.80: nothing but chunk is kept without the owner's config."""
+    for sources, protected, kept in (
+            (None, None, {"c2"}),                                   # no corpus
+            (None, '["ayah", "kaidah_entry"]', {"c2", "QS 1:1", "K1"}),
+            (_OWNER_SOURCES, None, {"c2", "QS 1:1"}),
+            ('"not an object"', '{"x": 1}', {"c2"})):              # bad values ignored
+        c, sch = await _db(sources, protected)
+        try:
+            await c.execute("INSERT INTO memory (id) VALUES (1)")
+            ch1 = await _ent(c, "c1", "chunk", "memory:1")
+            await _ent(c, "c2", "chunk", "memory:2")
+            ayah = await _ent(c, "QS 1:1", "ayah")
+            k = await _ent(c, "K1", "kaidah_entry")
+            await _rel(c, ch1, "explains", ayah, [("memory", 1)], mem=1)
+            await _rel(c, ch1, "cites", k, [("memory", 1)], mem=1)
+            await c.execute("DELETE FROM memory WHERE id = 1")
+            assert await _names(c) == kept, (sources, protected)
+        finally:
+            await _close(c, sch)

@@ -26,15 +26,14 @@ _SAFE_TYPE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 
 
 async def _target_types() -> list[str]:
-    """Node types of the link targets in kg.ref_sources (v1.23.02), e.g.
-    ['ayah']. Falls back to ['ayah']; only plain identifiers are kept
-    because the keyword step writes them into SQL."""
+    """Node types of the link targets in kg.ref_sources (v1.23.02); [] when
+    there is no target (no corpus in core, v1.23.80). Only plain
+    identifiers are kept because the keyword step writes them into SQL."""
     try:
         types = target_node_types(await get_config("kg.ref_sources", None) or {})
     except Exception:
         types = []
-    types = [t for t in types if _SAFE_TYPE.match(t)]
-    return types or ["ayah"]
+    return [t for t in types if _SAFE_TYPE.match(t)]
 
 async def _resolve_entity(name: str, entity_type: str, description: str = "") -> int:
     """Find existing entity or create new one. Returns entity ID.
@@ -397,8 +396,26 @@ async def recall_graph(
 
 # Links of recalled reference chunks (rule-built KG, v1.22.65).
 _KG_LINK_HOP1 = 200        # hop-1 relations fetched for the recalled chunks
-_KG_LINK_PER_AYAH = 20     # hop-2 relations fetched per ayah reached
-_KG_LINK_FIRST = ("explains", "asbab_of", "cites")
+_KG_LINK_PER_AYAH = 20     # hop-2 relations fetched per target node reached
+# Structural predicates of the rule-built KG. Every other predicate (cites,
+# and the title_predicate of each kg.ref_sources entry) links a chunk to what
+# it is about and is shown first from hop 1.
+_KG_LINK_STRUCTURAL = ("contains", "next_part")
+# Owner's order of title predicates in hop 2, after 'contains' and before
+# 'cites' (v1.23.80: corpus predicates are config, not code).
+PREDICATE_ORDER_KEY = "kg.link_predicate_order"
+PREDICATE_ORDER_DESC = ("Order of title predicates (kg.ref_sources title_predicate) among the "
+                        "other chunks linked to a target item: after 'contains', before "
+                        "'cites'; unlisted ones come last. JSON list, e.g. [\"about\"].")
+
+
+def _predicate_order_sql(col: str, order: list) -> str:
+    """ORDER BY expression: contains, the owner's order, cites, the rest."""
+    safe = [p for p in order if isinstance(p, str) and _SAFE_TYPE.match(p)
+            and p not in ("contains", "cites")]
+    whens = "".join(f"WHEN '{p}' THEN {i + 1} " for i, p in enumerate(safe))
+    n = len(safe)
+    return f"CASE {col} WHEN 'contains' THEN 0 {whens}WHEN 'cites' THEN {n + 1} ELSE {n + 2} END"
 _KG_LINK_ID_SUFFIX = re.compile(r"\s*\[#\d+\]\s*$")
 
 
@@ -419,16 +436,16 @@ async def recall_chunk_links(
 
     Entry is the recalled memories, not query words: each linked reference
     chunk has one 'chunk' entity whose description is 'memory:<id>'.
-      hop 1: the chunk's own relations (tafsir/asbab/cites -> ayah, Qur'an
-             chunk -> its ayahs, part -> next part);
-      hop 2: for every link-target node reached (an ayah, or an item of
-             any other target in kg.ref_sources), other chunks linked to it
-             (the chunk holding it first, then tafsir, hadith citing it).
-    Order: hop-1 explains/asbab_of/cites, then hop 2 (contains, asbab_of,
-    cites, explains), then the rest of hop 1; within hop 1 by the recall
-    rank of the seed chunk. Parts of one document count once: a line whose
-    (document, predicate, document) is already shown is skipped, so other
-    parts of the same tafsir do not crowd out hadith or other references. Rule 760/765: for a
+      hop 1: the chunk's own relations (title predicate / cites -> item,
+             target chunk -> its items, part -> next part);
+      hop 2: for every link-target node reached, other chunks linked to it
+             (the chunk holding it first, then by kg.link_predicate_order,
+             then chunks citing it).
+    Order: hop-1 relations other than contains/next_part, then hop 2, then
+    the rest of hop 1; within hop 1 by the recall rank of the seed chunk.
+    Parts of one document count once: a line whose (document, predicate,
+    document) is already shown is skipped, so other parts of the same
+    document do not crowd out other references. Rule 760/765: for a
     non-owner/family requester every relation must come from a public
     category, same gate as recall_graph. Returns [] on no-match/failure.
     """
@@ -457,6 +474,12 @@ async def recall_chunk_links(
     extra = [public_cats] if public_cats is not None else []
 
     node_types = set(await _target_types())
+    try:
+        _po = await get_config(PREDICATE_ORDER_KEY, None)
+    except Exception:
+        _po = None
+    order_in = _predicate_order_sql("r.predicate", _po if isinstance(_po, list) else [])
+    order_out = _predicate_order_sql("x.predicate", _po if isinstance(_po, list) else [])
     try:
         _pp = await get_config("kg.part_pattern", None)
     except Exception:
@@ -534,12 +557,12 @@ async def recall_chunk_links(
                         {cat_join}
                         WHERE r.object_id = a.eid AND r.subject_id <> ALL($3::int[])
                         {cond2}
-                        ORDER BY CASE r.predicate WHEN 'contains' THEN 0 WHEN 'asbab_of' THEN 1 WHEN 'cites' THEN 2 ELSE 3 END, r.id
+                        ORDER BY {order_in}, r.id
                         LIMIT $2
                     ) x
                     JOIN kg_entities s ON s.id = x.subject_id
                     JOIN kg_entities o ON o.id = x.object_id
-                    ORDER BY x.ord, CASE x.predicate WHEN 'contains' THEN 0 WHEN 'asbab_of' THEN 1 WHEN 'cites' THEN 2 ELSE 3 END, x.rid
+                    ORDER BY x.ord, {order_out}, x.rid
                     """,
                     ayah_ids, _KG_LINK_PER_AYAH, seed_ids, *extra,
                 )
@@ -547,8 +570,8 @@ async def recall_chunk_links(
         logger.error(f"Chunk link recall failed: {e}")
         return []
 
-    first = [r for r in hop1 if r["predicate"] in _KG_LINK_FIRST]
-    rest = [r for r in hop1 if r["predicate"] not in _KG_LINK_FIRST]
+    first = [r for r in hop1 if r["predicate"] not in _KG_LINK_STRUCTURAL]
+    rest = [r for r in hop1 if r["predicate"] in _KG_LINK_STRUCTURAL]
     out: list[str] = []
     seen: set = set()
     seen_keys: set = set()

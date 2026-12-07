@@ -10,12 +10,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from syne.memory import kg_build as B
+from tests import quran_fixture as QF
 
 _DB = os.environ.get("SYNE_TEST_DATABASE_URL")
 pg = pytest.mark.skipif(not _DB, reason="SYNE_TEST_DATABASE_URL not set")
 
-SOURCES = {"alquran": {"kind": "quran"},
-           "asbabnuzul": B.DEFAULT_REF_SOURCES["asbabnuzul"]}
+SOURCES = {"alquran": {"target": QF.quran_target()},
+           "asbabnuzul": QF.REF_SOURCES["asbabnuzul"]}
 
 
 def _q(mid, surah, name, a1, a2):

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from syne.memory import graph as G
 from syne.memory import kg_build as B
 from syne.memory import kg_refs as R
+from tests import quran_fixture as QF
 
 
 def _q(mid, surah, name, a1, a2):
@@ -23,18 +24,17 @@ QROWS = [_q(1, 3, "Ali 'Imran", 1, 200), _q(2, 4, "An-Nisa'", 1, 176),
 
 def test_default_config_keys():
     cfg = B.default_config()
-    # v1.23.02: kg.qs_pattern moved into kg.ref_sources[alquran].target.mention
     assert set(cfg) == {"kg.ref_sources", "kg.part_pattern",
                         "kg.max_mention_range", "kg.chunk_link_limit"}
-    assert cfg["kg.ref_sources"][0]["alquran"]["target"]["aliases"] == R.DEFAULT_SURAH_ALIASES
-    assert cfg["kg.ref_sources"][0]["alquran"]["target"]["mention"] == R.DEFAULT_QS_PATTERN
+    # v1.23.80: no corpus in core; every corpus is the owner's config
+    assert cfg["kg.ref_sources"][0] == {}
     for v, d in cfg.values():
         json.dumps(v)
         assert d
 
 
 def test_new_aliases_link():
-    i = R.build_surah_index((r["content"] for r in QROWS), R.DEFAULT_SURAH_ALIASES)
+    i = QF.build_surah_index((r["content"] for r in QROWS), QF.DEFAULT_SURAH_ALIASES)
     for name, s in [("Alu 'Imran", 3), ("Qn-Nisa", 4), ("Lukman", 31),
                     ("As Sajadah", 32), ("Al Hujarat", 49)]:
         assert i.resolve(name) == s, name
@@ -42,11 +42,11 @@ def test_new_aliases_link():
 
 def test_aliases_come_from_reference_entry():
     rows = QROWS + [{"id": 9, "category": "bukhari", "content": "H\n\nQS Gua 65 dan QS Al-Kahfi 66"}]
-    own = {"alquran": {"kind": "quran", "aliases": {"Gua": 18}}, "bukhari": {"mentions": True}}
+    own = {"alquran": {"target": QF.quran_target(aliases={"Gua": 18})}, "bukhari": {"mentions": True}}
     plan = B.plan_links(rows, own)
     objs = {o[0] for (_s, p, o) in plan.relations if p == "cites"}
     assert objs == {"qs 18:65"}          # config list replaces the code list
-    fallback = {"alquran": {"kind": "quran"}, "bukhari": {"mentions": True}}
+    fallback = {"alquran": {"target": QF.quran_target()}, "bukhari": {"mentions": True}}
     objs = {o[0] for (_s, p, o) in B.plan_links(rows, fallback).relations if p == "cites"}
     assert objs == {"qs 18:66"}          # no 'aliases' -> code list
 
@@ -112,7 +112,8 @@ HOP2 = [
 
 async def _links(ctx, ids, **kw):
     with patch("syne.memory.graph.get_connection", return_value=ctx), \
-         patch("syne.memory.graph.get_config", AsyncMock(return_value=None)):
+         patch("syne.memory.graph.get_config",
+               AsyncMock(side_effect=lambda k, d=None: QF.REF_SOURCES if k == "kg.ref_sources" else None)):
         return await G.recall_chunk_links(ids, **kw)
 
 
@@ -180,7 +181,7 @@ QROWS2 = QROWS + [_q(7, 5, "Al-Ma'idah", 1, 120), _q(8, 27, "An-Naml", 1, 93),
 
 
 def test_qs_pattern_surat_and_ayat_punct():
-    i = R.build_surah_index((r["content"] for r in QROWS2), R.DEFAULT_SURAH_ALIASES)
+    i = QF.build_surah_index((r["content"] for r in QROWS2), QF.DEFAULT_SURAH_ALIASES)
     text = ("QS an-Nisaa' ayat; 6, QS surat an-Naml ayat 39, QS Al Ma'idah ayat: 3, "
             "QS at Taqwir 29, QS At Thaghobun 11, QS. Al-Hujurat: 13")
     refs, rejects = R.parse_mentions(text, i)
@@ -189,22 +190,14 @@ def test_qs_pattern_surat_and_ayat_punct():
     assert rejects == []
 
 
-async def test_migration_44():
+async def test_migration_44_is_a_no_op():
     from syne.db import migrations as M
     entry = next(m for m in M.MIGRATIONS if m[0] == 44)
     assert entry[1] is M._m44_kg_qs_pattern_and_aliases
-    assert M.CURRENT_SCHEMA_VERSION >= 44
     conn = MagicMock()
     conn.execute = AsyncMock()
     await M._m44_kg_qs_pattern_and_aliases(conn)
-    calls = conn.execute.call_args_list
-    assert len(calls) == 3
-    assert "value = $2::jsonb" in calls[0].args[0]
-    assert json.loads(calls[0].args[1]) == R.DEFAULT_QS_PATTERN
-    assert json.loads(calls[0].args[2]) == M._KG_QS_PATTERN_V43 != R.DEFAULT_QS_PATTERN
-    assert M._KG_QS_PATTERN_V44 != M._KG_QS_PATTERN_V43
-    assert [c.args[1:] for c in calls[1:]] == [("At Taqwir", 81), ("At Thaghobun", 64)]
-    assert all("NOT (value->'alquran'->'aliases' ?" in c.args[0] for c in calls[1:])
+    conn.execute.assert_not_called()          # v1.23.80: no corpus in code
 
 
 # ── v1.22.67 ─────────────────────────────────────────────────────────────
@@ -213,21 +206,17 @@ QROWS3 = QROWS2 + [_q(11, 61, "As-Saff", 1, 14), _q(12, 46, "Al-Ahqaf", 1, 35)]
 
 
 def test_qs_pattern_name_comma_surah_colon_ayah():
-    i = R.build_surah_index((r["content"] for r in QROWS3), R.DEFAULT_SURAH_ALIASES)
+    i = QF.build_surah_index((r["content"] for r in QROWS3), QF.DEFAULT_SURAH_ALIASES)
     refs, rejects = R.parse_mentions("(QS. As-Saff, 61:4) dan (QS. Al-Ahq\u0101f, 46:21)", i)
     assert refs == [R.Ref(61, 4, 4), R.Ref(46, 21, 21)] and rejects == []
     refs, rejects = R.parse_mentions("QS. As-Saff, 46:4", i)
     assert refs == [] and rejects[0][1] == "surah_conflict"
 
 
-async def test_migration_45():
+async def test_migration_45_is_a_no_op():
     from syne.db import migrations as M
     assert (45, M._m45_kg_qs_pattern_surah_comma, "transactional") in M.MIGRATIONS
-    assert M.CURRENT_SCHEMA_VERSION >= 45
     conn = MagicMock()
     conn.execute = AsyncMock()
     await M._m45_kg_qs_pattern_surah_comma(conn)
-    (call,) = conn.execute.call_args_list
-    assert "value = $2::jsonb" in call.args[0]
-    assert json.loads(call.args[1]) == R.DEFAULT_QS_PATTERN
-    assert json.loads(call.args[2]) == M._KG_QS_PATTERN_V44 != R.DEFAULT_QS_PATTERN
+    conn.execute.assert_not_called()

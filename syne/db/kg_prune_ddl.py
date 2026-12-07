@@ -11,9 +11,10 @@ messages (memory_delete, dedup, CLI, /new, refused turns, migrations) now
 goes through the triggers below, so none of them needs its own cleanup.
 
   * kg_prune_sources(type, ids) - the cleanup for deleted sources of one
-    type ('memory' | 'message'). Reference entities (the ARRAY list, kept
-    equal to syne/memory/kg_extract.py REFERENCE_TYPES by a test) are never
-    removed for being alone; chunk entities go only with their own memory.
+    type ('memory' | 'message'). Reference entities (kg_protected_types():
+    chunk, link-target node types, config kg.protected_entity_types) are
+    never removed for being alone; chunk entities go only with their own
+    memory.
   * trg_memory_kg_prune / trg_messages_kg_prune - statement-level AFTER
     DELETE triggers (one call per DELETE, however many rows), wrapped so a
     failure is a WARNING and never blocks the delete.
@@ -33,6 +34,28 @@ KG_PRUNE_SCHEMA_SQL = r"""
 -- ============================================================
 CREATE INDEX IF NOT EXISTS idx_kg_entities_chunk_description
     ON kg_entities (description) WHERE entity_type = 'chunk';
+
+CREATE OR REPLACE FUNCTION kg_protected_types() RETURNS text[] AS $$
+-- Reference entity types never pruned for being alone: chunk, the node
+-- types of the link targets in kg.ref_sources, and the owner's
+-- kg.protected_entity_types (v1.23.80: no corpus types in core).
+BEGIN
+    RETURN ARRAY(
+        SELECT 'chunk'
+        UNION
+        SELECT jsonb_array_elements_text(c.value) FROM config c
+         WHERE c.key = 'kg.protected_entity_types' AND jsonb_typeof(c.value) = 'array'
+        UNION
+        SELECT e.v->'target'->>'node_type'
+          FROM config c,
+               jsonb_each(CASE WHEN jsonb_typeof(c.value) = 'object'
+                               THEN c.value ELSE '{}'::jsonb END) AS e(k, v)
+         WHERE c.key = 'kg.ref_sources'
+           AND jsonb_typeof(e.v) = 'object'
+           AND jsonb_typeof(e.v->'target') = 'object'
+           AND e.v->'target'->>'node_type' IS NOT NULL);
+END;
+$$ LANGUAGE plpgsql;
 
 CREATE OR REPLACE FUNCTION kg_prune_sources(p_type TEXT, p_ids INT[]) RETURNS void AS $$
 DECLARE
@@ -78,7 +101,7 @@ BEGIN
     IF ents IS NOT NULL THEN
         DELETE FROM kg_entities e
          WHERE e.id = ANY(ents)
-           AND COALESCE(e.entity_type, '') <> ALL(ARRAY['chunk', 'ayah', 'quran_ayah_ref', 'quran_chunk', 'quran_surah', 'kaidah_entry']::text[])
+           AND COALESCE(e.entity_type, '') <> ALL(kg_protected_types())
            AND NOT EXISTS (SELECT 1 FROM kg_relations r
                             WHERE r.subject_id = e.id OR r.object_id = e.id);
     END IF;

@@ -248,7 +248,12 @@ async def test_migration_42_deletes_graph_config():
     assert "graph.enabled" not in (ROOT / "syne/db/schema.sql").read_text()
 
 
-async def test_keyword_step_skips_chunk_and_ayah_entities():
+async def test_keyword_step_skips_chunk_and_ayah_entities(monkeypatch):
+    from tests import quran_fixture as QF
+
+    async def gc(key, default=None):
+        return QF.REF_SOURCES if key == "kg.ref_sources" else default
+    monkeypatch.setattr(G, "get_config", gc)
     ctx, cap, _ = _db(kw_rows=[])
     await _recall(ctx, query="tafsir baqarah ayat")
     kw_sql = next(sql for sql, _p in cap["fetch"] if "FROM kg_entities" in sql)

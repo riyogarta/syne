@@ -46,7 +46,7 @@ DEFAULTS: dict = {
     "bm25.max_terms": (16, "Most query words used for BM25, rarest first. Clamped 1-64."),
     "bm25.max_df_ratio": (
         0.05,
-        "Query words found in more than this share of the corpus are not used for BM25 (e.g. dan, yang, hukum, shalat in a fiqih-heavy memory). Higher = more words scored but slower: measured on 30k memories, 0.3 took 0.3-1.0 s per query, 0.05 under 0.2 s. Clamped 0.01-1.",
+        "Query words found in more than this share of the corpus are not used for BM25 (e.g. dan, yang, untuk in a large memory). Higher = more words scored but slower: measured on 30k memories, 0.3 took 0.3-1.0 s per query, 0.05 under 0.2 s. Clamped 0.01-1.",
     ),
     "bm25.candidates": (
         20,

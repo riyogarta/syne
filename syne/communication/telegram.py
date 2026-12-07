@@ -3566,7 +3566,7 @@ Or just send me a message!"""
         text = (
             f"<b>Citation Check</b>: {state}\n\n"
             f"First step of every rewrite round, no model. References in the draft "
-            f"that match a link target (the Qur'an: surah, ayah, range) are checked "
+            f"that match a link target in kg.ref_sources (unit, item, range) are checked "
             f"against the KG; a bad one triggers a rewrite from the shared budget."
         )
         if note:

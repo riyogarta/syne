@@ -7,6 +7,7 @@ import pytest
 from syne.memory import kg_extract as K
 from syne.memory import kg_recall as R
 from syne.memory import kg_refs as Q
+from tests import quran_fixture as QF
 
 AYAH_ROWS = [
     {"name": "QS 54:46", "description": "Al-Qamar 46"},
@@ -24,14 +25,14 @@ def _fresh_index(monkeypatch):
     monkeypatch.setitem(K._AYAH_INDEX, "at", 0.0)
 
     async def gc(key, default=None):
-        return default
+        return QF.REF_SOURCES if key == "kg.ref_sources" else default
     monkeypatch.setattr(K, "get_config", gc)
     monkeypatch.setattr(R, "get_config", gc)
 
 
 def _index():
-    return Q.surah_index_from({54: "Al-Qamar", 2: "Al-Baqarah", 18: "Al-Kahf", 94: "Ash-Sharh"},
-                              {54: 55, 2: 286, 18: 110, 94: 8}, Q.DEFAULT_SURAH_ALIASES)
+    return QF.surah_index_from({54: "Al-Qamar", 2: "Al-Baqarah", 18: "Al-Kahf", 94: "Ash-Sharh"},
+                              {54: 55, 2: 286, 18: 110, 94: 8}, QF.DEFAULT_SURAH_ALIASES)
 
 
 # ── parser ────────────────────────────────────────────────────────────────
@@ -63,8 +64,8 @@ def test_not_a_single_ayah(name):
 
 def test_build_surah_index_unchanged():
     q = ["Al-Quran - Al-Qamar (القمر) - Bulan\nSurat ke-54, Makkiyah, Ayat 1-55"]
-    i = Q.build_surah_index(q, {"Bulan": 54})
-    j = Q.surah_index_from({54: "Al-Qamar"}, {54: 55}, {"Bulan": 54})
+    i = QF.build_surah_index(q, {"Bulan": 54})
+    j = QF.surah_index_from({54: "Al-Qamar"}, {54: 55}, {"Bulan": 54})
     assert (i.names, i.ayah_counts, i.keys) == (j.names, j.ayah_counts, j.keys)
 
 
@@ -143,6 +144,8 @@ async def test_recall_seeds_mentioned_ayah(monkeypatch):
     vals = {"kg.extract_era_start": ERA.isoformat(), "kg.graph_hops": 1}
 
     async def gc(key, default=None):
+        if key == "kg.ref_sources":
+            return vals.get(key, QF.REF_SOURCES)
         return vals.get(key, default)
 
     @asynccontextmanager

@@ -9,8 +9,8 @@ statement. "Refers to" follows the knowledge graph:
 
   * directly: a relation from a living chunk to this chunk (next_part:
     part i refers to part i+1);
-  * through what this chunk contains: this chunk --contains--> ayah, and a
-    living chunk --explains/cites/asbab_of/...--> that ayah.
+  * through what this chunk contains: this chunk --contains--> item, and a
+    living chunk --cites/<title predicate>/...--> that item.
 
 Memories without a chunk, or chunks nobody refers to, delete as before.
 There is no bypass. The trigger is AFTER DELETE FOR EACH STATEMENT and its
@@ -23,7 +23,7 @@ MEMORY_GUARD_SCHEMA_SQL = r"""
 -- MEMORY GUARD (Riyo, 18 Nov 2026).
 -- Mirrors migration 57 (syne/db/memory_guard_ddl.py, kept identical).
 -- A chunk referenced by another living chunk cannot be deleted - directly
--- (next_part) or through an ayah it contains (explains, cites, asbab_of).
+-- (next_part) or through an item it contains (cites, title predicates).
 -- Delete the referencing chunks first, or together in one statement.
 -- Runs before trg_memory_kg_prune (triggers fire in name order).
 -- ============================================================

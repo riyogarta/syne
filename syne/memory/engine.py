@@ -134,7 +134,7 @@ class MemoryEngine:
         # ORDER BY / LIMIT. Doing this in a Python post-filter (the previous
         # design) meant a public requester's top-K slot would fill with
         # private memories, then those would be dropped in Python — often
-        # leaving the actual permitted corpus (e.g. Quran, Hadith) empty
+        # leaving the actual permitted corpus empty
         # even when it had strong semantic matches. Push the filter down.
         public_cats: list[str] = []
         if requester_access_level not in ("owner", "family"):
@@ -449,26 +449,38 @@ class MemoryEngine:
     # ================================================================
     # APPEND-ONLY CATEGORIES — immutable knowledge corpus.
     #
-    # These hold SOURCE TEXT (scripture, hadith, classical fiqh books),
-    # not mutable facts about the user. Chunk N and chunk N+1 of the
-    # same chapter are naturally 0.70-0.85 similar, which is exactly
-    # the conflict zone — so recency-based "newer wins" resolution
-    # would silently EAT the corpus, one chunk per write.
+    # Corpus categories hold SOURCE TEXT (books, documents), not mutable
+    # facts about the user. Chunk N and chunk N+1 of the same chapter are
+    # naturally 0.70-0.85 similar, which is exactly the conflict zone —
+    # so recency-based "newer wins" resolution would silently EAT the
+    # corpus, one chunk per write.
     #
     # A memory in one of these categories is NEVER overwritten by
     # store_if_new(); a colliding write is inserted as a new row.
     # Deliberate edits must go through memory_update (consent-gated).
+    # The list is the owner's config memory.append_only_categories: core
+    # knows no corpus (v1.23.80).
     # ================================================================
-    APPEND_ONLY_CATEGORIES = {
-        "alquran", "quran", "asbabnuzul", "ibnukatsir", "tafsir",
-        "bukhari", "muslim", "riyadhus", "hadits", "hadith",
-        "fiqih", "fiqih_ext", "aqidah", "sirah", "kaidah",
-    }
+    APPEND_ONLY_KEY = "memory.append_only_categories"
+    APPEND_ONLY_DESC = ("Memory categories never overwritten by store_if_new (a colliding "
+                        "write becomes a new row). Corpus stores. Edits go through memory_update.")
 
-    def _is_append_only(self, category: Optional[str]) -> bool:
+    async def _append_only_categories(self) -> set:
+        """Lower-cased categories from config (empty on error)."""
+        from ..db.models import get_config
+        try:
+            val = await get_config(self.APPEND_ONLY_KEY, None)
+        except Exception as e:
+            logger.warning(f"Reading {self.APPEND_ONLY_KEY} failed: {e}")
+            return set()
+        if not isinstance(val, list):
+            return set()
+        return {str(c).strip().lower() for c in val if isinstance(c, str) and c.strip()}
+
+    def _is_append_only(self, category: Optional[str], categories: set) -> bool:
         """True if the category is an immutable corpus store."""
         cat = (category or "").strip().lower()
-        return cat in self.APPEND_ONLY_CATEGORIES
+        return cat in categories
 
     def _source_priority(self, source: str) -> int:
         """Get numeric priority for a memory source. Higher = more authoritative."""
@@ -541,7 +553,7 @@ class MemoryEngine:
             # ═══════════════════════════════════════════════════════════
             # GUARD 1 — NAMESPACE. A memory may only ever collide with a
             # memory of the SAME category. Categories are namespaces:
-            # "fiqih" (source corpus) and "fiqih_ext" (external addendum)
+            # "docs" (source corpus) and "docs_ext" (external addendum)
             # are deliberately separate stores, not two versions of one
             # fact. Without this, a new note could UPDATE — i.e. destroy —
             # an unrelated corpus chunk that merely discussed the same
@@ -575,13 +587,14 @@ class MemoryEngine:
             # chunk. Deliberate corpus edits go through memory_update.
             #
             # NOTE ON SOURCE PRIORITY: corpus rows carry importer sources
-            # (e.g. "fiqih_import") that are absent from SOURCE_PRIORITY,
+            # (e.g. "docs_import") that are absent from SOURCE_PRIORITY,
             # so they score 0 — while memory_store always writes as
             # "user_confirmed" (3). Rule 1 would thus overwrite ANY
             # corpus row it collided with, deterministically. This guard
             # is what stops that.
             # ═══════════════════════════════════════════════════════════
-            if self._is_append_only(existing.get("category")):
+            if self._is_append_only(existing.get("category"),
+                                    await self._append_only_categories()):
                 logger.info(
                     f"Append-only category '{existing.get('category')}' "
                     f"protected (sim={sim:.3f}): #{existing['id']} kept "

@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 from syne.memory import kg_build as B
+from tests import quran_fixture as QF
 
 
 def _q(mid, surah, name, a1, a2):
@@ -23,8 +24,8 @@ ROWS = [
 ]
 
 SOURCES = {
-    "alquran": {"kind": "quran"},
-    "ibnukatsir": B.DEFAULT_REF_SOURCES["ibnukatsir"],
+    "alquran": {"target": QF.quran_target()},
+    "ibnukatsir": QF.REF_SOURCES["ibnukatsir"],
     "bukhari": {"mentions": True},
 }
 

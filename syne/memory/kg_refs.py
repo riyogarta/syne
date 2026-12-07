@@ -4,12 +4,13 @@ Pure functions, no database access:
   * name normalization (spelling variants fold to one key; rules per target),
   * an index of a link target built from its stored chunks,
   * parsers for references written in chunk titles and text:
-    mentions ("QS ..."), tafsir / asbab-nuzul titles, "(bagian i/n)" parts.
+    mentions, reference titles, "(bagian i/n)" parts.
 
-A link target is a reference whose chunks hold numbered items: the Qur'an
-(surah:ayah) or e.g. an insurance policy (policy:article). Its rules live in
-the 'target' object of its kg.ref_sources entry (v1.23.02); the Qur'an
-rules below are the code defaults, so the Qur'an behaves exactly as before.
+A link target is a reference whose chunks hold numbered items (unit:item,
+e.g. a book's chapter:verse or a policy's section:article). Its rules live
+in the 'target' object of its kg.ref_sources entry (v1.23.02). Corpus rules
+are configuration in the database only: since v1.23.80 the code carries no
+corpus of its own (Riyo, 7 Dec 2026).
 Anything that cannot be resolved with certainty is returned as a reject
 (with a reason) instead of being linked (Riyo, 14 Nov 2026).
 """
@@ -21,92 +22,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
-# ── Qur'an defaults ──────────────────────────────────────────────────────
 
-# Arabic article as a separate first word ("Al-Baqarah", "Asy Syams").
-_ARTICLES = frozenset({
-    "al", "an", "ar", "as", "ash", "asy", "at", "ath", "ats",
-    "ad", "adh", "adz", "az", "el",
-})
-
-# Transliteration variants folded to one form, applied in this order
-# (digraphs before y->i so "sy"/"sh" are seen first).
-_FOLDS = (
-    ("sy", "s"), ("sh", "s"), ("ts", "s"), ("th", "s"),
-    ("dz", "z"), ("dh", "z"), ("gh", "g"), ("w", "u"), ("y", "i"), ("o", "a"),
-)
-
-# Names that folding cannot join (a different name, or a vowel change).
-# Code fallback: used only when the Qur'an entry in config kg.ref_sources
-# has no aliases (the config list, when present, replaces this one).
-DEFAULT_SURAH_ALIASES: dict[str, int] = {
-    "Al-Kahfi": 18,
-    "Thaha": 20,
-    "Al-Mujadalah": 58,
-    "Al-Insyirah": 94,
-    "Alam Nasyrah": 94,
-    "Bani Israil": 17,
-    "Ad-Dahr": 76,
-    "Al-Lahab": 111,
-    "Ath-Thur": 52,
-    "Adhdhuha": 93,
-    "Adh-Dhuha": 93,
-    "Al-Mu'min": 40,
-    "Alu 'Imran": 3,
-    "Qn-Nisa": 4,
-    "Lukman": 31,
-    "As Sajadah": 32,
-    "Al Hujarat": 49,
-    "At Taqwir": 81,
-    "At Thaghobun": 64,
-}
-
-_L = r"A-Za-z\u00C0-\u024F\u1E00-\u1EFF"
-
-# "QS. Al-Baqarah: 190-193", "QS Al Lail; 5", "QS. Ibrahim (14): 48",
-# "QS al-Kahfi ayat 71 - 73", "QS. An-Nisa' 4:43", "QS. 2:255",
-# "QS surat an-Naml ayat 39", "QS an-Nisaa' ayat; 6", "QS Al Ma'idah ayat: 3",
-# "QS. As-Saff, 61:4" / "QS. Al-Ikhlas: 112:1" (name, surah:ayah).
-# A range into another surah ("QS 2:255-3:5") is not read as 2:255-3: only
-# its start is matched (review v1.23.38-77).
-DEFAULT_QS_PATTERN = (
-    r"\bQ\.?\s?S\.?\s*"
-    r"(?:(?i:surat|surah)\s+)?"
-    rf"(?P<name>[{_L}][{_L}'\u2019\u2018\u02bf\u02be`\- ]{{0,38}}?)?"
-    r"\s*(?:[(\[]\s*(?P<snum>\d{1,3})\s*[)\]])?"
-    r"\s*(?:[,:]?\s*(?P<snum2>\d{1,3})\s*:\s*)?"
-    r"\s*(?:(?i:ayat|ayah)\s*[:;,.]?|[:;,.]\s*(?i:ayat|ayah)?)?"
-    r"\s*(?P<a1>\d{1,3})(?:\s*[-\u2013\u2014]\s*(?P<a2>\d{1,3})(?!\s*:\s*\d))?(?!\d)"
-)
-
-# The default before review v1.23.38-77 ("QS. Al-Ikhlas: 112:1" read as
-# ayah 112, "QS 2:255-3:5" as 2:255-3). Migration 72 swaps a stored mention
-# still equal to it for DEFAULT_QS_PATTERN; an owner's own pattern is kept.
-PREVIOUS_QS_PATTERN = (
-    r"\bQ\.?\s?S\.?\s*"
-    r"(?:(?i:surat|surah)\s+)?"
-    rf"(?P<name>[{_L}][{_L}'\u2019\u2018\u02bf\u02be`\- ]{{0,38}}?)?"
-    r"\s*(?:[(\[]\s*(?P<snum>\d{1,3})\s*[)\]])?"
-    r"\s*(?:,?\s*(?P<snum2>\d{1,3})\s*:\s*)?"
-    r"\s*(?:(?i:ayat|ayah)\s*[:;,.]?|[:;,.]\s*(?i:ayat|ayah)?)?"
-    r"\s*(?P<a1>\d{1,3})(?:\s*[-\u2013\u2014]\s*(?P<a2>\d{1,3}))?(?!\d)"
-)
-
-# "Al-Quran - Al-Kahf (الكهف) - ...\nSurat ke-18, Makkiyah, Ayat 91-110"
-_QURAN_HEAD_PATTERN = (
-    r"^Al-Quran - (?P<name>.+?) \([^\n]*\n\s*Surat ke-(?P<unit>\d+),[^\n]*?"
-    r"Ayat (?P<a1>\d+)(?:\s*-\s*(?P<a2>\d+))?"
-)
-_QURAN_HEAD = re.compile(_QURAN_HEAD_PATTERN)
-
-# A whole entity name may start with "QS"/"Q.S." or not; it is stripped and
-# "QS " put back so DEFAULT_QS_PATTERN can match the whole name.
-_QS_PREFIX_PATTERN = r"^\s*(?i:q\.?\s?s\.?)\s*"
-_QS_PREFIX = re.compile(_QS_PREFIX_PATTERN)
-
-_QURAN_NODE_TYPE = "ayah"
-_QURAN_NODE_FORMAT = "QS {unit}:{item}"
-_QURAN_NODE_REGEX = r"QS (\d{1,3}):(\d{1,3})"
 
 
 # ── Name normalization ───────────────────────────────────────────────────
@@ -115,9 +31,9 @@ _QURAN_NODE_REGEX = r"QS (\d{1,3}):(\d{1,3})"
 class Normalizer:
     """Folds spelling variants of a unit name to lookup keys.
 
-    Empty (the default for a non-Qur'an target): lowercase, accents and
-    non-letters removed. The Qur'an adds Arabic articles, transliteration
-    folds, doubled letters squeezed and a final 'h' after a vowel dropped.
+    Empty (the default): lowercase, accents and non-letters removed. A
+    target's 'normalize' rules can add leading articles, letter folds,
+    doubled letters squeezed and a final 'h' after a vowel dropped.
     """
     articles: frozenset = frozenset()
     folds: tuple = ()
@@ -146,7 +62,6 @@ class Normalizer:
         return keys
 
 
-QURAN_NORMALIZER = Normalizer(_ARTICLES, _FOLDS, True, True)
 
 
 def normalizer_from(cfg) -> Normalizer:
@@ -167,16 +82,6 @@ def _tokens(name: str) -> list[str]:
     return [t for t in re.split(r"[^a-z]+", s) if t]
 
 
-def _fold(s: str) -> str:
-    return QURAN_NORMALIZER.fold(s)
-
-
-def surah_keys(name: str) -> list[str]:
-    """Lookup keys for a surah name: whole name, then without the article.
-
-    "Al Baqarah", "Al-Baqarah", "Albaqarah" -> "albaqara" (+ "baqara").
-    """
-    return QURAN_NORMALIZER.keys(name)
 
 
 # ── Link targets (config) ────────────────────────────────────────────────
@@ -184,45 +89,22 @@ def surah_keys(name: str) -> list[str]:
 _TARGET_KEYS = ("node_type", "node_format", "node_regex", "head", "mention")
 
 
-def quran_target(mention: Optional[str] = None, aliases: Optional[dict] = None) -> dict:
-    """The Qur'an's target rules (code defaults of kg.ref_sources)."""
-    return {
-        "node_type": _QURAN_NODE_TYPE,
-        "node_format": _QURAN_NODE_FORMAT,
-        "node_regex": _QURAN_NODE_REGEX,
-        "head": _QURAN_HEAD_PATTERN,
-        "mention": mention or DEFAULT_QS_PATTERN,
-        "whole_prefix": "QS ",
-        "whole_strip": _QS_PREFIX_PATTERN,
-        "normalize": {"articles": sorted(_ARTICLES), "folds": [list(f) for f in _FOLDS],
-                      "squeeze": True, "drop_final_h": True},
-        "aliases": dict(DEFAULT_SURAH_ALIASES if aliases is None else aliases),
-    }
 
 
-def target_config(entry, legacy_mention: Optional[str] = None) -> Optional[dict]:
+def target_config(entry) -> Optional[dict]:
     """Full target rules of one kg.ref_sources entry, or None (not a target).
 
-    kind 'quran' = the Qur'an defaults, overridden by the entry's 'target'
-    object (an entry from before v1.23.02 has kind + aliases only). Any other
-    entry is a target only with a complete 'target' object. legacy_mention
-    (kg.qs_pattern, until migration 55 removes it) replaces the Qur'an mention
-    pattern unless the target sets its own. Invalid rules give None.
+    An entry is a link target only with a complete 'target' object. Other
+    fields of the entry (e.g. an old 'kind') are ignored. Invalid rules
+    give None.
     """
     if not isinstance(entry, dict):
         return None
     t = entry.get("target") if isinstance(entry.get("target"), dict) else None
-    if entry.get("kind") == "quran":
-        aliases = entry["aliases"] if isinstance(entry.get("aliases"), dict) else None
-        base = quran_target(aliases=aliases)
-        if legacy_mention and not (t and t.get("mention")):
-            base["mention"] = legacy_mention
-    elif t is not None:
-        base = {"whole_prefix": "", "whole_strip": "", "normalize": {}, "aliases": {}}
-    else:
+    if t is None:
         return None
-    if t:
-        base.update(t)
+    base = {"whole_prefix": "", "whole_strip": "", "normalize": {}, "aliases": {}}
+    base.update(t)
     if not all(isinstance(base.get(k), str) and base.get(k) for k in _TARGET_KEYS):
         return None
     try:
@@ -242,18 +124,18 @@ def target_config(entry, legacy_mention: Optional[str] = None) -> Optional[dict]
     return base
 
 
-def target_configs(sources, legacy_mention: Optional[str] = None) -> dict[str, dict]:
+def target_configs(sources) -> dict[str, dict]:
     """{category: target rules} for every link target in kg.ref_sources."""
     out: dict[str, dict] = {}
-    for cat, entry in (sources or {}).items():
-        t = target_config(entry, legacy_mention)
+    for cat, entry in (sources or {}).items() if isinstance(sources, dict) else ():
+        t = target_config(entry)
         if t:
             out[cat] = t
     return out
 
 
 def target_node_types(sources) -> list[str]:
-    """Node types of the link targets ('ayah' for the Qur'an), in order."""
+    """Node types of the link targets, in order."""
     out: list[str] = []
     for t in target_configs(sources).values():
         if t["node_type"] not in out:
@@ -280,27 +162,24 @@ def parse_head(content: str, pattern: str) -> Optional[tuple[int, str, int, int]
     return int(unit), (g.get("name") or "").strip(), a1, a2
 
 
-def parse_quran_chunk(content: str) -> Optional[tuple[int, str, int, int]]:
-    """(surah, name, first_ayah, last_ayah) of a Qur'an chunk, else None."""
-    return parse_head(content, _QURAN_HEAD_PATTERN)
 
 
 @dataclass
 class SurahIndex:
     """Index of one link target: unit names, item counts and lookup keys,
-    plus the target's rules. Defaults are the Qur'an's."""
+    plus the target's rules (empty = matches nothing)."""
     names: dict[int, str] = field(default_factory=dict)
     ayah_counts: dict[int, int] = field(default_factory=dict)
     keys: dict[str, int] = field(default_factory=dict)
     ambiguous: set[str] = field(default_factory=set)
-    norm: Normalizer = QURAN_NORMALIZER
-    node_type: str = _QURAN_NODE_TYPE
-    node_format: str = _QURAN_NODE_FORMAT
-    node_regex: str = _QURAN_NODE_REGEX
-    head: str = _QURAN_HEAD_PATTERN
-    mention: str = DEFAULT_QS_PATTERN
-    whole_prefix: str = "QS "
-    whole_strip: str = _QS_PREFIX_PATTERN
+    norm: Normalizer = field(default_factory=Normalizer)
+    node_type: str = ""
+    node_format: str = ""
+    node_regex: str = ""
+    head: str = ""
+    mention: str = ""
+    whole_prefix: str = ""
+    whole_strip: str = ""
 
     def resolve(self, name: str) -> Optional[int]:
         for k in self.norm.keys(name):
@@ -354,27 +233,9 @@ def target_index_from(names: dict, counts: dict, cfg: dict) -> SurahIndex:
     return _index_keys(idx, cfg.get("aliases") or {})
 
 
-def build_surah_index(quran_chunks: Iterable[str],
-                      aliases: Optional[dict] = None) -> SurahIndex:
-    """Index from stored Qur'an chunks + aliases {name: surah_number}.
-
-    A key claimed by two different surahs is dropped (ambiguous) unless
-    an alias pins it explicitly.
-    """
-    idx = SurahIndex()
-    for content in quran_chunks:
-        p = parse_quran_chunk(content)
-        if not p:
-            continue
-        surah, name, _a1, a2 = p
-        idx.names.setdefault(surah, name)
-        idx.ayah_counts[surah] = max(idx.ayah_counts.get(surah, 0), a2)
-
-    return _index_keys(idx, aliases)
-
-
 def _index_keys(idx: SurahIndex, aliases: Optional[dict]) -> SurahIndex:
-    """Lookup keys from idx.names, then aliases (see build_surah_index)."""
+    """Lookup keys from idx.names, then aliases. A key claimed by two
+    different units is dropped (ambiguous) unless an alias pins it."""
     claims: dict[str, set] = {}
     for unit, name in idx.names.items():
         for k in idx.norm.keys(name):
@@ -398,28 +259,16 @@ def _index_keys(idx: SurahIndex, aliases: Optional[dict]) -> SurahIndex:
     return idx
 
 
-def surah_index_from(names: dict, ayah_counts: dict,
-                     aliases: Optional[dict] = None) -> SurahIndex:
-    """Index from known surah names {number: name} and ayah counts
-    {number: last ayah}, e.g. read back from the 'ayah' entities."""
-    idx = SurahIndex(names=dict(names), ayah_counts=dict(ayah_counts))
-    return _index_keys(idx, aliases)
-
-
 # ── References ───────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class Ref:
-    surah: int   # the unit (surah for the Qur'an)
+    surah: int   # the unit (e.g. a chapter)
     start: int
     end: int
 
     def ayahs(self) -> range:
         return range(self.start, self.end + 1)
-
-
-def ayah_entity_name(surah: int, ayah: int) -> str:
-    return _QURAN_NODE_FORMAT.format(unit=surah, item=ayah)
 
 
 def make_ref(index: SurahIndex, name: Optional[str], surah_num,
@@ -450,18 +299,6 @@ def _unit_num(g: dict):
     return g.get("snum") or g.get("snum2") or g.get("unit") or g.get("surah")
 
 
-# Title patterns per reference category. Named groups: name, surah, a1, a2.
-DEFAULT_TITLE_PATTERNS: dict[str, str] = {
-    "ibnukatsir": (
-        r"^Tafsir Ibnu Katsir \u2014 (?P<name>.+?) Ayat (?P<a1>\d+)"
-        r"(?:\s*-\s*(?P<a2>\d+))?(?:\s*\((?:bagian|part) \d+/\d+\))?\s*$"
-    ),
-    "asbabnuzul": (
-        r"^Asbab Nuzul \u2014 QS\.? (?P<name>.+?) (?P<surah>\d+):(?P<a1>\d+)"
-        r"(?:\s*-\s*(?P<a2>\d+))?\s*$"
-    ),
-}
-
 DEFAULT_PART_PATTERN = r"\s*\((?:bagian|part)\s+(?P<i>\d+)\s*/\s*(?P<n>\d+)\)"
 
 
@@ -470,10 +307,12 @@ def parse_mentions(text: str, index: SurahIndex,
                    ) -> tuple[list[Ref], list[tuple[str, str]]]:
     """Mentions of the index's target in text -> (refs, rejects[(raw, reason)]).
 
-    pattern defaults to the target's mention pattern ("QS ..." for the Qur'an).
+    pattern defaults to the target's mention pattern.
     """
     refs: list[Ref] = []
     rejects: list[tuple[str, str]] = []
+    if not (pattern or index.mention):
+        return refs, rejects
     for m in re.finditer(pattern or index.mention, text or ""):
         g = m.groupdict()
         name = (g.get("name") or "").strip(" -'")
@@ -487,7 +326,7 @@ def parse_mentions(text: str, index: SurahIndex,
 
 def parse_title(title: str, pattern: str,
                 index: SurahIndex) -> tuple[Optional[Ref], str]:
-    """Ref written in a chunk title (tafsir / asbab), or (None, reason)."""
+    """Ref written in a chunk title, or (None, reason)."""
     m = re.match(pattern, (title or "").strip())
     if not m:
         return None, "no_match"
@@ -514,12 +353,10 @@ def parse_ayah_ref(name: str, index: SurahIndex,
                    pattern: Optional[str] = None) -> Optional[Ref]:
     """Ref when the WHOLE name is one item or one range of the target, else None.
 
-    Qur'an: "QS 54:46", "QS. Al-Qamar: 46", "Al-Baqarah ayat 255",
-    "Surah Al-Kahfi 10", "QS. Al-Baqarah (2): 255", "QS 18:71-73". An
-    unknown unit, an item out of range or any other text gives None.
+    An unknown unit, an item out of range or any other text gives None.
     """
     s = (name or "").strip()
-    if not s or not re.search(r"\d", s):
+    if not s or not re.search(r"\d", s) or not (pattern or index.mention):
         return None
     body = re.sub(index.whole_strip, "", s) if index.whole_strip else s
     m = re.fullmatch(pattern or index.mention, index.whole_prefix + body)

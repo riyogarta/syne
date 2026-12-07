@@ -59,12 +59,14 @@ from . import kg_refs as _refs
 logger = logging.getLogger("syne.memory.kg_extract")
 
 # Entities of the rule-built reference graph: never resolution targets,
-# except the nodes of a link target ('ayah' for the Qur'an): a name that is
-# exactly one item ("QS 54:46", "Al-Baqarah ayat 255") joins the existing
-# node (resolve_ref). Node types of other targets are added at runtime
-# (reference_types()).
-REFERENCE_TYPES = ["chunk", "ayah", "quran_ayah_ref", "quran_chunk",
-                   "quran_surah", "kaidah_entry"]
+# except the nodes of a link target: a name that is exactly one item joins
+# the existing node (resolve_ref). Core knows only 'chunk'; the node types of
+# the link targets and config kg.protected_entity_types (the owner's corpus,
+# v1.23.80) are added at runtime by reference_types().
+REFERENCE_TYPES = ["chunk"]
+PROTECTED_TYPES_KEY = "kg.protected_entity_types"
+PROTECTED_TYPES_DESC = ("KG entity types never pruned when a memory is deleted and never "
+                        "resolution targets (besides chunk and link-target node types).")
 
 DEFAULT_ENTITY_TYPES = ["person", "place", "org", "project", "item",
                         "concept", "event", "date", "role"]
@@ -115,7 +117,7 @@ DEFAULTS: dict = {
     "kg.extract_interval": (30, "Seconds the KG worker waits between rounds when nothing is pending. Clamped 5-3600."),
     "kg.extract_timeout": (120, "Seconds one KG extraction call may take. Clamped 10-600."),
     "kg.extract_max_attempts": (3, "Attempts per chunk before a failed KG extraction is given up (kg_extract_log status error). Clamped 1-10."),
-    "kg.extract_skip_categories": ([], "Memory categories KG extraction skips, e.g. [\"alquran\"]."),
+    "kg.extract_skip_categories": ([], "Memory categories KG extraction skips, e.g. [\"docs\"]."),
     "kg.extract_skip_scheduled": (True, "Skip messages of reminder / scheduled-task sessions (scheduled:...) in KG extraction."),
     "kg.extract_max_entities": (15, "Most entities kept from one chunk. Clamped 1-50."),
     "kg.extract_max_relations": (20, "Most relations kept from one chunk. Clamped 1-50."),
@@ -277,7 +279,7 @@ async def select_chunk(conn, text: str, min_words: int,
         hit = await conn.fetchval(
             "SELECT 1 FROM kg_entities WHERE norm_name = ANY($1::text[]) "
             "AND entity_type <> ALL($2::text[]) LIMIT 1",
-            grams, REFERENCE_TYPES,
+            grams, await loaded_reference_types(conn),
         )
         if hit:
             return True, "known_entity"
@@ -398,29 +400,27 @@ Embedder = Callable[[str], Awaitable[Optional[list]]]
 
 
 _AYAH_INDEX: dict = {"at": 0.0, "index": None, "pattern": None, "max_range": 50,
-                     "types": []}
+                     "types": [], "protected": []}
 _AYAH_INDEX_TTL = 3600.0
 
 
 async def _target_rules() -> tuple:
-    """(target rules {category: cfg}, max range) from kg.ref_sources,
-    the legacy kg.qs_pattern (until migration 55) and kg.max_mention_range."""
-    from .kg_build import DEFAULT_REF_SOURCES
-    sources, legacy, max_range = DEFAULT_REF_SOURCES, None, 50
+    """(target rules {category: cfg}, max range, protected types) from
+    kg.ref_sources, kg.max_mention_range and kg.protected_entity_types."""
+    sources, max_range, protected = {}, 50, []
     try:
         src = await get_config("kg.ref_sources", None)
-        if isinstance(src, dict) and src:
+        if isinstance(src, dict):
             sources = src
-        legacy = await get_config("kg.qs_pattern", None)
         mr = await get_config("kg.max_mention_range", None)
         if mr:
             max_range = max(1, int(mr))
+        pt = await get_config(PROTECTED_TYPES_KEY, None)
+        if isinstance(pt, list):
+            protected = [t for t in pt if isinstance(t, str) and t]
     except Exception:
         pass
-    targets = _refs.target_configs(sources, legacy if isinstance(legacy, str) else None)
-    if not targets:
-        targets = _refs.target_configs(DEFAULT_REF_SOURCES)
-    return targets, max_range
+    return _refs.target_configs(sources), max_range, protected
 
 
 async def target_indexes(conn) -> list:
@@ -430,7 +430,7 @@ async def target_indexes(conn) -> list:
     now = time.monotonic()
     if _AYAH_INDEX["index"] is not None and now - _AYAH_INDEX["at"] < _AYAH_INDEX_TTL:
         return _AYAH_INDEX["index"]
-    targets, max_range = await _target_rules()
+    targets, max_range, protected = await _target_rules()
     out: list = []
     for cfg in targets.values():
         rows = await conn.fetch(
@@ -452,29 +452,41 @@ async def target_indexes(conn) -> list:
                 names.setdefault(unit, nm)
         out.append(_refs.target_index_from(names, counts, cfg))
     _AYAH_INDEX.update(at=now, index=out, pattern=None, max_range=max_range,
-                       types=[i.node_type for i in out])
+                       types=[i.node_type for i in out], protected=protected)
     return out
 
 
 def reference_types() -> list:
-    """REFERENCE_TYPES plus the node types of the link targets loaded so far."""
-    return REFERENCE_TYPES + [t for t in _AYAH_INDEX.get("types") or []
-                              if t not in REFERENCE_TYPES]
+    """REFERENCE_TYPES plus the node types of the link targets and the
+    protected types (config) loaded so far by target_indexes()."""
+    out = list(REFERENCE_TYPES)
+    for t in (_AYAH_INDEX.get("types") or []) + (_AYAH_INDEX.get("protected") or []):
+        if t not in out:
+            out.append(t)
+    return out
+
+
+async def loaded_reference_types(conn) -> list:
+    """reference_types() after making sure the targets are loaded."""
+    try:
+        await target_indexes(conn)
+    except Exception as e:
+        logger.debug(f"KG target load failed: {e}")
+    return reference_types()
 
 
 async def ayah_index(conn) -> tuple:
-    """(index, mention pattern) of the Qur'an target, or of the first target
-    when there is no 'ayah' target. Kept for callers from before v1.23.02."""
+    """(index, mention pattern) of the first link target (empty index when
+    there is none). Kept for callers from before v1.23.02."""
     idxs = await target_indexes(conn)
     if not idxs:
-        return _refs.SurahIndex(), _refs.DEFAULT_QS_PATTERN
-    idx = next((i for i in idxs if i.node_type == "ayah"), idxs[0])
-    return idx, idx.mention
+        return _refs.SurahIndex(), ""
+    return idxs[0], idxs[0].mention
 
 
 async def resolve_ref(conn, name: str) -> Optional[int]:
     """ID of the target node when the whole name is exactly one item of a
-    link target ("QS 54:46", "Al-Baqarah ayat 255")."""
+    link target."""
     for index in await target_indexes(conn):
         ref = _refs.parse_single_ayah(name, index)
         if not ref:
@@ -488,8 +500,8 @@ async def resolve_ref(conn, name: str) -> Optional[int]:
 
 async def resolve_ref_span(conn, name: str) -> list:
     """Target node IDs when the whole name is one item or one range of a link
-    target. A range becomes one ID per item (decision 14 Nov 2026: QS 18:71-73
-    = QS 18:71, 18:72, 18:73); a range longer than kg.max_mention_range gives []."""
+    target. A range becomes one ID per item (decision 14 Nov 2026); a range
+    longer than kg.max_mention_range gives []."""
     for index in await target_indexes(conn):
         ref = _refs.parse_ayah_ref(name, index)
         if ref is None:
@@ -515,7 +527,7 @@ async def resolve_entity(conn, name: str, etype: str, embed: Optional[Embedder],
                          s: dict, scope: Optional[str] = None) -> tuple:
     """(entity id, how): how = ayah | person | norm | embedding | new.
 
-    A name that is exactly one item of a link target (a Qur'an verse) joins
+    A name that is exactly one item of a link target joins
     that target's node of the reference graph (not for persons: "Yusuf 12"
     may be a name). how stays 'ayah' for any target.
 
@@ -1384,7 +1396,7 @@ async def write_graph(conn, extracted: dict, source_type: str, source_id: int,
                       speaker: Optional[frozenset] = None) -> tuple:
     """Resolve entities, upsert relations with their source. (entities, relations).
 
-    A link-target reference (Qur'an verse) resolves to its node entities; a
+    A link-target reference resolves to its node entities; a
     range gives one relation per item.
     """
     ids: dict = {}
@@ -1731,7 +1743,7 @@ async def backfill_norm_names(batch: int = 2000) -> int:
             rows = await conn.fetch(
                 "SELECT id, name, entity_type FROM kg_entities WHERE norm_name IS NULL "
                 "AND entity_type <> ALL($1::text[]) ORDER BY id LIMIT $2",
-                REFERENCE_TYPES, batch)
+                await loaded_reference_types(conn), batch)
             if not rows:
                 return done
             await conn.execute(

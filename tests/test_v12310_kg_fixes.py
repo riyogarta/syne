@@ -8,6 +8,7 @@ from syne.db import memory_guard_ddl as G
 from syne.db import migrations as M
 from syne.memory import kg_build as B
 from syne.memory import kg_extract as K
+from tests import quran_fixture as QF
 
 
 def test_rel_pairs_single_side_fans_out():
@@ -28,14 +29,15 @@ def test_guard_ignores_contains():
 
 
 def test_default_title_target():
-    assert B.DEFAULT_REF_SOURCES["ibnukatsir"]["title_target"] == "alquran"
-    assert B.DEFAULT_REF_SOURCES["asbabnuzul"]["title_target"] == "alquran"
+    assert QF.REF_SOURCES["ibnukatsir"]["title_target"] == "alquran"
+    assert QF.REF_SOURCES["asbabnuzul"]["title_target"] == "alquran"
 
 
 def test_schema_sql_title_target():
     from pathlib import Path
     sql = (Path(__file__).resolve().parents[1] / "syne" / "db" / "schema.sql").read_text()
-    assert sql.count('"title_target": "alquran"') == 2
+    # v1.23.80: no corpus seeded in schema.sql
+    assert '"title_target"' not in sql and "('kg.ref_sources', '{}'" in sql
 
 
 def test_migration_58_registered():

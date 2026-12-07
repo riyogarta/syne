@@ -3,6 +3,7 @@
 import pytest
 
 from syne.memory import kg_refs as R
+from tests import quran_fixture as QF
 
 
 def _q(surah, name, a1, a2):
@@ -37,12 +38,12 @@ QURAN = [
 
 @pytest.fixture(scope="module")
 def idx():
-    return R.build_surah_index(QURAN, R.DEFAULT_SURAH_ALIASES)
+    return QF.build_surah_index(QURAN, QF.DEFAULT_SURAH_ALIASES)
 
 
 def test_parse_quran_chunk():
-    assert R.parse_quran_chunk(_q(18, "Al-Kahf", 91, 110)) == (18, "Al-Kahf", 91, 110)
-    assert R.parse_quran_chunk("Tafsir Ibnu Katsir — x") is None
+    assert QF.parse_quran_chunk(_q(18, "Al-Kahf", 91, 110)) == (18, "Al-Kahf", 91, 110)
+    assert QF.parse_quran_chunk("Tafsir Ibnu Katsir — x") is None
 
 
 def test_index_counts(idx):
@@ -70,7 +71,7 @@ def test_resolve_unknown(idx):
 
 
 def test_alias_ignored_for_missing_surah():
-    i = R.build_surah_index([_q(2, "Al-Baqarah", 1, 286)], {"Foo": 999, "Bar": "x"})
+    i = QF.build_surah_index([_q(2, "Al-Baqarah", 1, 286)], {"Foo": 999, "Bar": "x"})
     assert i.resolve("Foo") is None and i.resolve("Bar") is None
 
 
@@ -112,7 +113,7 @@ def test_mentions_dedup(idx):
 
 
 def test_title_tafsir(idx):
-    p = R.DEFAULT_TITLE_PATTERNS["ibnukatsir"]
+    p = QF.DEFAULT_TITLE_PATTERNS["ibnukatsir"]
     assert R.parse_title("Tafsir Ibnu Katsir — Al Baqarah Ayat 27 (bagian 4/5)", p, idx) \
         == (R.Ref(2, 27, 27), "ok")
     assert R.parse_title("Tafsir Ibnu Katsir — Al Fatihah Ayat 1 (bagian 1/3)", p, idx) \
@@ -123,7 +124,7 @@ def test_title_tafsir(idx):
 
 
 def test_title_asbab(idx):
-    p = R.DEFAULT_TITLE_PATTERNS["asbabnuzul"]
+    p = QF.DEFAULT_TITLE_PATTERNS["asbabnuzul"]
     assert R.parse_title("Asbab Nuzul — QS. An-Nisa' 4:43", p, idx) == (R.Ref(4, 43, 43), "ok")
     assert R.parse_title("Asbab Nuzul — QS. Al-Kausar 108:1-3", p, idx) == (R.Ref(108, 1, 3), "ok")
     assert R.parse_title("Asbab Nuzul — QS. Al-Kausar 2:1", p, idx)[0] is None
@@ -139,7 +140,7 @@ def test_part():
 
 def test_ref_helpers():
     assert list(R.Ref(2, 5, 7).ayahs()) == [5, 6, 7]
-    assert R.ayah_entity_name(2, 255) == "QS 2:255"
+    assert QF.ayah_entity_name(2, 255) == "QS 2:255"
 
 
 @pytest.mark.parametrize("name,surah", [
@@ -148,14 +149,14 @@ def test_ref_helpers():
 ])
 def test_resolve_o_and_new_aliases(name, surah):
     rows = QURAN + [_q(52, "At-Tur", 1, 49), _q(111, "Al-Masad", 1, 5)]
-    i = R.build_surah_index(rows, R.DEFAULT_SURAH_ALIASES)
+    i = QF.build_surah_index(rows, QF.DEFAULT_SURAH_ALIASES)
     assert i.resolve(name) == surah
 
 
 def test_o_fold_spellings():
     rows = [_q(20, "Taha", 1, 135), _q(25, "Al-Furqan", 1, 77),
             _q(28, "Al-Qasas", 1, 88), _q(46, "Al-Ahqaf", 1, 35)]
-    i = R.build_surah_index(rows, R.DEFAULT_SURAH_ALIASES)
+    i = QF.build_surah_index(rows, QF.DEFAULT_SURAH_ALIASES)
     assert i.resolve("Toha") == 20
     assert i.resolve("Al Furqon") == 25
     assert i.resolve("Al Qosos") == 28

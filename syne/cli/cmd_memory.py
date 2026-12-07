@@ -541,10 +541,10 @@ def memory_reembed_memory(batch, limit, sleep, force):
 def memory_kg_build(categories, dry_run, prune):
     """Build KG links between reference chunks from written references (no AI).
 
-    One 'ayah' entity per Qur'an verse ("QS 2:27"), one 'chunk' entity per
-    reference chunk; links chunk->verse and part->next part. Rules come
-    from config kg.ref_sources (incl. aliases) / kg.qs_pattern /
-    kg.part_pattern / kg.max_mention_range. Idempotent: safe to re-run.
+    One node entity per item of each link target, one 'chunk' entity per
+    reference chunk; links chunk->item and part->next part. Rules come
+    from config kg.ref_sources (incl. aliases) / kg.part_pattern /
+    kg.max_mention_range. Idempotent: safe to re-run.
     """
     async def _run():
         from syne.config import load_settings

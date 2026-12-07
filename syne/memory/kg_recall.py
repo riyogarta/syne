@@ -7,8 +7,8 @@ same tables are ignored without deleting them.
 
   step 2 - entities named in the message: word n-grams of the message,
            normalised like extraction does, matched on kg_entities.norm_name;
-           items of a link target named in the message ("QS ..." for the
-           Qur'an) are matched on the target's node entities ('ayah');
+           items of a link target named in the message are matched on
+           the target's node entities;
   step 5 - expansion: seeds are those entities plus the entities of
            relations taken from the memories recalled this turn (their
            chunk IDs in kg_relation_sources). Hop 1 = relations of the
@@ -235,8 +235,8 @@ _AYAH_MAX_RANGE = 10   # a longer "QS 2:1-286" mention seeds nothing
 
 
 async def _ayah_seeds(conn, query: str, era) -> list:
-    """Node IDs of the link-target items mentioned in the message ("QS ..."
-    for the Qur'an) that have relations from the KG worker, in the order
+    """Node IDs of the link-target items mentioned in the message that
+    have relations from the KG worker, in the order
     mentioned. Every link target in kg.ref_sources is tried."""
     names: list = []
     types: list = []

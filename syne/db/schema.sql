@@ -723,11 +723,19 @@ ON CONFLICT (key) DO NOTHING;
 
 -- v1.22.65: rule-built KG settings (migration 43; kg_build.default_config).
 -- v1.23.02: link-target rules live in kg.ref_sources[...].target; kg.qs_pattern removed (migration 55)
+-- v1.23.80: no corpus in core; kg.ref_sources starts empty, every corpus is the owner's config
 INSERT INTO config (key, value, description) VALUES
-    ('kg.ref_sources', '{"alquran": {"kind": "quran", "target": {"node_type": "ayah", "node_format": "QS {unit}:{item}", "node_regex": "QS (\\d{1,3}):(\\d{1,3})", "head": "^Al-Quran - (?P<name>.+?) \\([^\\n]*\\n\\s*Surat ke-(?P<unit>\\d+),[^\\n]*?Ayat (?P<a1>\\d+)(?:\\s*-\\s*(?P<a2>\\d+))?", "mention": "\\bQ\\.?\\s?S\\.?\\s*(?:(?i:surat|surah)\\s+)?(?P<name>[A-Za-z\\u00C0-\\u024F\\u1E00-\\u1EFF][A-Za-z\\u00C0-\\u024F\\u1E00-\\u1EFF''\\u2019\\u2018\\u02bf\\u02be`\\- ]{0,38}?)?\\s*(?:[(\\[]\\s*(?P<snum>\\d{1,3})\\s*[)\\]])?\\s*(?:[,:]?\\s*(?P<snum2>\\d{1,3})\\s*:\\s*)?\\s*(?:(?i:ayat|ayah)\\s*[:;,.]?|[:;,.]\\s*(?i:ayat|ayah)?)?\\s*(?P<a1>\\d{1,3})(?:\\s*[-\\u2013\\u2014]\\s*(?P<a2>\\d{1,3})(?!\\s*:\\s*\\d))?(?!\\d)", "whole_prefix": "QS ", "whole_strip": "^\\s*(?i:q\\.?\\s?s\\.?)\\s*", "normalize": {"articles": ["ad", "adh", "adz", "al", "an", "ar", "as", "ash", "asy", "at", "ath", "ats", "az", "el"], "folds": [["sy", "s"], ["sh", "s"], ["ts", "s"], ["th", "s"], ["dz", "z"], ["dh", "z"], ["gh", "g"], ["w", "u"], ["y", "i"], ["o", "a"]], "squeeze": true, "drop_final_h": true}, "aliases": {"Al-Kahfi": 18, "Thaha": 20, "Al-Mujadalah": 58, "Al-Insyirah": 94, "Alam Nasyrah": 94, "Bani Israil": 17, "Ad-Dahr": 76, "Al-Lahab": 111, "Ath-Thur": 52, "Adhdhuha": 93, "Adh-Dhuha": 93, "Al-Mu''min": 40, "Alu ''Imran": 3, "Qn-Nisa": 4, "Lukman": 31, "As Sajadah": 32, "Al Hujarat": 49, "At Taqwir": 81, "At Thaghobun": 64}}}, "ibnukatsir": {"title": "^Tafsir Ibnu Katsir \\u2014 (?P<name>.+?) Ayat (?P<a1>\\d+)(?:\\s*-\\s*(?P<a2>\\d+))?(?:\\s*\\((?:bagian|part) \\d+/\\d+\\))?\\s*$", "title_predicate": "explains", "title_target": "alquran", "mentions": true}, "asbabnuzul": {"title": "^Asbab Nuzul \\u2014 QS\\.? (?P<name>.+?) (?P<surah>\\d+):(?P<a1>\\d+)(?:\\s*-\\s*(?P<a2>\\d+))?\\s*$", "title_predicate": "asbab_of", "title_target": "alquran", "mentions": true}, "bukhari": {"mentions": true}, "muslim": {"mentions": true}, "riyadhus": {"mentions": true}, "aqidah": {"mentions": true}, "fiqih": {"mentions": true}, "fiqih_ext": {"mentions": true}, "sirah": {"mentions": true}, "kaidah": {"mentions": true}}', 'Rule-built KG: references to link, by memory category. {category: {target: {node_type, node_format (''QS {unit}:{item}''), node_regex, head (regex on the target''s chunks: unit, a1, a2, name), mention (regex for mentions: name, snum/snum2, a1, a2), normalize {articles, folds, squeeze, drop_final_h}, aliases {name: unit}} = a link target | title: regex, title_predicate, title_target | mentions: true}}. kind ''quran'' = Qur''an defaults for the target. Re-run `syne memory kg-build` after a change.'),
+    ('kg.ref_sources', '{}', 'Rule-built KG: references to link, by memory category. {category: {target: {node_type, node_format (''{unit}:{item}'' template), node_regex, head (regex on the target''s chunks: unit, a1, a2, name), mention (regex for mentions: name, snum/snum2, a1, a2), normalize {articles, folds, squeeze, drop_final_h}, aliases {name: unit}, complete (true = every item exists, so a missing one is an error)} = a link target | title: regex, title_predicate, title_target | mentions: true}}. Empty = no corpus. Re-run `syne memory kg-build` after a change.'),
     ('kg.part_pattern', '"\\s*\\((?:bagian|part)\\s+(?P<i>\\d+)\\s*/\\s*(?P<n>\\d+)\\)"', 'Rule-built KG: regex for ''(bagian i/n)'' in a chunk title (groups i, n); consecutive parts are linked next_part.'),
-    ('kg.max_mention_range', '50', 'Rule-built KG: a mentioned range of items (e.g. ayahs) longer than this is not linked.'),
+    ('kg.max_mention_range', '50', 'Rule-built KG: a mentioned range of items longer than this is not linked.'),
     ('kg.chunk_link_limit', '10', 'Max KG lines added per turn from the links of recalled reference chunks (chunk -> target item -> other chunks). 0 = off.')
+ON CONFLICT (key) DO NOTHING;
+
+-- v1.23.80: corpus behaviour is owner config (empty = no corpus).
+INSERT INTO config (key, value, description) VALUES
+    ('memory.append_only_categories', '[]', 'Memory categories never overwritten by store_if_new (a colliding write becomes a new row). Corpus stores. Edits go through memory_update.'),
+    ('kg.protected_entity_types', '[]', 'KG entity types never pruned when a memory is deleted and never resolution targets (besides chunk and link-target node types).'),
+    ('kg.link_predicate_order', '[]', 'Order of title predicates (kg.ref_sources title_predicate) among the other chunks linked to a target item: after ''contains'', before ''cites''; unlisted ones come last. JSON list, e.g. ["about"].')
 ON CONFLICT (key) DO NOTHING;
 
 
@@ -1031,7 +1039,7 @@ ON CONFLICT (key) DO NOTHING;
 -- Migration: memory.category_routes (keyword-based recall routing)
 -- Empty object = routing disabled = original behaviour.
 INSERT INTO config (key, value, description) VALUES
-    ('memory.category_routes', '{}', 'Keyword -> category routing for recall. JSON object: {"islam, fiqih, ayat": ["fiqih","alquran"]}. Keys are comma-separated trigger keywords; a fired route restricts recall to its categories, no match excludes all routed categories. Empty = disabled.')
+    ('memory.category_routes', '{}', 'Keyword -> category routing for recall. JSON object: {"pajak, faktur": ["tax","invoices"]}. Keys are comma-separated trigger keywords; a fired route restricts recall to its categories, no match excludes all routed categories. Empty = disabled.')
 ON CONFLICT (key) DO NOTHING;
 
 -- Migration: session.tool_loop_timeout (replaces max_tool_rounds)
@@ -1353,7 +1361,7 @@ INSERT INTO config (key, value, description) VALUES
     ('bm25.k1', '1.2', 'BM25 k1: how fast repeated words stop adding score. Clamped 0-3.'),
     ('bm25.b', '0.75', 'BM25 b: how much long documents are penalised (0 = not at all, 1 = fully). Clamped 0-1.'),
     ('bm25.max_terms', '16', 'Most query words used for BM25, rarest first. Clamped 1-64.'),
-    ('bm25.max_df_ratio', '0.05', 'Query words found in more than this share of the corpus are not used for BM25 (e.g. dan, yang, hukum, shalat in a fiqih-heavy memory). Higher = more words scored but slower: measured on 30k memories, 0.3 took 0.3-1.0 s per query, 0.05 under 0.2 s. Clamped 0.01-1.'),
+    ('bm25.max_df_ratio', '0.05', 'Query words found in more than this share of the corpus are not used for BM25 (e.g. dan, yang, untuk in a large memory). Higher = more words scored but slower: measured on 30k memories, 0.3 took 0.3-1.0 s per query, 0.05 under 0.2 s. Clamped 0.01-1.'),
     ('bm25.candidates', '20', 'Rows taken from each list (cosine and BM25) before fusion. Clamped 1-200.'),
     ('bm25.rrf_k', '60', 'Reciprocal rank fusion constant: score = sum 1/(rrf_k + rank). Clamped 1-1000.'),
     ('memory.recall_fallback', 'true', 'Automatic recall: when keyword routing (memory.category_routes) restricted the search to some categories and found nothing, or the best cosine similarity is below memory.recall_fallback_min_similarity, search again without the category filter.'),
@@ -1402,7 +1410,7 @@ INSERT INTO config (key, value, description) VALUES
     ('kg.extract_interval', '30', 'Seconds the KG worker waits between rounds when nothing is pending. Clamped 5-3600.'),
     ('kg.extract_timeout', '120', 'Seconds one KG extraction call may take. Clamped 10-600.'),
     ('kg.extract_max_attempts', '3', 'Attempts per chunk before a failed KG extraction is given up (kg_extract_log status error). Clamped 1-10.'),
-    ('kg.extract_skip_categories', '[]', 'Memory categories KG extraction skips, e.g. ["alquran"].'),
+    ('kg.extract_skip_categories', '[]', 'Memory categories KG extraction skips, e.g. ["docs"].'),
     ('kg.extract_skip_scheduled', 'true', 'Skip messages of reminder / scheduled-task sessions (scheduled:...) in KG extraction.'),
     ('kg.extract_max_entities', '15', 'Most entities kept from one chunk. Clamped 1-50.'),
     ('kg.extract_max_relations', '20', 'Most relations kept from one chunk. Clamped 1-50.'),
@@ -1434,6 +1442,28 @@ ON CONFLICT (key) DO NOTHING;
 -- ============================================================
 CREATE INDEX IF NOT EXISTS idx_kg_entities_chunk_description
     ON kg_entities (description) WHERE entity_type = 'chunk';
+
+CREATE OR REPLACE FUNCTION kg_protected_types() RETURNS text[] AS $$
+-- Reference entity types never pruned for being alone: chunk, the node
+-- types of the link targets in kg.ref_sources, and the owner's
+-- kg.protected_entity_types (v1.23.80: no corpus types in core).
+BEGIN
+    RETURN ARRAY(
+        SELECT 'chunk'
+        UNION
+        SELECT jsonb_array_elements_text(c.value) FROM config c
+         WHERE c.key = 'kg.protected_entity_types' AND jsonb_typeof(c.value) = 'array'
+        UNION
+        SELECT e.v->'target'->>'node_type'
+          FROM config c,
+               jsonb_each(CASE WHEN jsonb_typeof(c.value) = 'object'
+                               THEN c.value ELSE '{}'::jsonb END) AS e(k, v)
+         WHERE c.key = 'kg.ref_sources'
+           AND jsonb_typeof(e.v) = 'object'
+           AND jsonb_typeof(e.v->'target') = 'object'
+           AND e.v->'target'->>'node_type' IS NOT NULL);
+END;
+$$ LANGUAGE plpgsql;
 
 CREATE OR REPLACE FUNCTION kg_prune_sources(p_type TEXT, p_ids INT[]) RETURNS void AS $$
 DECLARE
@@ -1479,7 +1509,7 @@ BEGIN
     IF ents IS NOT NULL THEN
         DELETE FROM kg_entities e
          WHERE e.id = ANY(ents)
-           AND COALESCE(e.entity_type, '') <> ALL(ARRAY['chunk', 'ayah', 'quran_ayah_ref', 'quran_chunk', 'quran_surah', 'kaidah_entry']::text[])
+           AND COALESCE(e.entity_type, '') <> ALL(kg_protected_types())
            AND NOT EXISTS (SELECT 1 FROM kg_relations r
                             WHERE r.subject_id = e.id OR r.object_id = e.id);
     END IF;
@@ -1517,7 +1547,7 @@ END $$;
 -- MEMORY GUARD (Riyo, 18 Nov 2026).
 -- Mirrors migration 57 (syne/db/memory_guard_ddl.py, kept identical).
 -- A chunk referenced by another living chunk cannot be deleted - directly
--- (next_part) or through an ayah it contains (explains, cites, asbab_of).
+-- (next_part) or through an item it contains (cites, title predicates).
 -- Delete the referencing chunks first, or together in one statement.
 -- Runs before trg_memory_kg_prune (triggers fire in name order).
 -- ============================================================

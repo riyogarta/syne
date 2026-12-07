@@ -2,22 +2,22 @@
 
 Deterministic, no LLM. On by default; the owner can switch it off with
 /citation (citation.enabled) for evaluation runs. Every reference in a draft that
-matches a link target's mention pattern in kg.ref_sources ("QS 2:255",
-"QS. Al-Baqarah: 255", or a configured pattern such as a regulation article)
-is checked against the KG:
+matches a link target's mention pattern in kg.ref_sources (the owner's
+corpus config, e.g. a book's chapter:verse or a regulation's article) is
+checked against the KG:
 
-- the unit exists (surah / document),
+- the unit exists,
 - the item or range exists and is within bounds,
 - the item's node exists in kg_entities (ranges up to kg.max_mention_range).
 
-A target is complete when its entry sets "complete": true; the Qur'an
-(node type 'ayah') is complete by default. A reference that fails in a
+A target is complete when its target sets "complete": true (v1.23.80: no
+node type is complete by default). A reference that fails in a
 complete target is FAILED (draft rewritten, shared security.rewrite_budget).
 In any other target it is UNKNOWN (only logged): the collection may simply
 not hold that document yet.
 
 Text inside code spans and fenced code is ignored, so an invalid reference
-can be discussed on purpose by writing it as `QS 2:300`.
+can be discussed on purpose by writing it inside backticks.
 
 Not covered: whether quoted text matches the stored text, whether a
 reference is still in force, and whether its interpretation is right.
@@ -84,10 +84,10 @@ def strip_code(text: str) -> str:
 
 
 def complete_types(targets: dict) -> set:
-    """Node types whose collection is complete ('ayah' unless set false)."""
+    """Node types of the targets that set "complete": true."""
     out = set()
     for cfg in (targets or {}).values():
-        if cfg.get("complete", cfg.get("node_type") == "ayah"):
+        if cfg.get("complete") is True:
             out.add(cfg["node_type"])
     return out
 

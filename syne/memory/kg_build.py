@@ -3,19 +3,17 @@
 No AI. Reads chunks from `memory`, recognizes references with kg_refs,
 and writes them into the existing KG tables (Riyo, 14 Nov 2026):
 
-  * one node entity per item of a link target: for the Qur'an one 'ayah'
-    entity per verse, named "QS surah:ayah" (v1.23.02: any reference with
-    a 'target' object in kg.ref_sources is a link target, e.g. a policy
-    with numbered articles);
+  * one node entity per item of a link target (a reference with a 'target'
+    object in kg.ref_sources), named by the target's node_format;
   * one 'chunk' entity per reference chunk (description "memory:<id>");
   * relations chunk -> node ('contains' / title predicate / 'cites'),
     and part i -> part i+1 ('next_part');
   * every relation gets a kg_relation_sources row, origin 'rule'.
 
 Rules live in config (kg.ref_sources with each target's rules and aliases,
-kg.part_pattern, kg.max_mention_range), seeded by migration 43 from
-default_config(); the code defaults below apply only when a key is
-missing. Idempotent: re-running upserts.
+kg.part_pattern, kg.max_mention_range). Corpus rules exist in the database
+only: kg.ref_sources defaults to {} (no corpus in core, v1.23.80).
+Idempotent: re-running upserts.
 
 A chunk entity is named from the chunk's title plus its id. When a title
 changes, or a chunk loses every link, the next build deletes the chunk's
@@ -34,25 +32,8 @@ from . import kg_refs as R
 
 logger = logging.getLogger("syne.memory.kg_build")
 
-QURAN = "quran"
-
-DEFAULT_REF_SOURCES: dict[str, dict] = {
-    "alquran": {"kind": QURAN, "target": R.quran_target()},
-    "ibnukatsir": {"title": R.DEFAULT_TITLE_PATTERNS["ibnukatsir"],
-                   "title_predicate": "explains", "title_target": "alquran",
-                   "mentions": True},
-    "asbabnuzul": {"title": R.DEFAULT_TITLE_PATTERNS["asbabnuzul"],
-                   "title_predicate": "asbab_of", "title_target": "alquran",
-                   "mentions": True},
-    "bukhari": {"mentions": True},
-    "muslim": {"mentions": True},
-    "riyadhus": {"mentions": True},
-    "aqidah": {"mentions": True},
-    "fiqih": {"mentions": True},
-    "fiqih_ext": {"mentions": True},
-    "sirah": {"mentions": True},
-    "kaidah": {"mentions": True},
-}
+# No corpus in core: every corpus is the owner's kg.ref_sources (v1.23.80).
+DEFAULT_REF_SOURCES: dict[str, dict] = {}
 DEFAULT_MAX_MENTION_RANGE = 50
 DEFAULT_CHUNK_LINK_LIMIT = 10
 
@@ -63,13 +44,13 @@ def default_config() -> dict:
         "kg.ref_sources": (
             DEFAULT_REF_SOURCES,
             "Rule-built KG: references to link, by memory category. "
-            "{category: {target: {node_type, node_format ('QS {unit}:{item}'), "
+            "{category: {target: {node_type, node_format ('{unit}:{item}' template), "
             "node_regex, head (regex on the target's chunks: unit, a1, a2, name), "
             "mention (regex for mentions: name, snum/snum2, a1, a2), normalize "
-            "{articles, folds, squeeze, drop_final_h}, aliases {name: unit}} = a link "
+            "{articles, folds, squeeze, drop_final_h}, aliases {name: unit}, "
+            "complete (true = every item exists, so a missing one is an error)} = a link "
             "target | title: regex, title_predicate, title_target | mentions: true}}. "
-            "kind 'quran' = Qur'an defaults for the target. "
-            "Re-run `syne memory kg-build` after a change.",
+            "Empty = no corpus. Re-run `syne memory kg-build` after a change.",
         ),
         "kg.part_pattern": (
             R.DEFAULT_PART_PATTERN,
@@ -78,7 +59,7 @@ def default_config() -> dict:
         ),
         "kg.max_mention_range": (
             DEFAULT_MAX_MENTION_RANGE,
-            "Rule-built KG: a mentioned range of items (e.g. ayahs) longer than this "
+            "Rule-built KG: a mentioned range of items longer than this "
             "is not linked.",
         ),
         "kg.chunk_link_limit": (
@@ -88,7 +69,6 @@ def default_config() -> dict:
         ),
     }
 
-AYAH = "ayah"
 CHUNK = "chunk"
 
 
@@ -131,18 +111,16 @@ class BuildPlan:
 
 
 def plan_links(rows: list[dict], sources: dict, aliases: Optional[dict] = None,
-               qs_pattern: Optional[str] = None,
                part_pattern: str = R.DEFAULT_PART_PATTERN,
                max_range: int = DEFAULT_MAX_MENTION_RANGE) -> BuildPlan:
     """Pure: rows [{id, category, content}] -> BuildPlan.
 
     Every link target in `sources` gets an index from its own chunks; text
     of the other references is matched against every target. `aliases`
-    adds to each target's aliases; `qs_pattern` is the legacy
-    kg.qs_pattern (Qur'an mention pattern, until migration 55 moves it).
+    adds to each target's aliases.
     """
     plan = BuildPlan()
-    targets = R.target_configs(sources, qs_pattern)
+    targets = R.target_configs(sources)
     indexes: dict = {
         cat: R.build_target_index(
             (r["content"] for r in rows if r["category"] == cat), cfg, aliases)
@@ -176,7 +154,7 @@ def plan_links(rows: list[dict], sources: dict, aliases: Optional[dict] = None,
                 for a in range(a1, a2 + 1):
                     plan.relate(ck, "contains", node_key(index, unit, a), mid)
             continue
-        if src.get("kind") == QURAN:
+        if isinstance(src.get("target"), dict):  # a target with invalid rules
             plan.reject(cat, title, "bad_target")
             continue
 
@@ -236,8 +214,6 @@ async def load_settings_from_config() -> dict:
     return {
         "sources": await get_config("kg.ref_sources", None) or DEFAULT_REF_SOURCES,
         "aliases": {},  # per reference, inside kg.ref_sources
-        # Legacy key, removed by migration 55; None = each target's own pattern.
-        "qs_pattern": await get_config("kg.qs_pattern", None),
         "part_pattern": await get_config("kg.part_pattern", None) or R.DEFAULT_PART_PATTERN,
         "max_range": int(await get_config("kg.max_mention_range", None)
                          or DEFAULT_MAX_MENTION_RANGE),
@@ -261,7 +237,7 @@ async def build(conn, categories: Optional[list[str]] = None,
         list(sources),
     )
     plan = plan_links([dict(r) for r in rows], sources, st["aliases"],
-                      st.get("qs_pattern"), st["part_pattern"], st["max_range"])
+                      st["part_pattern"], st["max_range"])
     if not dry_run:
         await write_plan(conn, plan)
     return plan

@@ -1268,51 +1268,20 @@ async def _m43_seed_kg_rule_config(conn) -> None:
         )
 
 
-# kg.qs_pattern as seeded by migration 43 (v1.22.65).
-_KG_QS_PATTERN_V43 = "\\bQ\\.?\\s?S\\.?\\s*(?P<name>[A-Za-z\\u00C0-\\u024F\\u1E00-\\u1EFF][A-Za-z\\u00C0-\\u024F\\u1E00-\\u1EFF'\\u2019\\u2018\\u02bf\\u02be`\\- ]{0,38}?)?\\s*(?:[(\\[]\\s*(?P<snum>\\d{1,3})\\s*[)\\]])?\\s*(?:(?P<snum2>\\d{1,3})\\s*:\\s*)?\\s*(?:[:;,.]|(?i:ayat|ayah))?\\s*(?P<a1>\\d{1,3})(?:\\s*[-\\u2013\\u2014]\\s*(?P<a2>\\d{1,3}))?(?!\\d)"
-
-
 async def _m44_kg_qs_pattern_and_aliases(conn) -> None:
-    """QS pattern reads 'surat X' and 'ayat; N'; two more aliases (Riyo, 14 Nov 2026).
+    """Was: Qur'an mention pattern and aliases (v1.22.66).
 
-    kg.qs_pattern is replaced only while it still holds the v43 default (an
-    owner edit is kept). The aliases are added to the Qur'an entry of
-    kg.ref_sources only when that entry has an 'aliases' object without
-    them. Idempotent.
+    Since v1.23.80 the code carries no corpus (corpus config lives in the
+    database only), so this is a no-op; the number is kept for ordering.
     """
-    from ..memory import kg_refs as R
-    await conn.execute(
-        "UPDATE config SET value = $1::jsonb, updated_at = NOW() "
-        "WHERE key = 'kg.qs_pattern' AND value = $2::jsonb",
-        json.dumps(R.DEFAULT_QS_PATTERN), json.dumps(_KG_QS_PATTERN_V43),
-    )
-    for name, surah in (("At Taqwir", 81), ("At Thaghobun", 64)):
-        await conn.execute(
-            "UPDATE config SET value = jsonb_set(value, ARRAY['alquran', 'aliases', $1::text], "
-            "to_jsonb($2::int)), updated_at = NOW() "
-            "WHERE key = 'kg.ref_sources' "
-            "AND jsonb_typeof(value->'alquran'->'aliases') = 'object' "
-            "AND NOT (value->'alquran'->'aliases' ? $1::text)",
-            name, surah,
-        )
-
-
-# kg.qs_pattern as left by migration 44 (v1.22.66).
-_KG_QS_PATTERN_V44 = "\\bQ\\.?\\s?S\\.?\\s*(?:(?i:surat|surah)\\s+)?(?P<name>[A-Za-z\\u00C0-\\u024F\\u1E00-\\u1EFF][A-Za-z\\u00C0-\\u024F\\u1E00-\\u1EFF'\\u2019\\u2018\\u02bf\\u02be`\\- ]{0,38}?)?\\s*(?:[(\\[]\\s*(?P<snum>\\d{1,3})\\s*[)\\]])?\\s*(?:(?P<snum2>\\d{1,3})\\s*:\\s*)?\\s*(?:(?i:ayat|ayah)\\s*[:;,.]?|[:;,.]\\s*(?i:ayat|ayah)?)?\\s*(?P<a1>\\d{1,3})(?:\\s*[-\\u2013\\u2014]\\s*(?P<a2>\\d{1,3}))?(?!\\d)"
 
 
 async def _m45_kg_qs_pattern_surah_comma(conn) -> None:
-    """QS pattern reads "QS. As-Saff, 61:4" (Riyo, 14 Nov 2026).
+    """Was: Qur'an mention pattern update (v1.22.67).
 
-    kg.qs_pattern is replaced only while it still holds the v44 default (an
-    owner edit is kept). Idempotent.
+    Since v1.23.80 the code carries no corpus (corpus config lives in the
+    database only), so this is a no-op; the number is kept for ordering.
     """
-    from ..memory import kg_refs as R
-    await conn.execute(
-        "UPDATE config SET value = $1::jsonb, updated_at = NOW() "
-        "WHERE key = 'kg.qs_pattern' AND value = $2::jsonb",
-        json.dumps(R.DEFAULT_QS_PATTERN), json.dumps(_KG_QS_PATTERN_V44),
-    )
 
 
 async def _m46_memory_guard_config(conn) -> None:
@@ -1487,45 +1456,13 @@ async def _m54_kg_recall_config(conn) -> None:
 async def _m55_kg_link_targets(conn) -> None:
     """Link-target rules move into kg.ref_sources (Riyo, 18 Nov 2026). Idempotent.
 
-    v1.23.02: any reference can be a link target, with its rules in the
-    'target' object of its kg.ref_sources entry. A Qur'an entry from before
-    (kind 'quran' + aliases, no target) gets a target built from the code
-    defaults, carrying over ITS OWN aliases and the CURRENT kg.qs_pattern
-    value as the mention pattern (the stored value is read, never compared
-    with an assumed old default, so an owner edit is kept). kg.qs_pattern
-    is then deleted. The description is refreshed from default_config().
+    Refreshes the kg.* descriptions from default_config() and deletes the
+    legacy kg.qs_pattern. (Until v1.23.80 it also turned a Qur'an entry
+    without a 'target' into one from code defaults; the code carries no
+    corpus any more.)
     """
-    from ..memory import kg_refs as R
     from ..memory.kg_build import default_config
 
-    def _load(raw):
-        if isinstance(raw, str):
-            try:
-                return json.loads(raw)
-            except (TypeError, ValueError):
-                return None
-        return raw
-
-    qs = _load(await conn.fetchval("SELECT value FROM config WHERE key = 'kg.qs_pattern'"))
-    qs = qs if isinstance(qs, str) and qs.strip() else None
-    src = _load(await conn.fetchval("SELECT value FROM config WHERE key = 'kg.ref_sources'"))
-    if isinstance(src, dict):
-        changed = False
-        for cat, entry in src.items():
-            if not isinstance(entry, dict) or entry.get("kind") != "quran":
-                continue
-            if isinstance(entry.get("target"), dict):
-                continue
-            aliases = entry.pop("aliases", None)
-            entry["target"] = R.quran_target(
-                mention=qs, aliases=aliases if isinstance(aliases, dict) else None)
-            changed = True
-        if changed:
-            await conn.execute(
-                "UPDATE config SET value = $1::jsonb, updated_at = NOW() "
-                "WHERE key = 'kg.ref_sources'",
-                json.dumps(src, ensure_ascii=False),
-            )
     for key, (_v, desc) in default_config().items():
         await conn.execute(
             "UPDATE config SET description = $2 WHERE key = $1 "
@@ -1575,7 +1512,7 @@ async def _m58_guard_contains_title_target(conn) -> None:
        so two chunks holding the same ayah do not lock each other.
     2. kg.ref_sources: an entry with a title pattern and no title_target
        gets one when exactly one link target exists (jsonb key order must
-       not decide which reference a tafsir title points at).
+       not decide which reference a title points at).
     3. Chat rows that are KG sources but carry no metadata.access (written
        before v1.23.03) get the access level of their DM session's user.
     """
@@ -1886,31 +1823,35 @@ async def _m71_citation_enabled(conn) -> None:
 
 
 async def _m72_qs_mention_pattern(conn) -> None:
-    """Review v1.23.38-77. Idempotent.
+    """Was: Qur'an mention pattern update (v1.23.79, review v1.23.38-77).
 
-    The Qur'an mention pattern read "QS. Al-Ikhlas: 112:1" as ayah 112 and
-    "QS 2:255-3:5" as the range 2:255-3, so the citation check failed valid
-    references. Every kg.ref_sources target whose mention is still the
-    previous default gets the new default; an owner's own pattern is kept.
+    Since v1.23.80 the code carries no corpus (corpus config lives in the
+    database only), so this is a no-op; the number is kept for ordering.
     """
-    from ..memory import kg_refs as R
 
-    raw = await conn.fetchval("SELECT value FROM config WHERE key = 'kg.ref_sources'")
-    src = json.loads(raw) if isinstance(raw, str) else raw
-    if not isinstance(src, dict):
-        return
-    changed = False
-    for entry in src.values():
-        t = entry.get("target") if isinstance(entry, dict) else None
-        if isinstance(t, dict) and t.get("mention") == R.PREVIOUS_QS_PATTERN:
-            t["mention"] = R.DEFAULT_QS_PATTERN
-            changed = True
-    if changed:
+
+async def _m73_corpus_config_in_db(conn) -> None:
+    """No corpus in core (Riyo, 7 Dec 2026, v1.23.80). Idempotent.
+
+    Seeds memory.append_only_categories, kg.protected_entity_types and
+    kg.link_predicate_order empty (an owner's values are kept) and refreshes the kg.* descriptions, which
+    no longer describe a built-in corpus.
+    """
+    from ..memory.engine import MemoryEngine
+    from ..memory.kg_build import default_config
+    from ..memory.graph import PREDICATE_ORDER_KEY, PREDICATE_ORDER_DESC
+    from ..memory.kg_extract import PROTECTED_TYPES_KEY, PROTECTED_TYPES_DESC
+
+    for key, desc in ((MemoryEngine.APPEND_ONLY_KEY, MemoryEngine.APPEND_ONLY_DESC),
+                      (PROTECTED_TYPES_KEY, PROTECTED_TYPES_DESC),
+                      (PREDICATE_ORDER_KEY, PREDICATE_ORDER_DESC)):
         await conn.execute(
-            "UPDATE config SET value = $1::jsonb, updated_at = NOW() "
-            "WHERE key = 'kg.ref_sources'",
-            json.dumps(src, ensure_ascii=False),
-        )
+            "INSERT INTO config (key, value, description) VALUES ($1, '[]'::jsonb, $2) "
+            "ON CONFLICT (key) DO NOTHING", key, desc)
+    for key, (_v, desc) in default_config().items():
+        await conn.execute(
+            "UPDATE config SET description = $2 WHERE key = $1 "
+            "AND description IS DISTINCT FROM $2", key, desc)
 
 
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
@@ -1986,6 +1927,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (70, _m70_shared_rewrite_budget, "transactional"),
     (71, _m71_citation_enabled, "transactional"),
     (72, _m72_qs_mention_pattern, "transactional"),
+    (73, _m73_corpus_config_in_db, "transactional"),
 ]
 
 

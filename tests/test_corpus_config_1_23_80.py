@@ -1,0 +1,126 @@
+"""v1.23.80: no corpus in core (Riyo, 7 Dec 2026).
+
+Corpus rules (link targets, append-only categories, protected entity types,
+complete collections) are the owner's config in the database. Without that
+config core recognises no reference and protects no category.
+"""
+import asyncio
+import pathlib
+import re
+from unittest.mock import AsyncMock, patch
+
+from syne import citation_check as CC
+from syne.db import migrations as M
+from syne.memory import kg_build as B
+from syne.memory import kg_extract as K
+from syne.memory import kg_refs as R
+from syne.memory.engine import MemoryEngine
+from tests import quran_fixture as QF
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+# Corpus names. Generic API words stay allowed, e.g. the regex group name
+# 'surah' that an owner's title/head patterns may use.
+CORPUS_WORDS = re.compile(r"alquran|qur'?an|ibnukatsir|asbab|bukhari|riyadhus|"
+                          r"fiqih|aqidah|\bsirah|kaidah|hadits|hadith|tafsir", re.I)
+
+
+def test_schema_seeds_no_corpus():
+    sql = (ROOT / "syne/db/schema.sql").read_text()
+    assert "('kg.ref_sources', '{}'" in sql
+    assert "('memory.append_only_categories', '[]'" in sql
+    assert "('kg.protected_entity_types', '[]'" in sql
+    assert "('kg.link_predicate_order', '[]'" in sql
+    seeds = [ln for ln in sql.splitlines() if ln.lstrip().startswith("('")]
+    assert not [ln for ln in seeds if CORPUS_WORDS.search(ln)]
+
+
+def test_code_defaults_hold_no_corpus():
+    assert B.DEFAULT_REF_SOURCES == {}
+    assert B.default_config()["kg.ref_sources"][0] == {}
+    assert K.REFERENCE_TYPES == ["chunk"]
+    for name in ("quran_target", "DEFAULT_QS_PATTERN", "DEFAULT_SURAH_ALIASES",
+                 "DEFAULT_TITLE_PATTERNS", "build_surah_index"):
+        assert not hasattr(R, name), name
+    assert not hasattr(MemoryEngine, "APPEND_ONLY_CATEGORIES")
+
+
+def test_core_sources_name_no_corpus():
+    for rel in ("syne/memory/kg_refs.py", "syne/memory/kg_build.py",
+                "syne/memory/engine.py", "syne/citation_check.py",
+                "syne/db/kg_prune_ddl.py", "syne/db/memory_guard_ddl.py",
+                "syne/memory/graph.py", "syne/memory/kg_recall.py",
+                "syne/memory/kg_extract.py", "syne/memory/routing.py",
+                "syne/config_guide.py", "syne/db/schema.sql"):
+        code = (ROOT / rel).read_text()
+        hits = [ln for ln in code.splitlines()
+                if CORPUS_WORDS.search(ln) and "v1.23.80" not in ln]
+        assert not hits, (rel, hits[:3])
+
+
+def test_kind_alone_is_not_a_target():
+    assert R.target_configs({"alquran": {"kind": "quran"}}) == {}
+    assert R.target_node_types({"alquran": {"kind": "quran"}}) == []
+
+
+def test_empty_index_matches_nothing():
+    i = R.SurahIndex()
+    assert R.parse_mentions("QS 2:255", i) == ([], [])
+    assert R.parse_ayah_ref("QS 2:255", i) is None
+
+
+def test_complete_only_when_set():
+    assert CC.complete_types({"a": {"node_type": "ayah"}}) == set()
+    assert CC.complete_types({"a": {"node_type": "ayah", "complete": True}}) == {"ayah"}
+
+
+def test_owner_target_still_links():
+    rows = [{"id": 1, "category": "alquran",
+             "content": "Al-Quran - Al-Baqarah (x) - y\nSurat ke-2, Madaniyah, Ayat 1-286\n\n..."},
+            {"id": 2, "category": "bukhari", "content": "H\n\nlihat QS 2:255"}]
+    plan = B.plan_links(rows, QF.REF_SOURCES)
+    assert ("qs 2:255", "ayah") in plan.entities
+    assert B.plan_links(rows, {"alquran": {"kind": "quran"}, "bukhari": {"mentions": True}}).relations == {}
+
+
+def test_bad_target_rejected():
+    rows = [{"id": 1, "category": "x", "content": "T\n\nbody"}]
+    plan = B.plan_links(rows, {"x": {"target": {"node_type": "n"}}})
+    assert plan.rejects[("x", "bad_target")] == 1
+
+
+def test_append_only_from_config():
+    eng = MemoryEngine.__new__(MemoryEngine)
+
+    async def go(val):
+        with patch("syne.db.models.get_config", AsyncMock(return_value=val)):
+            return await eng._append_only_categories()
+    assert asyncio.run(go(None)) == set()
+    assert asyncio.run(go(["Fiqih", " x ", 3])) == {"fiqih", "x"}
+    assert eng._is_append_only("FIQIH", {"fiqih"}) and not eng._is_append_only("notes", {"fiqih"})
+
+
+def test_reference_types_from_config(monkeypatch):
+    monkeypatch.setitem(K._AYAH_INDEX, "types", ["ayah"])
+    monkeypatch.setitem(K._AYAH_INDEX, "protected", ["kaidah_entry", "ayah"])
+    assert K.reference_types() == ["chunk", "ayah", "kaidah_entry"]
+
+
+def test_migration_73_seeds_empty_and_keeps_owner_values():
+    assert (73, M._m73_corpus_config_in_db, "transactional") in M.MIGRATIONS
+    assert M.CURRENT_SCHEMA_VERSION >= 73
+    conn = AsyncMock()
+    asyncio.run(M._m73_corpus_config_in_db(conn))
+    sqls = [c.args for c in conn.execute.call_args_list]
+    seeds = [a for a in sqls if a[0].startswith("INSERT")]
+    assert {a[1] for a in seeds} == {"memory.append_only_categories", "kg.protected_entity_types",
+                                     "kg.link_predicate_order"}
+    assert all("'[]'::jsonb" in a[0] and "ON CONFLICT (key) DO NOTHING" in a[0] for a in seeds)
+    assert not any("SET value" in a[0] for a in sqls)
+
+
+def test_predicate_order_from_config():
+    from syne.memory.graph import _predicate_order_sql as O
+    assert O("p", []) == "CASE p WHEN 'contains' THEN 0 WHEN 'cites' THEN 1 ELSE 2 END"
+    # the order an owner sets to keep contains, asbab_of, cites, the rest
+    assert O("p", ["asbab_of", "bad'); x", "cites"]) == (
+        "CASE p WHEN 'contains' THEN 0 WHEN 'asbab_of' THEN 1 WHEN 'cites' THEN 2 ELSE 3 END")

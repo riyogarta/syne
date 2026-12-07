@@ -8,6 +8,7 @@ import shutil
 import pytest
 
 import syne.cli.cmd_backup as CB
+from tests import quran_fixture as QF
 
 
 # ── backup / restore ──────────────────────────────────────────────────────
@@ -204,7 +205,7 @@ def _idx():
     import syne.memory.kg_refs as R
     return R.target_index_from(
         {2: "Al-Baqarah", 3: "Ali 'Imran", 112: "Al-Ikhlas", 114: "An-Nas"},
-        {2: 286, 3: 200, 112: 4, 114: 6}, R.quran_target())
+        {2: 286, 3: 200, 112: 4, 114: 6}, QF.quran_target())
 
 
 async def _have(_t, names):
@@ -227,30 +228,17 @@ def test_qs_mentions(text, failed):
     assert [w for _, w in r.failed] == failed
 
 
-def test_previous_pattern_is_kept_for_migration_72():
-    import syne.memory.kg_refs as R
-    assert R.PREVIOUS_QS_PATTERN != R.DEFAULT_QS_PATTERN
-
-
-def test_migration_72_swaps_only_the_previous_default():
-    import json
-    import syne.memory.kg_refs as R
+def test_migration_72_is_a_no_op():
     from syne.db.migrations import _m72_qs_mention_pattern
-    src = {"alquran": {"target": {"mention": R.PREVIOUS_QS_PATTERN}},
-           "mine": {"target": {"mention": "custom"}}}
 
     class C:
-        out = None
+        async def fetchval(self, *a):
+            raise AssertionError("must not read")
 
-        async def fetchval(self, sql, *a):
-            return json.dumps(src)
-
-        async def execute(self, sql, *a):
-            C.out = json.loads(a[0])
+        async def execute(self, *a):
+            raise AssertionError("must not write")
 
     asyncio.run(_m72_qs_mention_pattern(C()))
-    assert C.out["alquran"]["target"]["mention"] == R.DEFAULT_QS_PATTERN
-    assert C.out["mine"]["target"]["mention"] == "custom"
 
 
 def test_unverified_tag_not_in_code_url_or_decimal():

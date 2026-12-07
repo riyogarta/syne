@@ -3,13 +3,13 @@
 Memory recall is semantic top-K. When a deployment loads a large domain corpus
 (scripture, case law, medical references), that corpus dominates the memory table
 and therefore dominates *every* recall — regardless of what the conversation is
-actually about. A chat about token quota pulls tafsir passages because the word
-"morning" happens to have scripture as its nearest neighbour.
+actually about. A chat about token quota pulls corpus passages because a word
+in it happens to have a corpus chunk as its nearest neighbour.
 
 Routing fixes that by mapping trigger keywords to target categories:
 
     memory.category_routes = {
-        "islam, fiqih, ayat, hadits": ["fiqih", "alquran", "bukhari", ...],
+        "pajak, faktur, spt":         ["tax", "invoices"],
         "rumah, listrik, pln":        ["home"],
     }
 
@@ -33,14 +33,14 @@ logger = logging.getLogger("syne.memory.routing")
 
 
 def _normalize(text: str) -> str:
-    """Lowercase + strip accents so 'Qur'ān' and 'quran' compare equal."""
+    """Lowercase + strip accents so 'café' and 'cafe' compare equal."""
     text = unicodedata.normalize("NFKD", text)
     text = "".join(c for c in text if not unicodedata.combining(c))
     return text.lower()
 
 
 def _split_keywords(raw: str) -> list[str]:
-    """Route keys are comma-separated keyword lists: 'islam, fiqih, ayat'."""
+    """Route keys are comma-separated keyword lists: 'pajak, faktur, spt'."""
     return [k.strip() for k in raw.split(",") if k.strip()]
 
 

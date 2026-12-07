@@ -10,9 +10,10 @@ from syne import citation_check as CC
 from syne.conversation import Conversation
 from syne.llm.provider import ChatResponse
 from syne.rule_checker import CheckResult, VerdictState
+from tests import quran_fixture as QF
 
 IDX = R.target_index_from({2: "Al-Baqarah", 112: "Al-Ikhlas"}, {2: 286, 112: 4},
-                          R.quran_target())
+                          QF.quran_target())
 ALL = {f"QS 2:{a}" for a in range(1, 287)} | {f"QS 112:{a}" for a in range(1, 5)}
 
 
@@ -63,7 +64,7 @@ async def test_no_reference():
 
 
 def test_complete_types_default_and_override():
-    q = R.quran_target()
+    q = QF.quran_target()
     assert CC.complete_types({"alquran": q}) == {"ayah"}
     assert CC.complete_types({"alquran": {**q, "complete": False}}) == set()
     assert CC.complete_types({"pojk": {"node_type": "pasal", "complete": True}}) == {"pasal"}
