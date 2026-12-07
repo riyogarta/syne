@@ -161,3 +161,33 @@ def test_citation_setup_reads_target_rules(monkeypatch):
     monkeypatch.setattr(DC, "get_connection", conn)
     out = asyncio.run(Conversation._citation_setup(SimpleNamespace()))
     assert out["complete"] == {"ayah"} and out["max_range"] == 40
+
+
+def test_config_guide_corpus_example_works():
+    """v1.23.83: the Corpus section's example is real config: it links and
+    its complete target fails a missing article."""
+    import json
+    from syne.config_guide import CONFIG_GUIDE as G
+    sec = G[G.index("## Corpus"):G.index("## Session")]
+    for key in ("kg.ref_sources", "memory.append_only_categories",
+                "kg.protected_entity_types", "kg.link_predicate_order", "syne memory kg-build"):
+        assert key in sec
+    src = json.loads(re.search(r"```json\n(.*?)\n```", sec, re.S).group(1))
+    rows = [
+        {"id": 1, "category": "uu", "content": "UU 27/2022 - Pelindungan Data Pribadi\nPasal 1-20\n\n."},
+        {"id": 2, "category": "uu", "content": "UU 27/2022 - Pelindungan Data Pribadi\nPasal 21-76\n\n."},
+        {"id": 3, "category": "uu_komentar", "content": "Komentar UU 27 Pasal 20\n\nlihat UU PDP Pasal 21"},
+        {"id": 4, "category": "artikel_hukum", "content": "A\n\nUU No. 27/2022 Pasal 5-7"},
+    ]
+    rel = {(s[0], p, o[0]) for (s, p, o) in B.plan_links(rows, src).relations if p != "contains"}
+    assert ("komentar uu 27 pasal 20 [#3]", "explains", "uu 27 pasal 20") in rel
+    assert ("komentar uu 27 pasal 20 [#3]", "cites", "uu 27 pasal 21") in rel
+    assert ("a [#4]", "cites", "uu 27 pasal 7") in rel
+    targets = R.target_configs(src)
+    idx = R.target_index_from({27: "Pelindungan Data Pribadi"}, {27: 76}, targets["uu"])
+
+    async def have(_t, names):
+        return set(names)
+    r = asyncio.run(CC.check_citations("UU 27 Pasal 80 dan UU PDP Pasal 3", [idx],
+                                       CC.complete_types(targets), have, 50))
+    assert r.checked == 2 and r.failed == [("UU 27 Pasal 80", "item_out_of_range")]

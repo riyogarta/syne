@@ -89,6 +89,71 @@ Maps trigger keywords to target categories. Empty object = disabled (original be
 - **Caveat**: a topical question phrased without any trigger keyword misses its
   corpus. Keep keyword lists generous. The memory_search tool bypasses routing.
 
+## Corpus (Reference Library)
+
+Syne ships with **no corpus**. A corpus is the owner's own reference library (laws, standards, manuals, scripture, books) stored as memory chunks, plus rules in config that tell Syne how its parts refer to each other. All corpus rules live in the database; nothing about a corpus is in the code.
+
+| Key | Default | Type |
+|-----|---------|------|
+| `kg.ref_sources` | `{}` | JSON object (per memory category) |
+| `memory.append_only_categories` | `[]` | JSON array of categories |
+| `kg.protected_entity_types` | `[]` | JSON array of entity types |
+| `kg.link_predicate_order` | `[]` | JSON array of predicates |
+| `kg.part_pattern` | `(bagian i/n)` regex | string (groups i, n) |
+| `kg.max_mention_range` | `50` | integer |
+| `kg.chunk_link_limit` | `10` | integer (0 = off) |
+
+**How a corpus is built**
+1. Store the source text as memories, one chunk per memory, in its own category (e.g. `uu`). The first line of a chunk is its title.
+2. Put the category in `memory.append_only_categories`, so a new chunk that looks similar never overwrites an existing one (edits go through memory_update).
+3. Describe the corpus in `kg.ref_sources` (below).
+4. The owner runs `syne memory kg-build` on the server (add `--dry-run` first to see links and rejects). Re-run it after every change to `kg.ref_sources` or new chunks. Index changes reach the chat within an hour, or at once after a restart.
+
+**`kg.ref_sources` entries** (key = memory category):
+- **Link target** — a collection of numbered items (unit:item, e.g. law:article, chapter:verse). `target` object:
+  - `node_type` — entity type of one item (e.g. `pasal`).
+  - `node_format` — item entity name, with `{unit}` and `{item}`.
+  - `node_regex` — matches that name in full, group 1 = unit, group 2 = item.
+  - `head` — regex on the start of each chunk of this category: groups `unit`, `a1`, optional `a2` (last item), optional `name` (unit name).
+  - `mention` — regex that finds references in text: `a1`, optional `a2`, and the unit by number (`snum` / `snum2` / `unit`) or by name (`name`, resolved through the unit names from `head` and `aliases`).
+  - `aliases` — `{other name: unit number}`; `normalize` — `articles`, `folds`, `squeeze`, `drop_final_h` for spelling variants of names; `whole_prefix` / `whole_strip` — prefix put back / stripped when a whole entity name is read as one item.
+  - `complete: true` — every item exists in the collection, so the citation check rewrites a reply that cites a missing one. Without it a bad reference is only logged.
+- **Commentary** — chunks whose title names an item: `title` (regex: `unit`, `a1`, `a2`, `name`), `title_predicate` (relation name, e.g. `explains`), `title_target` (the target category).
+- **Citing text** — `mentions: true`: references in the chunk body are linked with `cites`.
+
+Example: a law (category `uu`, chunks starting "UU 27/2022 - Pelindungan Data Pribadi" + newline + "Pasal 1-20"), commentaries titled "Komentar UU 27 Pasal 20", and articles that cite it ("UU No. 27/2022 Pasal 5-7", "UU PDP Pasal 21"):
+
+```json
+{
+  "uu": {
+    "target": {
+      "node_type": "pasal",
+      "node_format": "UU {unit} Pasal {item}",
+      "node_regex": "UU (\\\\d+) Pasal (\\\\d+)",
+      "head": "^UU (?P<unit>\\\\d+)/\\\\d{4} - (?P<name>[^\\\\n]+)\\\\n\\\\s*Pasal (?P<a1>\\\\d+)(?:-(?P<a2>\\\\d+))?",
+      "mention": "\\\\bUU\\\\s*(?:No\\\\.?\\\\s*)?(?:(?P<snum>\\\\d+)(?:/\\\\d{4})?|(?P<name>[A-Z]{2,6}))\\\\s+Pasal\\\\s*(?P<a1>\\\\d+)(?:\\\\s*-\\\\s*(?P<a2>\\\\d+))?(?!\\\\d)",
+      "aliases": {"PDP": 27},
+      "complete": true
+    }
+  },
+  "uu_komentar": {
+    "title": "^Komentar UU (?P<unit>\\\\d+) Pasal (?P<a1>\\\\d+)(?:-(?P<a2>\\\\d+))?$",
+    "title_predicate": "explains",
+    "title_target": "uu",
+    "mentions": true
+  },
+  "artikel_hukum": {"mentions": true}
+}
+```
+
+Then `memory.append_only_categories` = `["uu", "uu_komentar", "artikel_hukum"]`.
+
+**Other keys**
+- `kg.protected_entity_types` — extra entity types never pruned when a memory is deleted (chunk and every `node_type` above are always kept).
+- `kg.link_predicate_order` — order of `title_predicate`s when recall shows other chunks linked to the same item: after `contains`, before `cites`; unlisted ones last.
+- `memory.category_routes` — keyword routing so the corpus is searched only when the question is about it (see Category Routing).
+- Rejects in `syne memory kg-build --dry-run` (`no_match`, `unknown_unit`, `unit_conflict`, `item_out_of_range`, `bad_range`, `bad_target`) show which pattern or alias needs fixing.
+
 ## Session
 
 ### History Window
