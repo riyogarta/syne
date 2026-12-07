@@ -135,3 +135,29 @@ def test_surah_group_is_not_a_unit():
     assert R.parse_title("T 2:5", r"^T (?P<surah>\d+):(?P<a1>\d+)$", idx) == (None, "no_unit")
     assert R.parse_title("T 2:5", r"^T (?P<unit>\d+):(?P<a1>\d+)$", idx) == (R.Ref(2, 5, 5), "ok")
     assert R.parse_head("T 2:5", r"^T (?P<surah>\d+):(?P<a1>\d+)") is None
+
+
+def test_citation_setup_reads_target_rules(monkeypatch):
+    """v1.23.82: _target_rules() returns 3 values since v1.23.80; the
+    citation setup unpacked 2 and crashed every turn (check skipped)."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    import syne.db.connection as DC
+    from syne.conversation import Conversation
+
+    src = {"alquran": {"target": QF.quran_target()}}
+
+    async def gc(key, default=None):
+        return {"kg.ref_sources": src, "kg.max_mention_range": 40}.get(key, default)
+
+    async def idx(conn):
+        return [QF.index()]
+
+    @asynccontextmanager
+    async def conn():
+        yield object()
+    monkeypatch.setattr(K, "get_config", gc)
+    monkeypatch.setattr(K, "target_indexes", idx)
+    monkeypatch.setattr(DC, "get_connection", conn)
+    out = asyncio.run(Conversation._citation_setup(SimpleNamespace()))
+    assert out["complete"] == {"ayah"} and out["max_range"] == 40

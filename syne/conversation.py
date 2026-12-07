@@ -2963,7 +2963,7 @@ class Conversation:
             indexes = await target_indexes(conn)
         if not indexes:
             return None
-        targets, max_range = await _target_rules()
+        targets, max_range, _protected = await _target_rules()
         return {"indexes": indexes, "complete": complete_types(targets),
                 "max_range": max_range}
 
