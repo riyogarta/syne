@@ -140,7 +140,7 @@ async def handle_remote_message(
     agent.conversations.set_tool_callback(_on_tool_start)
 
     try:
-        await agent.conversations.handle_message(
+        response = await agent.conversations.handle_message(
             platform="node",
             chat_id=chat_id,
             user=user,
@@ -151,7 +151,12 @@ async def handle_remote_message(
                 **({"node_model_override": node_model} if node_model else {}),
             },
         )
-        # Response was already streamed via callbacks — return None
+        # The first draft was streamed via callbacks. When the checks
+        # rewrote or tagged it, send the reply that was actually kept.
+        conv = agent.conversations._active.get(f"node:{chat_id}")
+        if response and getattr(conv, "_last_reply_revised", False):
+            await node.send(ResponseChunkMsg(
+                text=f"\n\n[Revised reply (after checks)]\n{response}"))
         return None
     finally:
         # Restore previous callbacks and clean up node connection

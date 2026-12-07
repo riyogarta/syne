@@ -18,13 +18,46 @@ _BACKUP_EXTS = (".sql.bz2", ".sql.gz", ".sql")
 _COMPRESS_CMD = ["bzip2", "-9"]
 
 
+def _compression(filepath):
+    """'bzip2', 'gzip' or None (plain SQL), read from the file's magic bytes:
+    the extension can lie (a bzip2 dump saved as -o name.sql.gz)."""
+    try:
+        with open(filepath, "rb") as f:
+            head = f.read(3)
+    except OSError:
+        head = b""
+    if head.startswith(b"BZh"):
+        return "bzip2"
+    if head.startswith(b"\x1f\x8b"):
+        return "gzip"
+    if filepath.endswith(".bz2"):
+        return "bzip2"
+    if filepath.endswith(".gz"):
+        return "gzip"
+    return None
+
+
 def _decompress_cmd(filepath):
     """Command that writes the decompressed dump to stdout, or None for plain SQL."""
-    if filepath.endswith(".bz2"):
+    kind = _compression(filepath)
+    if kind == "bzip2":
         return ["bunzip2", "-c", filepath]
-    if filepath.endswith(".gz"):
+    if kind == "gzip":
         return ["gunzip", "-c", filepath]
     return None
+
+
+def _check_backup_file(filepath):
+    """Test the file before the database is dropped. Returns an error or ''."""
+    if os.path.getsize(filepath) == 0:
+        return "backup file is empty"
+    kind = _compression(filepath)
+    if kind is None:
+        return ""
+    test = subprocess.run([kind, "-t", filepath], capture_output=True, text=True)
+    if test.returncode != 0:
+        return f"backup file is damaged ({kind} -t: {(test.stderr or '').strip()[:200]})"
+    return ""
 
 
 def _dump_to(output, db_user, db_name):
@@ -40,12 +73,14 @@ def _dump_to(output, db_user, db_name):
         dump_proc.stdout.close()
         comp_proc.wait()
         dump_proc.wait()
-    if dump_proc.returncode != 0:
-        stderr = dump_proc.stderr.read().decode() if dump_proc.stderr else ""
-        return False, f"pg_dump failed: {stderr.strip()[:300]}"
+    # Compressor first: when it dies (e.g. disk full) pg_dump only sees a
+    # broken pipe, and its empty stderr would hide the real cause.
     if comp_proc.returncode != 0:
         stderr = comp_proc.stderr.read().decode() if comp_proc.stderr else ""
         return False, f"{_COMPRESS_CMD[0]} failed: {stderr.strip()[:300]}"
+    if dump_proc.returncode != 0:
+        stderr = dump_proc.stderr.read().decode() if dump_proc.stderr else ""
+        return False, f"pg_dump failed: {stderr.strip()[:300]}"
     return True, ""
 
 
@@ -97,6 +132,12 @@ def run_backup(output=None):
         timestamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
         output = os.path.join(backup_dir, f"syne-backup-{timestamp}{BACKUP_EXT}")
     output = os.path.expanduser(output)
+    # The dump is always bzip2: name it so (an old "-o x.sql.gz" habit would
+    # otherwise store bzip2 data under a .gz name).
+    if output.endswith(".gz"):
+        output = output[:-3] + ".bz2"
+    elif not output.endswith(".bz2"):
+        output += ".bz2"
 
     # Check container
     check = subprocess.run(
@@ -125,9 +166,20 @@ def run_backup(output=None):
         return True, f"{os.path.basename(output)} ({size_str})", output
 
     except FileNotFoundError as e:
+        _remove_quietly(output)
         return False, f"Command not found: {e}", None
     except Exception as e:
+        _remove_quietly(output)
         return False, f"Backup failed: {e}", None
+
+
+def _remove_quietly(path):
+    """Drop a half-written backup so it is not listed as the latest one."""
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 def run_restore(filepath):
@@ -158,6 +210,15 @@ def run_restore(filepath):
     )
     if check.returncode != 0 or check.stdout.strip() != "running":
         return False, "syne-db container is not running."
+
+    # The file is tested before anything is dropped: a truncated or damaged
+    # backup used to leave an empty database reported as restored.
+    try:
+        bad = _check_backup_file(filepath)
+    except FileNotFoundError as e:
+        return False, f"Command not found: {e} — nothing was changed."
+    if bad:
+        return False, f"Restore refused: {bad}. Nothing was changed."
 
     # Safety: auto-backup current DB before restore
     backup_dir = os.path.join(syne_dir, "backup")
@@ -205,6 +266,13 @@ def run_restore(filepath):
             unzip_proc.wait()
             returncode = psql_proc.returncode
             stderr = psql_proc.stderr.read().decode() if psql_proc.stderr else ""
+            if unzip_proc.returncode != 0:
+                uerr = unzip_proc.stderr.read().decode() if unzip_proc.stderr else ""
+                return False, (
+                    f"Restore failed: {decompress[0]} stopped ({uerr.strip()[:200]}); "
+                    f"the database may be incomplete. Safety backup available: "
+                    f"{os.path.basename(safety_path)}"
+                )
         else:
             with open(filepath, "rb") as f:
                 result = subprocess.run(

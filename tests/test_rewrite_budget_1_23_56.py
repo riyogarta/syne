@@ -44,6 +44,8 @@ def _conv(rc, mg, rc_on=True, mg_on=True, rewrites=None):
         _handle_tool_calls=AsyncMock(),
         _ts_note_rewrites=lambda st: recorded.update(st),
     )
+    fake._unchecked_failures = (
+        lambda *a, **k: Conversation._unchecked_failures(fake, *a, **k))
     return fake, recorded
 
 
@@ -175,3 +177,35 @@ def test_schema_sql():
     sql = (Path(G.__file__).parent / "db" / "schema.sql").read_text()
     assert sql.count("('security.rewrite_budget', '10',") == 2
     assert "max_retries" not in sql
+
+
+# Review v1.23.38-77
+
+async def test_exhausted_at_rule_check_still_guards_last_draft(monkeypatch):
+    fake, st = _conv([BAD] * 5, [CONFLICT])
+    out = await _run(monkeypatch, fake, budget=1)
+    assert st["outcome"] == "exhausted"
+    assert fake._memory_guard_once.await_count == 1
+    assert "memories [7]" in out.content.split("\n")[0]
+
+
+async def test_empty_rewrite_names_what_failed(monkeypatch):
+    fake, st = _conv([BAD], [OK], rewrites={1: "  "})
+    out = await _run(monkeypatch, fake)
+    assert "may violate:" in out.content.split("\n")[0]
+
+
+async def test_earlier_nudges_travel_with_later_rewrites(monkeypatch):
+    fake, st = _conv([BAD, CLEAN, CLEAN], [CONFLICT, OK])
+    await _run(monkeypatch, fake)
+    second = fake._llm_call.call_args_list[1].kwargs["messages"][-1].content
+    assert "earlier corrections" in second
+
+
+async def test_time_limit_stops_the_loop(monkeypatch):
+    import syne.conversation as C
+    monkeypatch.setattr(C, "REWRITE_LOOP_MAX_S", -1)
+    fake, st = _conv([BAD] * 5, [OK])
+    out = await _run(monkeypatch, fake)
+    fake._llm_call.assert_not_called()
+    assert "time limit" in out.content.split("\n")[0]

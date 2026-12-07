@@ -252,10 +252,10 @@ Entry fields:
 Example:
 ```json
 [{"names": ["Riyo", "Riyogarta", "Yahyo"], "access": "owner",
-  "chat_id": "3478983", "platform": "telegram",
-  "accounts": [{"platform": "whatsapp", "chat_id": "628111681624"}]},
- {"names": ["Yuli", "Bunli"], "access": "family", "chat_id": "1544010",
-  "accounts": [{"platform": "whatsapp", "chat_id": "628111681524"}]}]
+  "chat_id": "111111111", "platform": "telegram",
+  "accounts": [{"platform": "whatsapp", "chat_id": "6281200000001"}]},
+ {"names": ["Yuli", "Bunli"], "access": "family", "chat_id": "222222222",
+  "accounts": [{"platform": "whatsapp", "chat_id": "6281200000002"}]}]
 ```
 
 When it is needed:

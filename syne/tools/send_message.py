@@ -340,7 +340,7 @@ SEND_MESSAGE_TOOL = {
                     "Destination id, in the target platform's own format. "
                     "Telegram: user ID for DMs (e.g. '12345'), group ID for "
                     "groups (e.g. '-100xxx'). WhatsApp: full JID "
-                    "(e.g. '628111681624@s.whatsapp.net', group '...@g.us'). "
+                    "(e.g. '6281200000001@s.whatsapp.net', group '...@g.us'). "
                     "Discord: channel id."
                 ),
             },

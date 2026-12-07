@@ -96,7 +96,7 @@ from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import Message as WAMessage
 from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import ProtocolMessage as WAProtocolMessage
 
 from ..agent import SyneAgent
-from .turns import TurnTracker, edit_marker
+from .turns import EditMarks, TurnTracker, edit_marker
 from ..db.models import (
     create_group,
     create_user,
@@ -373,6 +373,7 @@ class WhatsAppChannel:
         # Turns running or queued per chat, so an edit can cancel the
         # turn of the message it replaces.
         self._turns = TurnTracker()
+        self._edit_marks = EditMarks()
         # Ids of messages Syne sent (bounded), for reply-without-trigger.
         self._sent_ids: set[str] = set()
         self._sent_order: list[str] = []
@@ -1376,8 +1377,11 @@ class WhatsAppChannel:
             return
 
         # Edit addressed to us: stop the turn of the old version.
-        if edited_of and self._turns.cancel(chat_jid, edited_of):
-            logger.info("[whatsapp] edit of %s: cancelled the turn of its old version", edited_of)
+        if edited_of:
+            if self._turns.cancel(chat_jid, edited_of):
+                logger.info("[whatsapp] edit of %s: cancelled the turn of its old version", edited_of)
+            else:
+                self._edit_marks.mark(chat_jid, edited_of)
 
         # Members: blocked check + auto-register.
         by_jid = await self._load_members()
@@ -1687,6 +1691,9 @@ class WhatsAppChannel:
         # 👀 receipt + typing indicator. The trigger word is mandatory
         # everywhere on WhatsApp (DM included), so anything reaching this
         # line was addressed to us by name — no extra check needed.
+        if self._edit_marks.replaced(chat_jid, msg_id, bool(edited_of)):
+            logger.info("[whatsapp] %s was edited before its turn started; answering the edit only", msg_id)
+            return
         await self._react(chat_jid, sender_jid, msg_id, "👀")
         _me = self._turns.register(chat_jid, msg_id)
         presence = _ChatPresenceIndicator(self, chat_jid)

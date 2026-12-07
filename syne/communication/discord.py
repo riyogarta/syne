@@ -45,7 +45,7 @@ import discord
 from ..agent import SyneAgent
 from .tags import parse_reply_tag, parse_react_tags
 from .errors import model_tag
-from .turns import TurnTracker, edit_marker
+from .turns import EditMarks, TurnTracker, edit_marker
 from .outbound import (
     extract_all_media,
     process_outbound,
@@ -172,6 +172,7 @@ class DiscordChannel:
         # Turns running or queued per channel, so an edit can cancel the
         # turn of the message it replaces.
         self._turns = TurnTracker()
+        self._edit_marks = EditMarks()
         # Approval prompts already delivered to the owner, keyed "dm:<id>" /
         # "guild:<id>", so a stranger hammering the bot produces exactly one
         # Telegram notification instead of one per message. In-memory by
@@ -426,8 +427,11 @@ class DiscordChannel:
         )
 
         # Edit addressed to us: stop the turn of the old version.
-        if edit_key is not None and self._turns.cancel(message.channel.id, message.id):
-            logger.info("Discord edit of %s: cancelled the turn of its old version", message.id)
+        if edit_key is not None:
+            if self._turns.cancel(message.channel.id, message.id):
+                logger.info("Discord edit of %s: cancelled the turn of its old version", message.id)
+            else:
+                self._edit_marks.mark(message.channel.id, message.id)
 
         # 👀 read receipt, matching Telegram and WhatsApp. Without the
         # MESSAGE_CONTENT intent Discord only delivers text when the bot
@@ -445,6 +449,9 @@ class DiscordChannel:
             joined = "\n".join(notes)
             text = f"{joined}\n\n{text}" if text else joined
 
+        if self._edit_marks.replaced(message.channel.id, message.id, edit_key is not None):
+            logger.info("Discord message %s was edited before its turn started; answering the edit only", message.id)
+            return
         _me = self._turns.register(message.channel.id, message.id)
         try:
             await self._dispatch(message, text, is_dm, media=media,

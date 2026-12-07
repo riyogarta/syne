@@ -1885,6 +1885,34 @@ async def _m71_citation_enabled(conn) -> None:
         "ON CONFLICT (key) DO NOTHING", ENABLED_KEY, ENABLED_DESC)
 
 
+async def _m72_qs_mention_pattern(conn) -> None:
+    """Review v1.23.38-77. Idempotent.
+
+    The Qur'an mention pattern read "QS. Al-Ikhlas: 112:1" as ayah 112 and
+    "QS 2:255-3:5" as the range 2:255-3, so the citation check failed valid
+    references. Every kg.ref_sources target whose mention is still the
+    previous default gets the new default; an owner's own pattern is kept.
+    """
+    from ..memory import kg_refs as R
+
+    raw = await conn.fetchval("SELECT value FROM config WHERE key = 'kg.ref_sources'")
+    src = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(src, dict):
+        return
+    changed = False
+    for entry in src.values():
+        t = entry.get("target") if isinstance(entry, dict) else None
+        if isinstance(t, dict) and t.get("mention") == R.PREVIOUS_QS_PATTERN:
+            t["mention"] = R.DEFAULT_QS_PATTERN
+            changed = True
+    if changed:
+        await conn.execute(
+            "UPDATE config SET value = $1::jsonb, updated_at = NOW() "
+            "WHERE key = 'kg.ref_sources'",
+            json.dumps(src, ensure_ascii=False),
+        )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1957,6 +1985,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (69, _m69_drop_kg_daily_limit, "transactional"),
     (70, _m70_shared_rewrite_budget, "transactional"),
     (71, _m71_citation_enabled, "transactional"),
+    (72, _m72_qs_mention_pattern, "transactional"),
 ]
 
 

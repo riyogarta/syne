@@ -1399,12 +1399,18 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     _md.reset()
                     _write(_RESET)
 
-                    if _streamed_any_text:
+                    _active_conv_final = agent.conversations._active.get(f"cli:{chat_id}")
+                    _revised = bool(getattr(_active_conv_final, "_last_reply_revised", False))
+                    if _streamed_any_text and not _revised:
                         _write("\n")
+                    elif _streamed_any_text and response:
+                        # The streamed text was the first draft; the checks
+                        # rewrote or tagged it. Show what was actually sent.
+                        _write(f"\n\n  {_DIM_YELLOW}Revised reply (after checks):{_RESET}\n")
+                        _write(f"  {response}\n")
                     elif response:
                         _write(f"  {response}\n")
 
-                    _active_conv_final = agent.conversations._active.get(f"cli:{chat_id}")
                     in_tok = 0
                     out_tok = 0
                     if _active_conv_final:

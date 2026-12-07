@@ -40,6 +40,37 @@ def _merge_consecutive(messages: list[dict]) -> list[dict]:
 
 
 
+def _drop_unanswered_tool_calls(messages: list[dict]) -> list[dict]:
+    """Remove tool calls that have no tool result after them.
+
+    A turn cancelled mid-tool (an edited message, /cancel) leaves the
+    assistant tool_calls row saved without its results, and Chat Completions
+    rejects such a history with 400 - every later turn of the session then
+    failed (review v1.23.38-77). The /responses path already drops them
+    (_to_responses_input). An assistant entry left with neither calls nor
+    text is dropped."""
+    out: list[dict] = []
+    for i, msg in enumerate(messages):
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            answered = set()
+            for nxt in messages[i + 1:]:
+                if nxt.get("role") != "tool":
+                    break
+                answered.add(nxt.get("tool_call_id"))
+            kept = [tc for tc in msg["tool_calls"] if tc.get("id") in answered]
+            if len(kept) != len(msg["tool_calls"]):
+                logger.debug(f"Dropping {len(msg['tool_calls']) - len(kept)} unanswered tool call(s)")
+                msg = dict(msg)
+                if kept:
+                    msg["tool_calls"] = kept
+                else:
+                    msg.pop("tool_calls")
+                    if not msg.get("content"):
+                        continue
+        out.append(msg)
+    return out
+
+
 def _gpt_major(model: str) -> int:
     """Major version of a gpt-N[.M]-... model id (0 if not a GPT id).
 
@@ -422,7 +453,7 @@ class OpenAIProvider(LLMProvider):
                     "tool_call_id": tool_call_id,
                 })
 
-        return _merge_consecutive(formatted)
+        return _merge_consecutive(_drop_unanswered_tool_calls(formatted))
 
     async def chat(
         self,

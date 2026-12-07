@@ -140,9 +140,16 @@ class ImageAnalysisAbility(Ability):
         image_url = params.get("image_url", "")
         image_base64 = params.get("image_base64", "")
         prompt = params.get("prompt", "Describe this image in detail.")
+        image_path = params.get("image_path", "")
+        if image_path and not image_url and not image_base64:
+            try:
+                image_base64 = page_image_b64(image_path)
+            except ValueError as e:
+                return {"success": False, "error": str(e)}
+            params = {**params, "mime_type": "image/png"}
 
         if not image_url and not image_base64:
-            return {"success": False, "error": "Either image_url or image_base64 is required"}
+            return {"success": False, "error": "Either image_url, image_base64 or image_path is required"}
 
         # Resolve image from URL if needed
         try:
@@ -368,17 +375,24 @@ class ImageAnalysisAbility(Ability):
                     f"{base_url}/chat/completions", headers=headers, json=body,
                 )
                 if resp.status_code in (400, 422) and "chat_template_kwargs" in body:
-                    # Endpoint does not accept the field: remember it and
-                    # retry once with the plain request.
+                    # Maybe the endpoint does not accept the field: retry
+                    # once without it. Remembered only when the plain request
+                    # then succeeds - a 400 for this photo (too large, broken)
+                    # must not switch thinking-off off for every later photo
+                    # (review v1.23.38-77).
+                    first = f"HTTP {resp.status_code}: {resp.text[:200]}"
                     logger.info(
-                        f"Vision endpoint {base_url} ({model}) rejected "
-                        f"chat_template_kwargs (HTTP {resp.status_code}); retrying without"
+                        f"Vision endpoint {base_url} ({model}) answered {first[:120]} "
+                        "with chat_template_kwargs; retrying without"
                     )
-                    self._no_template_kwargs.add(endpoint_key)
                     body.pop("chat_template_kwargs")
                     resp = await client.post(
                         f"{base_url}/chat/completions", headers=headers, json=body,
                     )
+                    if resp.status_code == 200:
+                        self._no_template_kwargs.add(endpoint_key)
+                    else:
+                        logger.info(f"Vision retry without chat_template_kwargs also failed; first error: {first}")
 
                 if resp.status_code != 200:
                     return {"success": False, "error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
@@ -446,6 +460,13 @@ class ImageAnalysisAbility(Ability):
                             "type": "string",
                             "description": "Base64-encoded image data",
                         },
+                        "image_path": {
+                            "type": "string",
+                            "description": (
+                                "A PDF page image saved by the pdf ability "
+                                "(workspace/temp/pdfpages_*/page<N>.png); other paths are refused"
+                            ),
+                        },
                         "prompt": {
                             "type": "string",
                             "description": "Question or instruction about the image",
@@ -472,3 +493,24 @@ class ImageAnalysisAbility(Ability):
 
     def get_required_config(self) -> list[str]:
         return []
+
+
+def page_image_b64(path: str) -> str:
+    """Base64 of a PDF page image the pdf ability saved (review v1.23.38-77:
+    its notes pointed at a tool that did not exist). Only
+    <workspace>/temp/pdfpages_*/page<N>.png, at most 20 MB."""
+    import os
+    import re as _re
+    from .base import _get_workspace_root
+    root = os.path.realpath(os.path.join(_get_workspace_root(), "temp"))
+    real = os.path.realpath(os.path.expanduser(str(path)))
+    rel = os.path.relpath(real, root)
+    if (rel.startswith("..") or os.path.isabs(rel)
+            or not _re.fullmatch(r"pdfpages_[^/]+/page\d+\.png", rel)):
+        raise ValueError("image_path must be a PDF page image (workspace/temp/pdfpages_*/page<N>.png)")
+    if not os.path.isfile(real):
+        raise ValueError(f"page image not found: {os.path.basename(real)}")
+    if os.path.getsize(real) > 20 * 1024 * 1024:
+        raise ValueError("page image larger than 20 MB")
+    with open(real, "rb") as f:
+        return base64.b64encode(f.read()).decode()

@@ -825,6 +825,7 @@ async def _people(conn) -> tuple:
         return {"names": set(), "canon": canon, "accounts": set()}
     people: list = []
     by_chat: dict = {}
+    claimed: dict = {}
     owner = None
     for p in d if isinstance(d, list) else []:
         if not isinstance(p, dict):
@@ -836,9 +837,19 @@ async def _people(conn) -> tuple:
         for acc in entry_accounts(p):
             per["accounts"].add(acc)
             by_chat.setdefault(acc, per)
+            claimed[acc] = claimed.get(acc, 0) + 1
         if owner is None and str(p.get("access") or "") == "owner":
             owner = per
         people.append(per)
+    # An account listed in two entries belongs to neither: it would anchor
+    # two people to one entity (and merge them).
+    for acc, c in claimed.items():
+        if c > 1:
+            logger.warning(f"family.directory: account {acc[0]}:{acc[1]} is listed in "
+                           f"{c} entries; ignored until only one entry has it")
+            by_chat.pop(acc, None)
+            for per in people:
+                per["accounts"].discard(acc)
     users = list(await conn.fetch(
         "SELECT platform, platform_id, name, display_name, aliases, access_level "
         "FROM users WHERE access_level IN ('owner', 'family')"))
@@ -1012,6 +1023,48 @@ async def anchored_person(conn, key) -> Optional[int]:
     if pid:
         await link_accounts(conn, pid, accs)
     return pid
+
+
+async def sync_account_links(conn, groups) -> int:
+    """Drop account links the directory no longer backs (review v1.23.38-77).
+
+    A link is removed when its account belongs to no owner/family person
+    now (a typo corrected, an account removed), or when its entity also
+    carries accounts of another person (an account moved from Riyo's entry
+    to Yuli's): only the person with most links on that entity keeps it.
+    Without this, the first link stayed forever and account_entity() merged
+    two people's entities. Returns the number of links removed."""
+    if not await _has_accounts_table(conn):
+        return 0
+    owner_of: dict = {}
+    for key in {id(v): v for v in (groups or {}).values()}.values():
+        for acc in getattr(key, "accounts", None) or ():
+            owner_of[(str(acc[0]), _account_id(str(acc[0]), str(acc[1])))] = id(key)
+    rows = await conn.fetch("SELECT entity_id, platform, account_id FROM kg_entity_accounts")
+    drop: list = []
+    by_entity: dict = {}
+    for r in rows:
+        acc = (r["platform"], r["account_id"])
+        who = owner_of.get(acc)
+        if who is None:
+            drop.append(acc)
+        else:
+            by_entity.setdefault(r["entity_id"], []).append((acc, who))
+    for links in by_entity.values():
+        counts: dict = {}
+        for _, who in links:
+            counts[who] = counts.get(who, 0) + 1
+        if len(counts) > 1:
+            keep = max(counts, key=lambda w: counts[w])
+            drop.extend(acc for acc, who in links if who != keep)
+    if not drop:
+        return 0
+    await conn.execute(
+        "DELETE FROM kg_entity_accounts WHERE (platform, account_id) IN "
+        "(SELECT * FROM unnest($1::text[], $2::text[]))",
+        [p for p, _ in drop], [c for _, c in drop])
+    logger.info(f"KG: {len(drop)} account link(s) no longer backed by family.directory removed")
+    return len(drop)
 
 
 async def link_known_people(conn) -> int:
@@ -2136,6 +2189,8 @@ async def run_worker(default_provider_getter: Callable[[], object],
                                             extra=min(len(suspects), MAX_SUSPECT_EXTRA))
                         known = await known_people(conn) if got else frozenset()
                         groups = await person_groups(conn, fresh=True) if got else {}
+                        if got:
+                            await sync_account_links(conn, groups)
                         return fl, got, known, groups
                 floors["messages"], items, known, groups = await gated(_queue())
                 if items:

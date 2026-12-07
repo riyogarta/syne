@@ -8,7 +8,36 @@ _active_tasks with the same shape.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from typing import Dict, Hashable, Optional
+
+
+class EditMarks:
+    """Edits that found no turn to cancel (review v1.23.38-77).
+
+    A turn registers only after its pre-work (members, media download, ...).
+    An edit arriving before that cancelled nothing, and both versions got a
+    reply. The edit leaves a mark; the original (non-edit) turn of that
+    message stops when it reaches registration. A mark whose original has
+    already finished is never read; the oldest are dropped past _MAX.
+    """
+
+    _MAX = 512
+
+    def __init__(self) -> None:
+        self._marks: "OrderedDict[tuple, bool]" = OrderedDict()
+
+    def mark(self, chat: Hashable, message_id: Hashable) -> None:
+        self._marks[(chat, message_id)] = True
+        self._marks.move_to_end((chat, message_id))
+        while len(self._marks) > self._MAX:
+            self._marks.popitem(last=False)
+
+    def replaced(self, chat: Hashable, message_id: Hashable, edited: bool) -> bool:
+        """True for an original turn whose message was edited meanwhile."""
+        if edited:
+            return False
+        return self._marks.pop((chat, message_id), None) is not None
 
 
 def edit_marker(message_id) -> str:

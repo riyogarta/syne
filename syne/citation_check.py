@@ -146,12 +146,26 @@ def build_nudge(res: CitationResult) -> str:
     )
 
 
+# Spans where a tag would break the text: code, and link targets / URLs.
+_NO_MARK = re.compile(r"```.*?```|`[^`\n]*`|\]\([^)\n]*\)|https?://\S+", re.S)
+
+
 def mark_unverified(text: str, raws: Iterable[str]) -> str:
-    """Tag each failed reference in text with MARK (used when the budget is spent)."""
+    """Tag each failed reference in text with MARK (used when the budget is spent).
+
+    Not inside code or a URL (review v1.23.38-77: "`QS 2:300 [unverified]`",
+    and the tag inside a link target), and not in front of a decimal part
+    ("QS 2:30 [unverified].5")."""
     out = text or ""
     for raw in sorted(set(raws), key=len, reverse=True):
+        spans = [m.span() for m in _NO_MARK.finditer(out)]
+
+        def tag(m, spans=spans):
+            if any(a <= m.start() < b for a, b in spans):
+                return m.group(0)
+            return f"{m.group(0)} {MARK}"
         # (?!\d): "QS 2:30" must not match the start of "QS 2:300";
         # (?!\s*[-\u2013]\s*\d): nor the start of the range "QS 2:30-35".
-        out = re.sub(re.escape(raw) + r"(?!\d)(?!\s*[-\u2013]\s*\d)(?!\s*" + re.escape(MARK) + ")",
-                     lambda m: f"{m.group(0)} {MARK}", out)
+        out = re.sub(re.escape(raw) + r"(?!\d)(?![.,]\d)(?!\s*[-\u2013]\s*\d)(?!\s*"
+                     + re.escape(MARK) + ")", tag, out)
     return out

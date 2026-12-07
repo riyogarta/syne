@@ -16,6 +16,7 @@ first entry, so an existing install keeps searching without re-creating it.
 """
 
 import asyncio
+import contextvars
 import html
 import logging
 import math
@@ -53,6 +54,14 @@ _last_request_time: float = 0.0
 # provider key -> time.monotonic() deadline. Process memory only: a restart
 # clears it, and a successful search on the provider (incl. /search Test) ends it.
 _cooldowns: dict = {}
+# Longest cooldown a Retry-After can set (a header of 1e9 or a date in 2099
+# used to bench a provider until restart).
+_MAX_COOLDOWN = 24 * 3600.0
+# Whole run_search, all providers and retries (review v1.23.38-77: 4 providers
+# answering 429 + Retry-After 30 held a turn for ~4 min). Past it no more
+# waits or providers are tried.
+_SEARCH_TOTAL_S = 60.0
+_deadline: contextvars.ContextVar = contextvars.ContextVar("web_search_deadline", default=None)
 
 
 class SearchProviderError(Exception):
@@ -98,7 +107,10 @@ def _retry_after_seconds(response) -> Optional[float]:
     if not raw:
         return None
     try:
-        return max(0.0, float(raw))
+        val = float(raw)
+        if not math.isfinite(val):
+            return None
+        return min(max(0.0, val), _MAX_COOLDOWN)
     except ValueError:
         pass
     try:
@@ -109,7 +121,7 @@ def _retry_after_seconds(response) -> Optional[float]:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    return min(max(0.0, (when - datetime.now(timezone.utc)).total_seconds()), _MAX_COOLDOWN)
 
 
 # Words a provider uses to say the quota or credit itself is gone, so waiting
@@ -153,6 +165,9 @@ async def _request(client, method: str, url: str, **kwargs):
                     return response
                 delay = wait if wait is not None else _BASE_DELAY * (2 ** attempt)
                 delay = min(delay, _MAX_RETRY_WAIT)
+                end = _deadline.get()
+                if end is not None and time.monotonic() + delay > end:
+                    return response  # no time left to wait: fall back
                 logger.warning(
                     f"Web search {status}, retrying in {delay:.1f}s "
                     f"(attempt {attempt + 1}/{_MAX_RETRIES})"
@@ -476,6 +491,7 @@ async def delete_provider(key: str) -> bool:
     if active == key:
         active = providers[0]["key"] if providers else ""
     await _save(providers, active)
+    _cooldowns.pop(key, None)  # a new provider may reuse the key
     return True
 
 
@@ -564,8 +580,21 @@ async def run_search(query: str, count: int = 5) -> str:
         return NOT_CONFIGURED
 
     failures: list[tuple[dict, SearchProviderError]] = []
+    end = time.monotonic() + _SEARCH_TOTAL_S
+    token = _deadline.set(end)
+    try:
+        return await _run_chain(query, count, providers, active, failures, end)
+    finally:
+        _deadline.reset(token)
+
+
+async def _run_chain(query, count, providers, active, failures, end) -> str:
     for entry in fallback_order(providers, active):
         key = entry.get("key")
+        if failures and time.monotonic() >= end:
+            failures.append((entry, SearchProviderError(
+                None, f"not tried (search time limit {int(_SEARCH_TOTAL_S)}s)")))
+            continue
         left = cooldown_left(key)
         if left > 0:
             failures.append((entry, SearchProviderError(

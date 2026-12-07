@@ -97,6 +97,12 @@ _LOCK_IDLE_S = 60.0
 _LOCK_BUSY_MAX_S = 900.0
 _LOCK_POLL_S = 1.0
 
+# Wall-clock cap of the verify/rewrite loop (review v1.23.38-77): the budget
+# alone allowed 10 rewrites x (checker + guard + a full model call), tens of
+# minutes with the session lock held. When it runs out the last draft is sent
+# tagged, as when the budget is spent.
+REWRITE_LOOP_MAX_S = 600
+
 
 @contextlib.contextmanager
 def _lock_activity(conv):
@@ -411,11 +417,16 @@ class Conversation:
           - the text contains a URL (http(s):// or www.).
 
         Voice/audio is the owner's own transcribed speech — a conscious command,
-        NOT untrusted — so it is deliberately excluded.
+        NOT untrusted — so it is deliberately excluded. Except a voice note
+        from a replied message that is not the user's own (another person's,
+        or forwarded): its transcription is someone else's words.
         """
         meta = message_metadata or {}
         if (meta.get("image") or meta.get("images") or meta.get("document")
                 or meta.get("_temp_upload_paths")):
+            return True
+        audio = meta.get("audio")
+        if isinstance(audio, dict) and audio.get("from_reply") and not audio.get("own_voice"):
             return True
         import re as _re
         if _re.search(r'https?://|www\.', user_message or '', _re.IGNORECASE):
@@ -2062,6 +2073,12 @@ class Conversation:
                     done, _ = await asyncio.wait({acq}, timeout=_LOCK_POLL_S)
                     if done:
                         acq.result()
+                        if self._lock is not lock:
+                            # Won a lock another waiter already replaced: the
+                            # turn on the new lock may be running. Give this
+                            # one back (_drop_acquire below) and queue on the
+                            # new lock.
+                            break
                         self._last_activity = _ts_time.monotonic()
                         return lock
                     if self._lock is not lock or self._lock_stuck():
@@ -2117,6 +2134,10 @@ class Conversation:
             # mid-turn (see taint-set after tool/ability dispatch). The consent
             # gate reads this to decide whether owner/family skip applies.
             self._turn_untrusted = self._detect_untrusted(user_message, message_metadata)
+            # True when the reply sent differs from the streamed first draft
+            # (rewritten or tagged by _verify_and_rewrite): streaming channels
+            # (CLI, node) then show the final reply too.
+            self._last_reply_revised = False
             self._processing = True
             try:
                 # ─── Deterministic consent-confirmation bypass ───
@@ -3028,7 +3049,9 @@ class Conversation:
         current = response
         warnings: list = []
         cit_failed: list = []
+        earlier: list = []  # (phase, nudge) of earlier rewrites, kept for later ones
         attempt = 0
+        deadline = _ts_time.monotonic() + REWRITE_LOOP_MAX_S
         while True:
             attempt += 1
             draft = current.content or ""
@@ -3100,13 +3123,20 @@ class Conversation:
             if failed is None:
                 break
             phase, nudge, what = failed
-            if stats["used"] >= budget:
+            out_of_time = _ts_time.monotonic() >= deadline
+            if stats["used"] >= budget or out_of_time:
                 stats["outcome"] = "exhausted"
-                if phase == "citation" and cit_failed:
-                    current = _dc.replace(current, content=_cit.mark_unverified(draft, cit_failed))
-                warnings.append(
-                    f"⚠️ [Rewrite budget exhausted ({budget}) — response may violate: {what}]"
+                # The steps after the failing one never ran on this draft:
+                # run them once (no rewrite) so the tag names everything.
+                what = await self._unchecked_failures(
+                    phase, what, draft, user_message, access_level, tools_ran,
+                    attempt, rc_setup, mg_setup,
                 )
+                if cit_failed:
+                    current = _dc.replace(current, content=_cit.mark_unverified(draft, cit_failed))
+                why = (f"time limit ({REWRITE_LOOP_MAX_S}s)" if out_of_time and stats["used"] < budget
+                       else f"budget exhausted ({budget})")
+                warnings.append(f"⚠️ [Rewrite {why} — response may violate: {what}]")
                 break
 
             stats["used"] += 1
@@ -3115,7 +3145,17 @@ class Conversation:
             # accumulate stale drafts.
             retry_ctx = list(context)
             retry_ctx.append(ChatMessage(role="assistant", content=draft))
-            retry_ctx.append(ChatMessage(role="user", content=nudge))
+            # Earlier corrections of other steps travel with this one, so two
+            # checks asking opposite things do not undo each other in turn.
+            others = [n for p, n in earlier if p != phase]
+            full_nudge = nudge
+            if others:
+                full_nudge += (
+                    "\n\nYour rewrite must still satisfy these earlier corrections:\n- "
+                    + "\n- ".join(o[:600] for o in others[-3:])
+                )
+            earlier.append((phase, nudge))
+            retry_ctx.append(ChatMessage(role="user", content=full_nudge))
             try:
                 new_resp = await self._llm_call(
                     {"citation": "citation_retry", "rule_check": "rule_retry"}.get(phase, "memory_guard_retry"),
@@ -3136,7 +3176,9 @@ class Conversation:
             except Exception as e:
                 logger.warning(f"Rewrite ({phase}) failed: {type(e).__name__}: {e}")
                 stats["outcome"] = "rewrite_failed"
-                warnings.append("⚠️ [Rewrite failed — response sent as-is]")
+                if phase == "citation" and cit_failed:
+                    current = _dc.replace(current, content=_cit.mark_unverified(draft, cit_failed))
+                warnings.append(f"⚠️ [Rewrite failed — response sent as-is; may violate: {what}]")
                 break
             if getattr(self, "_pending_consent_hash", ""):
                 current = new_resp
@@ -3149,7 +3191,11 @@ class Conversation:
                     "- keeping previous draft"
                 )
                 stats["outcome"] = "rewrite_empty"
-                warnings.append("⚠️ [Rewrite returned empty — response sent as-is]")
+                if phase == "citation" and cit_failed:
+                    current = _dc.replace(current, content=_cit.mark_unverified(draft, cit_failed))
+                warnings.append(
+                    f"⚠️ [Rewrite returned empty — response sent as-is; may violate: {what}]"
+                )
                 break
             current = new_resp
 
@@ -3170,7 +3216,41 @@ class Conversation:
                 cache_read_tokens=current.cache_read_tokens,
                 cache_write_tokens=current.cache_write_tokens,
             )
+        self._last_reply_revised = (current.content or "") != (response.content or "")
         return current
+
+    async def _unchecked_failures(
+        self, phase, what, draft, user_message, access_level, tools_ran,
+        attempt, rc_setup, mg_setup,
+    ) -> str:
+        """`what` plus what the steps after `phase` find in draft. Used when
+        no rewrite is left: those steps never ran on the last draft. Never
+        raises; a step that fails here is named as unchecked."""
+        parts = [what]
+        order = ["citation", "rule_check", "memory_guard"]
+        later = order[order.index(phase) + 1:] if phase in order else []
+        from .rule_checker import VerdictState as _RCState
+        if "rule_check" in later and rc_setup is not None:
+            try:
+                v = await self._rule_check_once(
+                    rc_setup, draft, user_message, tools_ran, attempt,
+                )
+                if v.state == _RCState.VIOLATED:
+                    parts.append(", ".join(v.violated))
+                elif v.state == _RCState.ERROR:
+                    parts.append("rules (unchecked)")
+            except Exception:
+                parts.append("rules (unchecked)")
+        if "memory_guard" in later and mg_setup is not None:
+            try:
+                r = await self._memory_guard_once(
+                    mg_setup, draft, user_message, access_level, attempt,
+                )
+                if r is not None and r.conflict:
+                    parts.append(f"memories {r.memory_ids}")
+            except Exception:
+                parts.append("memories (unchecked)")
+        return "; ".join(parts)
 
     async def _handle_tool_calls(
         self,
@@ -3450,7 +3530,7 @@ class Conversation:
                             for itype, idata in cached.items():
                                 if registered.instance.handles_input_type(itype):
                                     if itype == "image":
-                                        if not t_args.get("image_base64") and not t_args.get("image_url"):
+                                        if not (t_args.get("image_base64") or t_args.get("image_url") or t_args.get("image_path")):
                                             t_args["image_base64"] = idata.get("base64", "")
                                             t_args.setdefault("mime_type", idata.get("mime_type", "image/jpeg"))
                                     elif itype == "audio":

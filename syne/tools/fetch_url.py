@@ -101,6 +101,32 @@ def _looks_like_challenge(text):
     return any(m in low for m in _CHALLENGE_MARKERS)
 
 
+# Markup only the challenge pages carry. Wording alone also matched a contact
+# form saying "verify you are human" or a short post with "Just a moment...",
+# and those pages were thrown away after 60 s in a browser (review
+# v1.23.38-77).
+_CHALLENGE_HTML_MARKERS = (
+    "/cdn-cgi/challenge-platform",   # Cloudflare
+    "cf-chl-",                       # Cloudflare challenge ids / forms
+    "cf_chl_opt",                    # Cloudflare challenge options
+    "id=\"challenge-form\"",         # Cloudflare (legacy)
+    "within.website/x/cmd/anubis",   # Anubis
+    "id=\"anubis_",                   # Anubis
+    "anubis_challenge",              # Anubis
+)
+
+
+def _is_challenge_html(html_body):
+    """True when an HTML page is an anti-bot interstitial: its markup carries
+    a challenge script/form AND its text reads like one."""
+    if not html_body:
+        return False
+    low = html_body.lower()
+    if not any(m in low for m in _CHALLENGE_HTML_MARKERS):
+        return False
+    return _looks_like_challenge(strip_html_tags(html_body))
+
+
 # Tail of an HTML tag, attribute-aware: runs of plain chars interleaved with
 # quoted attribute values, which MAY themselves contain ">".
 #
@@ -234,8 +260,7 @@ async def _render_with_playwright(url, max_bytes):
                 # A challenge page solves itself in JS and then reloads the
                 # real page (every hop still passes _guard). Poll until done.
                 waited = JS_SETTLE_MS
-                while (_looks_like_challenge(strip_html_tags(html))
-                       and waited < JS_CHALLENGE_MAX_MS):
+                while _is_challenge_html(html) and waited < JS_CHALLENGE_MAX_MS:
                     await page.wait_for_timeout(JS_CHALLENGE_POLL_MS)
                     waited += JS_CHALLENGE_POLL_MS
                     try:
@@ -370,8 +395,10 @@ async def fetch_url_handler(
 
             # HTTP 200 anti-bot interstitial: go through the browser, and if
             # it still cannot pass, say so instead of handing back the
-            # challenge text as if it were the page.
-            if _looks_like_challenge(text):
+            # challenge text as if it were the page. HTML only, recognised
+            # by its markup (JSON or plain text is never a challenge page).
+            is_html = "html" in content_type or "xhtml" in content_type
+            if is_html and _is_challenge_html(body):
                 if js_fallback:
                     rendered = await _render_with_playwright(current, max_bytes)
                     if rendered and not _looks_like_challenge(rendered):

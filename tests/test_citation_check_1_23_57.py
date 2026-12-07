@@ -111,6 +111,8 @@ def _conv(cit, rewrite_text="lihat QS 2:300"):
         _handle_tool_calls=AsyncMock(),
         _ts_note_rewrites=lambda st: rec.update(st),
     )
+    fake._unchecked_failures = (
+        lambda *a, **k: Conversation._unchecked_failures(fake, *a, **k))
     return fake, rec
 
 
@@ -141,7 +143,9 @@ async def test_budget_spent_marks_citation(monkeypatch):
     assert st["outcome"] == "exhausted"
     assert "QS 2:300 [unverified]" in out.content
     assert out.content.startswith("⚠️ [Rewrite budget exhausted (1)")
-    fake._rule_check_once.assert_not_called()
+    # review v1.23.38-77: the last draft is still rule-checked once (no
+    # rewrite) so the tag names every violation, not only the citation
+    assert fake._rule_check_once.await_count == 1
 
 
 async def test_citation_crash_fails_open(monkeypatch):

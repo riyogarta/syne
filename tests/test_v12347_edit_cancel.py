@@ -24,6 +24,8 @@ def _channel():
     ch = TelegramChannel.__new__(TelegramChannel)
     ch._seen_inbound = {}
     ch._active_tasks = {}
+    from syne.communication.turns import EditMarks
+    ch._edit_marks = EditMarks()
     ch._auth_state = {}
     ch._remote_node = {}
     ch._xai_device_tasks = {}

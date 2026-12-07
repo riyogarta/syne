@@ -132,3 +132,16 @@ def test_execute_maps_thinking_budget_to_disable_flag(monkeypatch):
 
 
 BUDGET = [None]
+
+
+def test_400_for_this_photo_does_not_blacklist_the_field(monkeypatch):
+    """Review v1.23.38-77: a 400 that the plain retry also gets (bad photo)
+    must not turn thinking-off off for every later photo."""
+    ia.ImageAnalysisAbility._no_template_kwargs.clear()
+    res, calls = _run(monkeypatch, [_Resp(400, {"error": "image too large"}),
+                                    _Resp(400, {"error": "image too large"})],
+                      base_url="https://bad.test/v1", model="b")
+    assert res["success"] is False
+    assert ("https://bad.test/v1", "b") not in ia.ImageAnalysisAbility._no_template_kwargs
+    res, calls = _run(monkeypatch, [_ok()], base_url="https://bad.test/v1", model="b")
+    assert calls[0]["chat_template_kwargs"] == {"enable_thinking": False}

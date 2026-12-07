@@ -743,6 +743,10 @@ class PdfAbility(Ability):
     # vision slot (queue time is not counted). Default: 3 attempts x 120 s
     # (longest HTTP timeout in image_analysis, the Ollama driver) + retry delays.
     _VISION_PAGE_TIMEOUT = 400
+    # Whole vision pass of one PDF (review v1.23.38-77: with only the per-page
+    # limit a 10-page PDF could take ~12 min). Pages still running when it
+    # ends get a "not read" note; finished pages are kept.
+    _VISION_TOTAL_TIMEOUT = 600
     _VISION_RETRIES = 3  # attempts per page for transient errors (429/5xx/timeout)
     _VISION_RETRY_DELAY = 2.0  # seconds before the 2nd attempt, doubled after
 
@@ -762,6 +766,7 @@ class PdfAbility(Ability):
         "vision_dpi": ("_VISION_DPI", int, 72, 300, 1),
         "vision_concurrency": ("_VISION_CONCURRENCY", int, 1, 20, 1),
         "vision_page_timeout": ("_VISION_PAGE_TIMEOUT", int, 10, 3_600, 1),
+        "vision_total_timeout": ("_VISION_TOTAL_TIMEOUT", int, 30, 7_200, 1),
         "vision_retries": ("_VISION_RETRIES", int, 1, 10, 1),
         "vision_retry_delay": ("_VISION_RETRY_DELAY", float, 0.0, 60.0, 1),
     }
@@ -775,10 +780,15 @@ class PdfAbility(Ability):
         for key, (attr, typ, lo, hi, scale) in self._CONFIG_KEYS.items():
             if key not in cfg:
                 continue
+            raw = cfg[key]
             try:
-                val = typ(cfg[key])
-            except (TypeError, ValueError):
-                logger.warning(f"pdf config {key}={cfg[key]!r} is not {typ.__name__}; using default")
+                if isinstance(raw, bool):
+                    raise TypeError("bool")
+                val = typ(raw)
+                if val != val:  # NaN passes both range checks below
+                    raise ValueError("nan")
+            except (TypeError, ValueError, OverflowError):
+                logger.warning(f"pdf config {key}={raw!r} is not {typ.__name__}; using default")
                 continue
             if val < lo or val > hi:
                 clamped = min(max(val, lo), hi)
@@ -903,7 +913,10 @@ class PdfAbility(Ability):
                     page_area = page.rect.get_area() or 1.0
                     for info in page.get_image_info():
                         r = fitz.Rect(info["bbox"]) & page.rect
-                        if not r.is_empty:
+                        # A full-page image under a text layer is a slide
+                        # background, letterhead or a scan already OCR'd:
+                        # the text is there, vision adds cost only.
+                        if not r.is_empty and r.get_area() < 0.9 * page_area:
                             img_cover += r.get_area()
                     img_cover = min(img_cover / page_area, 1.0)
                 except Exception:
@@ -999,7 +1012,7 @@ class PdfAbility(Ability):
         if _img_dir and vision_budget:
             header += (
                 f"\nPage images: {_img_dir}/page<N>.png "
-                "(read one closer with image_analysis_local)"
+                "(read one closer: image_analysis(image_path=...))"
             )
         return f"{header}\n\n{full_text}{truncated}"
 
@@ -1096,14 +1109,28 @@ class PdfAbility(Ability):
                 except asyncio.TimeoutError:
                     return idx, None, f"timed out after {self._VISION_PAGE_TIMEOUT}s"
 
-        tasks = [_one(idx, mode, b64) for idx, mode, b64 in rendered]
-        outputs = await asyncio.gather(*tasks)
+        tasks = [asyncio.ensure_future(_one(idx, mode, b64)) for idx, mode, b64 in rendered]
+        done, pending = await asyncio.wait(tasks, timeout=self._VISION_TOTAL_TIMEOUT)
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        outputs = []
+        for t, (idx, _mode, _b64) in zip(tasks, rendered):
+            if t in done and not t.cancelled() and t.exception() is None:
+                outputs.append(t.result())
+            else:
+                outputs.append((idx, None,
+                                f"not read: PDF vision time limit ({self._VISION_TOTAL_TIMEOUT}s)"))
         mode_of = dict(page_jobs)
         errors = [
             f"page {idx + 1}: {err}" for idx, _desc, err in outputs
             if err and mode_of.get(idx) != "mixed"
         ]
-        if errors and not partial_ok:
+        # An upload fails only when no page got through (review v1.23.38-77:
+        # one bad scanned page used to fail the whole PDF); a stored PDF
+        # (partial_ok) never does. Failed pages carry a note below.
+        if errors and not partial_ok and not any(desc for _i, desc, _e in outputs):
             raise RuntimeError("PDF vision failed — " + "; ".join(errors))
         out = {idx: desc for idx, desc, _err in outputs if desc}
         for idx, _desc, err in outputs:
@@ -1111,7 +1138,7 @@ class PdfAbility(Ability):
                 note = f"[Vision failed after retries: {err}]"
                 if image_dir:
                     page_png = os.path.join(image_dir, f"page{idx + 1}.png")
-                    note += f" Page image saved: {page_png} (read it with image_analysis_local)"
+                    note += f" Page image saved: {page_png} (read it with image_analysis(image_path=...))"
                 out[idx] = note
         return out
 
