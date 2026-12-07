@@ -107,7 +107,7 @@ Syne ships with **no corpus**. A corpus is the owner's own reference library (la
 1. Store the source text as memories, one chunk per memory, in its own category (e.g. `uu`). The first line of a chunk is its title.
 2. Put the category in `memory.append_only_categories`, so a new chunk that looks similar never overwrites an existing one (edits go through memory_update).
 3. Describe the corpus in `kg.ref_sources` (below).
-4. The owner runs `syne memory kg-build` on the server (add `--dry-run` first to see links and rejects). Re-run it after every change to `kg.ref_sources` or new chunks. Index changes reach the chat within an hour, or at once after a restart.
+4. Run `syne memory kg-build` (add `--dry-run` first to see links and rejects). The agent can run it with the shell tool when `syne` is in the shell allowlist (`shell(command=..., dry_run=true)` tells); otherwise the owner runs it on the server. Re-run it after every change to `kg.ref_sources` or new chunks. Index changes reach the chat within an hour, or at once after a restart.
 
 **`kg.ref_sources` entries** (key = memory category):
 - **Link target** — a collection of numbered items (unit:item, e.g. law:article, chapter:verse). `target` object:
