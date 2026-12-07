@@ -829,12 +829,25 @@ class SyneAgent:
                     "type": "string",
                     "description": "Working directory (default: home directory)",
                 },
+                "dry_run": {
+                    "type": "boolean",
+                    "description": (
+                        "Only check the command against the shell guard, do not run "
+                        "it. Returns ALLOW / CONSENT / HARD_DENY with the reason. "
+                        "No approval prompt. Use before claiming a command can or "
+                        "cannot run."
+                    ),
+                },
             },
             "required": ["command"],
         })
+        from .shell_guard import describe_policy as _describe_shell_policy
         self.tools.register(
             name="shell",
-            description="Run a shell command. Returns stdout, stderr, exit code.",
+            description=(
+                "Run a shell command. Returns stdout, stderr, exit code.\n"
+                + _describe_shell_policy()
+            ),
             parameters=_shell_params,
             handler=self._tool_exec,
             permission=0o700,
@@ -1592,11 +1605,26 @@ class SyneAgent:
             return True
         return False
 
-    async def _tool_exec(self, command: str, timeout: int = 30, workdir: str = "") -> str:
-        """Tool handler: execute shell command."""
+    async def _tool_exec(
+        self, command: str, timeout: int = 30, workdir: str = "", dry_run: bool = False,
+    ) -> str:
+        """Tool handler: execute shell command (or only check it when dry_run)."""
         import asyncio
         import os
         from .db.models import get_config
+
+        if str(dry_run).strip().lower() in ("true", "1", "yes"):
+            # Guard check only: never spawns, never prompts, never uses PTY/sudo.
+            from .shell_exec import check_shell
+            from .db.connection import get_pool
+            try:
+                _dpool = get_pool()
+            except Exception:
+                _dpool = None
+            _dce = await get_config("security.consent_enabled", True)
+            if isinstance(_dce, str):
+                _dce = _dce.strip().lower() in ("1", "true", "yes", "on")
+            return await check_shell(command, db_pool=_dpool, consent_enabled=bool(_dce))
 
         is_owner_dm = self._is_owner_dm()
 

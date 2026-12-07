@@ -652,6 +652,9 @@ class SubAgentManager:
             # globally off, a CONSENT verdict must NOT silently run headless.
             # We pass consent_enabled=True + approved=False so CONSENT surfaces
             # as NEEDS_CONSENT, which we convert into a hard stop below.
+            if str((args or {}).get("dry_run", "")).strip().lower() in ("true", "1", "yes"):
+                from .shell_exec import check_shell
+                return await check_shell(_cmd, db_pool=_pool, consent_enabled=True)
             _res = await run_shell(
                 _cmd, source="subagent", cwd=None,
                 timeout=int((args or {}).get("timeout", 30) or 30),

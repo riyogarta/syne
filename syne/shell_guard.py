@@ -654,3 +654,33 @@ def analyze(
 
     reason = "; ".join(reasons)
     return Analysis(verdict, reason, candidates=candidates, segments=seg_dump)
+
+
+def describe_policy() -> str:
+    """Readable summary of the hardcoded policy, generated from the tables
+    above so it can never drift from the code. Runtime DB allowlist/denylist
+    entries are not included (they change without a restart); the shell
+    tool's dry_run=true checks those against an exact command."""
+    allow = ", ".join(sorted(DEFAULT_ALLOWLIST))
+    consent = ", ".join(sorted(_DEFAULT_CONSENT))
+    interp = "/".join(sorted(_INTERPRETERS))
+    vh = " ".join(sorted(_VERSION_HELP_FLAGS))
+    pip_bins = "/".join(sorted(_PIP_BINS))
+    pip_ro = ", ".join(sorted(_PIP_READONLY_SUB))
+    git_ro = ", ".join(sorted(_GIT_READONLY_SUB))
+    danger = "; ".join(r for r, _ in _DANGER_SIGNALS)
+    haram = "; ".join(r for r, _ in _HARAM_PATTERNS)
+    return (
+        "Shell guard policy, generated from shell_guard.py (source of truth: "
+        "trust this over any memory about shell permissions). Owner-added "
+        "/allowlist and denylist entries also apply: call with dry_run=true "
+        "to check an exact command before claiming it can or cannot run.\n"
+        f"- Runs without approval: {allow}; git read-only ({git_ro}); "
+        f"sed -n without -i; awk without -i/-f; {pip_bins} read-only ({pip_ro}); "
+        f"{interp} only with {vh}.\n"
+        f"- Needs owner approval: {consent}; {interp} running code (-c, -m, "
+        f"script); other {pip_bins}/git/sed/awk forms; any allowed command "
+        f"with a danger signal ({danger}).\n"
+        "- Hard-denied, never runs: unknown binaries, $()/backtick "
+        f"substitution, unparseable quoting, and: {haram}."
+    )

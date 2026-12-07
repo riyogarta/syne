@@ -243,3 +243,32 @@ async def _spawn(command, cwd, timeout, output_max, redact_fn) -> ShellResult:
     except Exception as e:
         logger.error(f"spawn error: {e}")
         return ShellResult(Outcome.RAN, output=f"Error: {e}")
+
+
+async def check_shell(command: str, *, db_pool=None, consent_enabled: bool = True) -> str:
+    """Dry run: classify a command exactly like run_shell() does for an
+    untrusted source (runtime allowlist/denylist included) WITHOUT spawning,
+    prompting, or recording allowlist candidates."""
+    if not command or not isinstance(command, str) or not command.strip():
+        return "dry_run verdict: HARD_DENY (never runs). Reason: empty command"
+    try:
+        extra = await _load_runtime_allowlist(db_pool)
+        deny_bins, deny_pats = await _load_runtime_denylist(db_pool)
+        result = analyze(command, extra_allow=extra,
+                         extra_deny_bins=deny_bins, extra_deny_patterns=deny_pats)
+    except Exception as e:
+        return f"dry_run verdict: HARD_DENY (guard error, fail-closed). Reason: {e}"
+    if result.verdict == Verdict.HARD_DENY:
+        cand = ""
+        if result.candidates:
+            cand = (f" Unrecognized binaries: {', '.join(result.candidates)}"
+                    " (owner can add via /allowlist add BINARY).")
+        return (f"dry_run verdict: HARD_DENY (never runs, cannot be approved). "
+                f"Reason: {result.reason}.{cand}")
+    if result.verdict == Verdict.CONSENT:
+        if consent_enabled:
+            return (f"dry_run verdict: CONSENT (runs after the owner approves). "
+                    f"Reason: {result.reason}")
+        return ("dry_run verdict: CONSENT, but security.consent_enabled is off "
+                f"so it runs without a prompt. Reason: {result.reason}")
+    return f"dry_run verdict: ALLOW (runs without approval). Reason: {result.reason}"

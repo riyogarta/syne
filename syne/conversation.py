@@ -3387,6 +3387,11 @@ class Conversation:
                 # 1. Explicit: LLM passes `node` param → route to that specific node
                 # 2. Implicit: this is a node CLI session → route to connected node
                 target_node_id = t_args.pop("node", "") if t_name in _NODE_TOOLS else ""
+                # shell dry_run is a server-side guard check: never forward it.
+                _shell_dry = t_name in ("shell", "exec") and str(
+                    t_args.get("dry_run", "")).strip().lower() in ("true", "1", "yes")
+                if _shell_dry:
+                    target_node_id = ""
                 if target_node_id:
                     node_conn = self._get_node_connection(target_node_id)
                     if not node_conn:
@@ -3397,7 +3402,7 @@ class Conversation:
                         )
                     return await self._execute_tool_on_node(node_conn, t_name, t_args)
                 node_conn = self._get_node_connection()
-                if node_conn and t_name in _NODE_TOOLS:
+                if node_conn and t_name in _NODE_TOOLS and not _shell_dry:
                     return await self._execute_tool_on_node(node_conn, t_name, t_args)
 
                 if self.tools.get(t_name):
