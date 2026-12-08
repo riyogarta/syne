@@ -84,6 +84,10 @@ class Ability(ABC):
     # Default True = this ability is always tried first before LLM native.
     # Override in subclass or set via chat to disable priority for specific abilities.
     priority: bool = True
+
+    # v1.24.03: seconds the registry waits for execute(). None = registry
+    # default (EXECUTE_TIMEOUT, 120s). Override for slow abilities.
+    execute_timeout: Optional[float] = None
     
     def get_output_dir(self, session_id: Optional[str] = None) -> str:
         """Return the output directory for this ability.

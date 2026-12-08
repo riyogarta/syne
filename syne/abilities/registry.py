@@ -19,6 +19,15 @@ EXECUTE_TIMEOUT = 120
 MAX_CONSECUTIVE_FAILURES = 5
 
 
+def ability_timeout(instance) -> float:
+    """v1.24.03: the ability's own execute_timeout (positive number), else
+    the registry default EXECUTE_TIMEOUT."""
+    t = getattr(instance, "execute_timeout", None)
+    if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
+        return t
+    return EXECUTE_TIMEOUT
+
+
 @dataclass
 class RegisteredAbility:
     """Wrapper for a registered ability with metadata."""
@@ -224,10 +233,11 @@ class AbilityRegistry:
         # Add config to context for ability use
         exec_context = {**context, "config": ability.config}
 
+        timeout = ability_timeout(ability.instance)
         try:
             result = await asyncio.wait_for(
                 ability.instance.execute(params, exec_context),
-                timeout=EXECUTE_TIMEOUT,
+                timeout=timeout,
             )
             # Reset failure counter on success
             if result.get("success"):
@@ -237,9 +247,9 @@ class AbilityRegistry:
             return result
         except asyncio.TimeoutError:
             ability.consecutive_failures += 1
-            logger.error(f"Ability '{name}' timed out after {EXECUTE_TIMEOUT}s")
+            logger.error(f"Ability '{name}' timed out after {timeout:g}s")
             await self._check_auto_disable(ability)
-            return {"success": False, "error": f"Ability timed out after {EXECUTE_TIMEOUT}s."}
+            return {"success": False, "error": f"Ability timed out after {timeout:g}s."}
         except Exception as e:
             ability.consecutive_failures += 1
             logger.exception(f"Error executing ability '{name}'")

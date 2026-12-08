@@ -141,6 +141,9 @@ class ImageGenAbility(Ability):
     # 0o770 — owner + family rwx. Digits contain x → consent gate fires
     # (calls external API + spends money + writes new image file).
     permission = 0o770
+    # v1.24.03: Claude writing a detailed SVG (and ChatGPT image_generation)
+    # can take longer than the registry default of 120s.
+    execute_timeout = 300
 
     async def execute(self, params: dict, context: dict) -> dict:
         prompt = params.get("prompt", "")
