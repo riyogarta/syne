@@ -1700,6 +1700,34 @@ class SyneAgent:
         # (sudo, ssh, etc.) run with PTY pass-through so the user can
         # type passwords/confirmations directly in their terminal.
         if self._cli_cwd and self._command_needs_interactive(command_stripped):
+            # v1.23.88: the PTY path is guarded too (it used to skip
+            # shell_guard entirely, so 'ssh x; <anything>' ran unchecked).
+            from .shell_exec import check_interactive
+            from .shell_guard import Verdict as _V
+            from .db.connection import get_pool as _gp
+            try:
+                _ipool = _gp()
+            except Exception:
+                _ipool = None
+            _ia = await check_interactive(command, db_pool=_ipool)
+            if _ia.verdict == _V.HARD_DENY:
+                logger.warning(f"shell_guard DENIED (pty): {command[:100]} — {_ia.reason}")
+                return f"⛔ Blocked by shell guard: {_ia.reason}\n\nThis command is hard-denied and cannot be approved."
+            _ice = await get_config("security.consent_enabled", True)
+            if isinstance(_ice, str):
+                _ice = _ice.strip().lower() in ("1", "true", "yes", "on")
+            if _ia.verdict == _V.CONSENT and _ice:
+                from .consent import check_and_hold as _consent_gate
+                _conv = self._get_active_conversation()
+                _access = _conv.user.get("access_level", "public") if _conv else "public"
+                _action, _prompt = await _consent_gate(
+                    conv=_conv, agent=self,
+                    tool_name="exec", args={"command": command},
+                    access_level=_access, permission=0o700,
+                    pre_decided=True,
+                )
+                if _action == "held":
+                    return _prompt or ""
             return await self._exec_pty(command, cwd, timeout)
 
         # ── Single chokepoint: route through run_shell() so shell_guard gates

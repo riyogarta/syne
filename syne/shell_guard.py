@@ -114,6 +114,8 @@ _DANGER_SIGNALS: list[tuple[str, "re.Pattern[str]"]] = [
     ("sudo / privilege escalation", re.compile(r'\bsudo\b|\bsu\b\s')),
     ("background/detach (&)", re.compile(r'&\s*$')),
     ("write flag on normally-read tool", re.compile(r'\bgit\b[^|;&]*\b(push|reset\s+--hard|clean\s+-\S*f)')),
+    # v1.23.88: rg runs the program given to --pre on every searched file.
+    ("rg preprocessor runs a program (--pre)", re.compile(r'\brg\b[^|;&]*\s--pre(-glob)?\b')),
     # mv touching a system dir, /tmp, or /dev (incl. /dev/null = destroy).
     # Match a system path ANYWHERE in the mv command: moving INTO them
     # (overwrite system file) and OUT of them (removing a system file) are
@@ -207,6 +209,16 @@ _GIT_WRITE_FLAGS: frozenset[str] = frozenset({
     "--force", "-f",
 })
 
+_GIT_EXEC_WRITE_FLAGS: frozenset[str] = frozenset({
+    "--output", "--ext-diff", "--open-files-in-pager",
+})
+# With one of these, 'git tag' / 'git branch' only list (names are patterns).
+_GIT_LIST_FLAGS: frozenset[str] = frozenset({
+    "-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv",
+    "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+    "--format", "--sort", "--show-current",
+})
+
 # sed: -n makes it a print-only pipeline (no in-place edits, no writes).
 # ALLOW only when -n is present AND no -i / --in-place (the mutating flag).
 _SED_INPLACE_FLAGS: frozenset[str] = frozenset({"-i", "--in-place"})
@@ -291,40 +303,193 @@ def _git_verdict(args) -> "Verdict":
         return Verdict.CONSENT
     if subcmd not in _GIT_READONLY_SUB:
         return Verdict.CONSENT
+    rest = args[subcmd_idx + 1:]
     # Write-mutating flags matter ONLY after the sub-command
     # (git branch -D main is a write; pre-command -C/-c were handled above).
-    for t in args[subcmd_idx + 1:]:
+    for t in rest:
         if t in _GIT_WRITE_FLAGS:
             return Verdict.CONSENT
+        # v1.23.88: --output writes a file, --ext-diff runs the external diff
+        # program, -O / --open-files-in-pager (git grep) runs a program.
+        base = t.split('=', 1)[0]
+        if base in _GIT_EXEC_WRITE_FLAGS or (subcmd == "grep" and t.startswith("-O")):
+            return Verdict.CONSENT
+    # v1.23.88: sub-commands that are read-only only in some forms.
+    words = [t for t in rest if not t.startswith('-')]
+    if subcmd == "stash" and (not words or words[0] not in ("list", "show")):
+        return Verdict.CONSENT          # bare stash = push; pop/drop/clear write
+    if subcmd == "remote" and words and words[0] not in ("show", "get-url"):
+        return Verdict.CONSENT          # add/remove/rename/set-url write
+    if subcmd in ("tag", "branch") and words and not any(
+            t in _GIT_LIST_FLAGS or t.split('=', 1)[0] in _GIT_LIST_FLAGS for t in rest):
+        return Verdict.CONSENT          # 'git tag v1' / 'git branch x' create
     return Verdict.ALLOW
 
 
+# v1.23.88: a sed script runs without approval only when every command in it
+# is a read-only one: addresses + p P = l q Q d D n N h H g G x z, braces,
+# and s/// with print-only flags. Anything else (e, w, W, r, R, the e/w
+# flags of s///, a, i, c, y, labels and branches) needs approval: GNU sed's
+# e runs a shell command and w/W/r/R touch files.
+_SED_SAFE_CMD = re.compile(
+    r"\s*(?:"
+    + r"(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/[IM]*)"
+    + r"(?:\s*,\s*(?:(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/[IM]*)|[+~]\d+))?"
+    + r")?\s*!?\s*(?:"
+    + r"[pPlDdnNhHgGxz=]|[qQ]\s*\d*|\{"
+    + r"|s([^\\\n\s])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiImM0-9]*"
+    + r")\s*")
+_SED_SEP = re.compile(r"[\s;}]*")
+
+
+def _sed_script_is_readonly(script: str) -> bool:
+    pos, n = 0, len(script)
+    while True:
+        pos = _SED_SEP.match(script, pos).end()
+        if pos >= n:
+            return True
+        m = _SED_SAFE_CMD.match(script, pos)
+        if not m or m.end() == pos:
+            return False
+        pos = m.end()
+
+
+_SED_LONG_OK = frozenset({"--quiet", "--silent", "--regexp-extended", "--separate",
+                          "--null-data", "--zero-terminated", "--posix", "--debug",
+                          "--sandbox", "--unbuffered", "--line-length", "--follow-symlinks"})
+
+
 def _sed_verdict(args) -> "Verdict":
-    """Classify a sed call. ALLOW only when explicit -n (silent/print mode)
-    is present AND there is no -i/--in-place flag. Anything else stays
-    CONSENT (writes, in-place edits, unclear intent)."""
+    """Classify a sed call. ALLOW only with -n (print mode), no -i / -f, and
+    every script read-only (_sed_script_is_readonly). Anything else, or
+    anything unclear, is CONSENT."""
     has_n = False
-    for t in args:
-        if t in _SED_INPLACE_FLAGS or t.startswith('-i') and t != '-i':
-            # -iEXT (like -i.bak) also in-place
+    scripts: list[str] = []
+    explicit = False          # a script came from -e / --expression
+    positional: list[str] = []
+    i, n = 0, len(args)
+    while i < n:
+        t = args[i]
+        if t == "--":
+            positional.extend(args[i + 1:])
+            break
+        if t.startswith("--"):
+            base, eq, val = t.partition("=")
+            if base == "--expression":
+                if eq:
+                    scripts.append(val)
+                elif i + 1 < n:
+                    scripts.append(args[i + 1]); i += 1
+                else:
+                    return Verdict.CONSENT
+                explicit = True
+            elif base in ("--quiet", "--silent"):
+                has_n = True
+            elif base not in _SED_LONG_OK:
+                return Verdict.CONSENT     # --in-place, --file, unknown
+            i += 1
+            continue
+        if t.startswith("-") and len(t) > 1:
+            k = 1
+            while k < len(t):
+                ch = t[k]
+                if ch in "if":
+                    return Verdict.CONSENT     # in-place edit / script file
+                if ch == "n":
+                    has_n = True
+                elif ch == "e":
+                    rest = t[k + 1:]
+                    if rest:
+                        scripts.append(rest)
+                    elif i + 1 < n:
+                        scripts.append(args[i + 1]); i += 1
+                    else:
+                        return Verdict.CONSENT
+                    explicit = True
+                    break
+                elif ch == "l":
+                    if not t[k + 1:]:
+                        i += 1             # -l N takes a value
+                    break
+                elif ch not in "Esruz":
+                    return Verdict.CONSENT
+                k += 1
+            i += 1
+            continue
+        positional.append(t)
+        i += 1
+    if not explicit:
+        if not positional:
             return Verdict.CONSENT
-        if t == '-n' or (t.startswith('-') and 'n' in t[1:] and not t.startswith('--')):
-            # -n alone, or combined flags like -sn / -En
-            has_n = True
-    return Verdict.ALLOW if has_n else Verdict.CONSENT
+        scripts.append(positional[0])
+    if not has_n:
+        return Verdict.CONSENT
+    if all(_sed_script_is_readonly(sc) for sc in scripts):
+        return Verdict.ALLOW
+    return Verdict.CONSENT
+
+
+# v1.23.88: an awk program runs without approval only when it cannot run a
+# command or write a file: no pipe (| other than ||), no system(), no
+# getline, no print/printf redirect (> or >>), no @load/@include.
+_AWK_UNSAFE_PROG = re.compile(
+    r"\bsystem\b|\bgetline\b|@\s*(?:load|include|namespace)|\bprintf?\b[^;{}\n]*>")
+_AWK_VALUE_FLAGS = frozenset({"-v", "-F"})
 
 
 def _awk_verdict(args) -> "Verdict":
-    """Classify an awk call. ALLOW when no unsafe flag (-i inline edit,
-    -f script file) is present. The awk-system() danger regex still runs
-    independently and can HARD_DENY a system() call regardless."""
-    for t in args:
-        if t in _AWK_UNSAFE_FLAGS:
-            return Verdict.CONSENT
-        # combined short flags like -if
-        if t.startswith('-') and not t.startswith('--') and len(t) > 1:
-            if 'i' in t[1:] or 'f' in t[1:]:
+    """Classify an awk call. ALLOW only when no flag loads code or edits in
+    place (-f, -i, -E, -l, unknown long flags) and the program text cannot
+    run a command or write a file (_AWK_UNSAFE_PROG, any single |)."""
+    programs: list[str] = []
+    explicit = False
+    positional: list[str] = []
+    i, n = 0, len(args)
+    while i < n:
+        t = args[i]
+        if t == "--":
+            positional.extend(args[i + 1:])
+            break
+        if t.startswith("--"):
+            base, eq, val = t.partition("=")
+            if base == "--source":
+                if eq:
+                    programs.append(val)
+                elif i + 1 < n:
+                    programs.append(args[i + 1]); i += 1
+                explicit = True
+            elif base in ("--assign", "--field-separator"):
+                if not eq:
+                    i += 1
+            elif base not in ("--posix", "--traditional", "--re-interval",
+                              "--characters-as-bytes", "--sandbox", "--use-lc-numeric"):
                 return Verdict.CONSENT
+            i += 1
+            continue
+        if t.startswith("-") and len(t) > 1:
+            flag = t[:2]
+            if flag in _AWK_VALUE_FLAGS:
+                if len(t) == 2:
+                    i += 1
+            elif flag == "-e":
+                if len(t) > 2:
+                    programs.append(t[2:])
+                elif i + 1 < n:
+                    programs.append(args[i + 1]); i += 1
+                explicit = True
+            elif t not in ("-b", "-c", "-P", "-r", "-S", "-N", "-O"):
+                return Verdict.CONSENT     # -f -i -E -l and anything unknown
+            i += 1
+            continue
+        positional.append(t)
+        i += 1
+    if not explicit:
+        if not positional:
+            return Verdict.CONSENT
+        programs.append(positional[0])
+    for prog in programs:
+        if "|" in prog.replace("||", "") or _AWK_UNSAFE_PROG.search(prog):
+            return Verdict.CONSENT
     return Verdict.ALLOW
 
 
@@ -368,16 +533,27 @@ _GT, _LT = chr(62), chr(60)
 _SQ, _DQ, _BSL = chr(39), chr(34), chr(92)
 _SEPARATORS = frozenset({_SEMI, _PIPE, _AMP})
 
+_NL = chr(10)
+# Here-document operator: << (not <<< here-string), optional '-', optional
+# blanks, then the delimiter word (bare, or quoted with ' or ").
+_HEREDOC = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z0-9_.+-]+))")
+
+
 def _split_segments(command):
-    """Quote-aware command splitter. Splits on the statement separator
-    and the pipe / amp separators when UNQUOTED, but never inside quotes
-    nor when the amp forms a file-descriptor redirect (an fd redirect).
+    """Quote-aware command splitter. Splits on the statement separator,
+    the pipe / amp separators and (v1.23.88) the newline when UNQUOTED,
+    but never inside quotes nor when the amp forms a file-descriptor
+    redirect (an fd redirect). /bin/sh runs each line as its own command,
+    so a line is a segment like any other.
+    Here-document bodies (<<WORD ... WORD) are data, not commands: they are
+    skipped up to the delimiter line and are not segments.
     Redirects are kept in each segment so danger-signals still fire.
-    Returns a list of segment strings, or None on an unterminated quote
-    (caller treats None as fail-closed)."""
+    Returns a list of segment strings, or None on an unterminated quote or
+    here-document (caller treats None as fail-closed)."""
     segs = []
     buf = []
     quote = None
+    heredocs = []      # pending (delimiter, strip_tabs) on the current line
     i = 0
     n = len(command)
     while i != n:
@@ -398,6 +574,39 @@ def _split_segments(command):
             buf.append(command[i + 1])
             i = i + 2
             continue
+        if c == _LT:
+            if command.startswith(_LT * 3, i):      # <<< here-string: plain data
+                buf.append(_LT * 3)
+                i = i + 3
+                continue
+            m = _HEREDOC.match(command, i)
+            if m:
+                word = m.group(2) if m.group(2) is not None else (
+                    m.group(3) if m.group(3) is not None else m.group(4))
+                if not word:
+                    return None
+                heredocs.append((word, bool(m.group(1))))
+                buf.append(m.group(0))
+                i = m.end()
+                continue
+        if c == _NL:
+            seg = ''.join(buf).strip()
+            if seg:
+                segs.append(seg)
+            buf = []
+            i = i + 1
+            # skip each pending here-document body, delimiter line included
+            for word, strip_tabs in heredocs:
+                while True:
+                    if i >= n:
+                        return None          # body never closed: fail closed
+                    end = command.find(_NL, i)
+                    line = command[i:] if end == -1 else command[i:end]
+                    i = n if end == -1 else end + 1
+                    if (line.lstrip(chr(9)) if strip_tabs else line) == word:
+                        break
+            heredocs = []
+            continue
         if c in _SEPARATORS:
             prev = command[i - 1] if i != 0 else ''
             nxt = command[i + 1] if i + 1 != n else ''
@@ -415,7 +624,7 @@ def _split_segments(command):
             continue
         buf.append(c)
         i = i + 1
-    if quote is not None:
+    if quote is not None or heredocs:
         return None
     seg = ''.join(buf).strip()
     if seg:
@@ -709,6 +918,69 @@ def analyze(
     return Analysis(verdict, reason, candidates=candidates, segments=seg_dump)
 
 
+# v1.23.88: `syne cli` runs commands that need a terminal (sudo, ssh, su,
+# passwd) through a PTY. They are still guarded: the interactive binary
+# itself is CONSENT (the person at the terminal answers its prompt; ssh runs
+# on another host), the command given to sudo is analyzed like any other,
+# and every other segment of the line too.
+_INTERACTIVE_BINS: frozenset[str] = frozenset({"ssh", "su", "passwd"})
+_SUDO_VALUE_FLAGS: frozenset[str] = frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T"})
+
+
+def analyze_interactive(command: str, extra_allow=None, extra_deny_bins=None,
+                        extra_deny_patterns=None) -> Analysis:
+    """analyze() for the CLI PTY path. Never weaker than analyze() on the
+    parts it can judge; sudo/ssh/su/passwd become CONSENT instead of
+    unknown-binary HARD_DENY."""
+    kw = dict(extra_allow=extra_allow, extra_deny_bins=extra_deny_bins,
+              extra_deny_patterns=extra_deny_patterns)
+    if not command or not isinstance(command, str) or not command.strip():
+        return Analysis(Verdict.HARD_DENY, "empty command")
+    if _SUBSTITUTION.search(command):
+        return Analysis(Verdict.HARD_DENY, "fail-closed: command/process substitution present",
+                        segments=[_normalize(command)])
+    haram = _check_haram(_normalize(command))
+    if haram:
+        return Analysis(Verdict.HARD_DENY, f"forbidden: {haram}", segments=[_normalize(command)])
+    segs = _split_segments(command)
+    if not segs:
+        return Analysis(Verdict.HARD_DENY, "fail-closed: unparseable command")
+    verdict, reasons, candidates = Verdict.ALLOW, [], []
+    for seg in segs:
+        binary = _first_binary(seg)
+        if binary == "sudo" or binary in _INTERACTIVE_BINS:
+            # The segment as a whole is still checked: a runtime-denylisted
+            # binary or pattern, or a forbidden form, stays HARD_DENY. Only
+            # the "unknown binary" verdict of the interactive binary itself
+            # is lifted to CONSENT.
+            whole = analyze(seg, **kw)
+            if whole.verdict == Verdict.HARD_DENY and whole.candidates != [binary]:
+                verdict = Verdict.HARD_DENY
+                reasons.append(whole.reason)
+                continue
+            verdict = _stricter(verdict, Verdict.CONSENT)
+            reasons.append(f"interactive '{binary}' [{_normalize(seg)}]")
+            if binary in _INTERACTIVE_BINS:
+                continue
+            args = _args_after_binary(seg) or []
+            k = 0
+            while k < len(args) and args[k].startswith("-"):
+                if args[k] == "--":
+                    k += 1
+                    break
+                k += 2 if args[k] in _SUDO_VALUE_FLAGS else 1
+            if k >= len(args):                # sudo -i / -s / -v: a session
+                continue
+            sub = analyze(shlex.join(args[k:]), **kw)
+        else:
+            sub = analyze(seg, **kw)
+        verdict = _stricter(verdict, sub.verdict)
+        reasons.append(sub.reason)
+        candidates.extend(c for c in sub.candidates if c not in candidates)
+    return Analysis(verdict, "; ".join(reasons), candidates=candidates,
+                    segments=[_normalize(sg) for sg in segs])
+
+
 def describe_policy() -> str:
     """Readable summary of the hardcoded policy, generated from the tables
     above so it can never drift from the code. Runtime DB allowlist/denylist
@@ -732,11 +1004,15 @@ def describe_policy() -> str:
         "call with dry_run=true "
         "to check an exact command before claiming it can or cannot run.\n"
         f"- Runs without approval: {allow}; git read-only ({git_ro}); "
-        f"sed -n without -i; awk without -i/-f; {pip_bins} read-only ({pip_ro}); "
+        "sed -n whose script only prints (no e/w/W/r/R, no s///e or s///w, "
+        "no -i/-f); awk whose program has no pipe, system(), getline or "
+        f"print redirect (no -f/-i); {pip_bins} read-only ({pip_ro}); "
         f"{interp} only with {vh}.\n"
         f"- Needs owner approval: {consent}; {interp} running code (-c, -m, "
         f"script); other {pip_bins}/git/sed/awk forms; any allowed command "
         f"with a danger signal ({danger}).\n"
+        "- Every line of a multi-line command is checked on its own; "
+        "here-document bodies are data.\n"
         "- Hard-denied, never runs: unknown binaries, $()/backtick "
         f"substitution, unparseable quoting, and: {haram}."
     )

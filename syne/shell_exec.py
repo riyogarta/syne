@@ -245,6 +245,19 @@ async def _spawn(command, cwd, timeout, output_max, redact_fn) -> ShellResult:
         return ShellResult(Outcome.RAN, output=f"Error: {e}")
 
 
+async def check_interactive(command: str, *, db_pool=None):
+    """v1.23.88: guard verdict for a command `syne cli` runs through a PTY
+    (sudo/ssh/su/passwd), with the runtime allowlist/denylist. Fail-closed."""
+    from .shell_guard import Analysis, analyze_interactive
+    try:
+        extra = await _load_runtime_allowlist(db_pool)
+        deny_bins, deny_pats = await _load_runtime_denylist(db_pool)
+        return analyze_interactive(command, extra_allow=extra,
+                                   extra_deny_bins=deny_bins, extra_deny_patterns=deny_pats)
+    except Exception as e:
+        return Analysis(Verdict.HARD_DENY, f"guard error (fail-closed): {e}")
+
+
 async def check_shell(command: str, *, db_pool=None, consent_enabled: bool = True) -> str:
     """Dry run: classify a command exactly like run_shell() does for an
     untrusted source (runtime allowlist/denylist included) WITHOUT spawning,
