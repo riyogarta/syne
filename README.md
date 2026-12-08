@@ -851,7 +851,7 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 | `/models` | Manage LLM models (thinking, reasoning, context, params) | Owner |
 | `/embedding` | Manage embedding models | Owner |
 | `/evaluator` | Manage evaluator model | Owner |
-| `/vision` | Manage vision provider (for OCR / image analysis) | Owner |
+| `/vision` | Manage vision provider (for OCR / image analysis). Any /models entry with driver vertex, openai_compat, ollama or anthropic (Claude reads the image itself). Picking the chat model itself sends images to it directly | Owner |
 | `/imagegen` | Manage image generation provider | Owner |
 | `/checker` | Rule checker: off, default model, evaluator, or any /models entry (incl. Ollama); `timeout <sec>` | Owner |
 | `/guard` | Memory guard: on/off and the model that judges drafts (any /models entry, incl. Ollama) | Owner |

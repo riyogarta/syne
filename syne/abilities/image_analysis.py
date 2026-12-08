@@ -212,6 +212,10 @@ class ImageAnalysisAbility(Ability):
                 disable_thinking=not thinking_budget,
             )
 
+        if driver == "anthropic":
+            # v1.23.98: Claude reads the image itself, through the chat driver.
+            return await self._call_anthropic(image_base64, mime_type, prompt, entry=entry)
+
         return {"success": False, "error": f"Model '{entry.get('label', model_key)}' (driver {driver}) is not supported for vision. Choose another in /vision."}
 
     async def _resolve_image(self, url: str, b64: str, default_mime: str) -> tuple[str, str]:
@@ -282,6 +286,26 @@ class ImageAnalysisAbility(Ability):
             return {"success": False, "error": "Unexpected Vertex response format"}
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    async def _call_anthropic(self, b64: str, mime: str, prompt: str, entry: dict) -> dict:
+        """v1.23.98: a Claude entry in /vision. The same driver as chat builds
+        the request (OAuth or API key, as the /models entry says)."""
+        from ..llm.drivers import create_provider
+        from ..llm.provider import ChatMessage
+        try:
+            provider = await create_provider(entry)
+            resp = await provider.chat(
+                [ChatMessage(role="user", content=prompt,
+                             metadata={"image": {"base64": b64, "mime_type": mime}})],
+                model=entry.get("model_id") or None,
+                temperature=0.4, max_tokens=8192, thinking_budget=0,
+            )
+        except Exception as e:
+            return {"success": False, "error": f"Claude: {type(e).__name__}: {e}"}
+        text = (resp.content or "").strip()
+        if not text:
+            return {"success": False, "error": f"Claude returned an empty answer (stop_reason={resp.stop_reason})"}
+        return {"success": True, "result": text}
 
     async def _resolve_model_entry(self, model_key: str) -> tuple[dict | None, str]:
         """Look up model_key in the /models registry → (entry, api_key)."""

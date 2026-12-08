@@ -3988,6 +3988,12 @@ class Conversation:
             # even though the pixels are literally one dict away.
             self._cached_input_data[input_type] = input_data
 
+            # v1.23.98: /vision set to the chat model itself -> the chat model
+            # reads the image natively; no second call through the ability.
+            if input_type in ("image", "images") and self._vision_is_chat_model():
+                logger.info(f"{spec['label']}: /vision model is the chat model, passed natively")
+                continue
+
             # Find a priority ability that handles this input type
             result_text = None
             for registered in self.abilities.list_enabled("owner"):
@@ -4089,6 +4095,20 @@ class Conversation:
         ".sql", ".c", ".h", ".cpp", ".go", ".rs", ".java", ".rb",
     )
     _TEXT_DOC_MAX = 200_000  # ~200 KB safety cap for inlining
+
+    def _vision_is_chat_model(self) -> bool:
+        """v1.23.98: True when /vision picks the same /models entry as the
+        chat model and that model reads images."""
+        try:
+            reg = self.abilities.get("image_analysis") if self.abilities else None
+            if not reg or not getattr(reg, "enabled", False):
+                return False
+            key = (reg.config or {}).get("model_key") or ""
+            chat = getattr(self.provider, "_chat", self.provider)
+            return (bool(key) and key == getattr(chat, "entry_key", "")
+                    and bool(self.provider.supports_vision))
+        except Exception:
+            return False
 
     def _inline_text_document(self, doc: dict) -> Optional[str]:
         """If a document is plain text, return its decoded content.
