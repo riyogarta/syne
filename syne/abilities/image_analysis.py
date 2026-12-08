@@ -294,12 +294,9 @@ class ImageAnalysisAbility(Ability):
         from ..llm.provider import ChatMessage
         label = entry.get("label") or entry.get("key") or "model"
         try:
+            # v1.23.100: no pre-check on supports_vision. The image is sent;
+            # if the model cannot read it, its own API error is shown.
             provider = await create_provider(entry)
-            if not provider.supports_vision:
-                return {"success": False, "error": (
-                    f"Model '{label}' (driver {entry.get('driver', '')}) cannot read "
-                    "images. Choose another in /vision."
-                )}
             resp = await provider.chat(
                 [ChatMessage(role="user", content=prompt,
                              metadata={"image": {"base64": b64, "mime_type": mime}})],

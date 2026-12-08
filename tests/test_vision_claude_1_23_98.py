@@ -44,17 +44,19 @@ def test_any_driver_goes_through_chat_driver(monkeypatch, driver):
     assert seen["model"] == "m-x" and seen["kw"]["thinking_budget"] == 0
 
 
-def test_model_without_vision_is_refused(monkeypatch):
+def test_model_flagged_without_vision_is_still_sent(monkeypatch):
+    """v1.23.100: no pre-check; the model's own error is shown."""
     class _P:
         supports_vision = False
 
         async def chat(self, *a, **kw):
-            raise AssertionError("must not be called")
+            raise RuntimeError("400 image input not supported")
 
     _patch(monkeypatch, _P(), {"key": "k", "label": "Txt", "driver": "together"})
     out = asyncio.run(ia.ImageAnalysisAbility().execute(
         {"image_base64": "QUJD", "prompt": "p"}, {"config": {"model_key": "k"}}))
-    assert out["success"] is False and "cannot read images" in out["error"]
+    assert out["success"] is False
+    assert "image input not supported" in out["error"]
 
 
 def test_empty_answer_is_an_error(monkeypatch):
