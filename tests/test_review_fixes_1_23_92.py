@@ -118,3 +118,45 @@ def test_voice_forward_is_untrusted():
     det = Conversation._detect_untrusted
     assert det("x", {"audio": {"forwarded": True}}) is True
     assert det("x", {"audio": {"forwarded": False}}) is False
+
+
+def test_local_bin_not_trusted_but_symlink_to_venv_is(tmp_path):
+    """v1.23.95: ~/.local/bin is writable by the syne user; a symlink there
+    to a program in a trusted dir still counts as that program."""
+    import os
+    import sys
+    from syne.shell_guard import Verdict, analyze
+    venv_bin = os.path.dirname(sys.executable)
+    target = os.path.join(venv_bin, os.path.basename(sys.executable))
+    link = tmp_path / "syne"
+    link.symlink_to(target)
+    (tmp_path / "ls").write_text("")
+    allow = ["syne status"]
+    assert analyze(f"{link} status", extra_allow=allow).verdict == Verdict.ALLOW
+    assert analyze(f"{tmp_path}/ls", extra_allow=allow).verdict == Verdict.HARD_DENY
+    assert analyze("$HOME/x").verdict == Verdict.HARD_DENY
+    assert analyze("${HOME}/x").verdict == Verdict.HARD_DENY
+
+
+def test_rejected_candidate_stays_rejected():
+    import syne.shell_exec as SE
+    seen = {}
+
+    class Conn:
+        async def execute(self, sql, *a):
+            seen["sql"] = sql
+
+    class Pool:
+        def acquire(self):
+            pool = self
+
+            class Ctx:
+                async def __aenter__(self):
+                    return Conn()
+
+                async def __aexit__(self, *e):
+                    return False
+            return Ctx()
+
+    asyncio.run(SE._record_candidates(Pool(), ["foo"], "foo x", "test"))
+    assert "WHEN shell_allowlist_candidates.status = 'rejected'" in seen["sql"]

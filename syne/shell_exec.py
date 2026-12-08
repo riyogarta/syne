@@ -109,7 +109,10 @@ async def _record_candidates(db_pool, candidates: list[str], sample: str, contex
                          SET seen_count = shell_allowlist_candidates.seen_count + 1,
                              last_seen_at = now(),
                              sample_command = EXCLUDED.sample_command,
-                             status = 'pending'""",
+                             -- v1.23.95: a candidate the owner rejected
+                             -- stays rejected; others show up again
+                             status = CASE WHEN shell_allowlist_candidates.status = 'rejected'
+                                           THEN 'rejected' ELSE 'pending' END""",
                     b, sample[:500], (context or "")[:200],
                 )
     except Exception as e:

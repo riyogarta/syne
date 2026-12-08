@@ -919,13 +919,15 @@ def _check_haram(text: str) -> Optional[str]:
 
 # v1.23.93: a binary given with a path runs the file at that path, so the
 # name alone is not enough: only these directories count as the real
-# program (system dirs, Syne's own venv, the user's ~/.local/bin).
+# program (system dirs and Syne's own venv). v1.23.95: ~/.local/bin is no
+# longer trusted (the syne user can write there); its 'syne' symlink still
+# passes because the file it points to is in the venv.
 _TRUSTED_BIN_DIRS: frozenset[str] = frozenset(
     os.path.realpath(d) for d in (
         "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin",
         os.path.dirname(sys.executable or "/usr/bin/python3"),
-        os.path.expanduser("~/.local/bin"),
     ))
+_HOME_VAR = re.compile(r"^(?:\$HOME|\$\{HOME\})(?=/)")
 
 
 def _first_token(segment: str) -> Optional[str]:
@@ -946,10 +948,14 @@ def _path_untrusted(segment: str) -> bool:
     tok = _first_token(segment)
     if not tok or "/" not in tok:
         return False
-    d = os.path.dirname(os.path.expanduser(tok))
-    if not os.path.isabs(d):
+    # $HOME/x is read like ~/x (v1.23.95: it was always denied, ~ was not)
+    path = os.path.expanduser(_HOME_VAR.sub("~", tok))
+    if not os.path.isabs(path):
         return True
-    return os.path.realpath(d) not in _TRUSTED_BIN_DIRS
+    if os.path.realpath(os.path.dirname(path)) in _TRUSTED_BIN_DIRS:
+        return False
+    # a symlink to a trusted program (~/.local/bin/syne -> venv) is that program
+    return os.path.dirname(os.path.realpath(path)) not in _TRUSTED_BIN_DIRS
 
 
 def _first_binary(segment: str) -> Optional[str]:
