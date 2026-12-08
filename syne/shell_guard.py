@@ -32,8 +32,10 @@ run_shell() later. The runtime allowlist (DB table) is injected via the
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import sys
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Iterable, Optional
@@ -915,6 +917,41 @@ def _check_haram(text: str) -> Optional[str]:
     return None
 
 
+# v1.23.93: a binary given with a path runs the file at that path, so the
+# name alone is not enough: only these directories count as the real
+# program (system dirs, Syne's own venv, the user's ~/.local/bin).
+_TRUSTED_BIN_DIRS: frozenset[str] = frozenset(
+    os.path.realpath(d) for d in (
+        "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin",
+        os.path.dirname(sys.executable or "/usr/bin/python3"),
+        os.path.expanduser("~/.local/bin"),
+    ))
+
+
+def _first_token(segment: str) -> Optional[str]:
+    """The leading command word of a segment as written (after VAR=value)."""
+    try:
+        tokens = shlex.split(segment, comments=False, posix=True)
+    except ValueError:
+        return None
+    idx = 0
+    while idx < len(tokens) and re.fullmatch(r'[A-Za-z_]\w*=.*', tokens[idx]):
+        idx += 1
+    return tokens[idx] if idx < len(tokens) else None
+
+
+def _path_untrusted(segment: str) -> bool:
+    """The command word has a path outside _TRUSTED_BIN_DIRS (./x, /tmp/x,
+    a relative dir/x): the file there is not the allowlisted program."""
+    tok = _first_token(segment)
+    if not tok or "/" not in tok:
+        return False
+    d = os.path.dirname(os.path.expanduser(tok))
+    if not os.path.isabs(d):
+        return True
+    return os.path.realpath(d) not in _TRUSTED_BIN_DIRS
+
+
 def _first_binary(segment: str) -> Optional[str]:
     """Extract the leading binary name of a segment via shlex. Returns None on
     tokenize failure (caller treats None as fail-closed). Strips a leading
@@ -954,6 +991,26 @@ def parse_allow_entry(entry) -> Optional[tuple]:
     if not binary:
         return None
     return binary, tuple(toks[1:])
+
+
+def allow_entry_note(entry) -> str:
+    """'' when a runtime allowlist entry changes what can run, else why it
+    does not (v1.23.93): the binary already runs freely, or it has its own
+    rules (git/sed/awk/rg/pip, interpreters, consent tier) that an entry
+    never overrides."""
+    parsed = parse_allow_entry(entry)
+    if parsed is None:
+        return "not a valid entry"
+    binary, args = parsed
+    if binary in _PIP_BINS or binary in ("git", "sed", "awk", "rg"):
+        return (f"'{binary}' has its own built-in rules (read-only forms run, the rest "
+                "needs approval); an allowlist entry does not change them")
+    if binary in _INTERPRETERS or binary in _DEFAULT_CONSENT:
+        return (f"'{binary}' always needs approval (it can run code or reach the "
+                "network); an allowlist entry does not change that")
+    if args and binary in DEFAULT_ALLOWLIST:
+        return f"every '{binary}' command already runs; the arguments add nothing"
+    return ""
 
 
 def normalize_allow_entry(entry) -> Optional[str]:
@@ -1142,6 +1199,17 @@ def analyze(
             reasons.append(f"denylist binary '{binary}' [{seg_norm}]")
             continue
 
+        # v1.23.93: './syne', '/tmp/rg' are files of the same name, not the
+        # allowlisted programs. Interpreters and consent-tier binaries already
+        # need approval whatever the path, so they keep their rules.
+        _untrusted = _path_untrusted(seg)
+        if _untrusted and binary not in _INTERPRETERS and (
+                binary not in _DEFAULT_CONSENT or binary in ("git", "sed", "awk")):
+            verdict = _stricter(verdict, Verdict.HARD_DENY)
+            reasons.append(f"'{_first_token(seg)}' is outside the system/venv bin "
+                           f"directories; call '{binary}' by name [{seg_norm}]")
+            continue
+
         # ── interpreters: arbitrary code execution. Only pure version/help
         #    flags are inert; -c, -m, a script, stdin, or a bare REPL are all
         #    HARD_DENY. Runs BEFORE the allowlist check so a stray runtime
@@ -1152,7 +1220,7 @@ def analyze(
                 verdict = _stricter(verdict, Verdict.HARD_DENY)
                 reasons.append(f"fail-closed: unparseable interpreter segment [{seg_norm}]")
                 continue
-            if iargs and all(a in _VERSION_HELP_FLAGS for a in iargs):
+            if iargs and not _untrusted and all(a in _VERSION_HELP_FLAGS for a in iargs):
                 reasons.append(f"interpreter '{binary}' version/help only [{seg_norm}]")
                 continue
             verdict = _stricter(verdict, Verdict.CONSENT)
@@ -1241,6 +1309,8 @@ def analyze(
             verdict = _stricter(verdict, Verdict.HARD_DENY)
             _allowed = ", ".join("'" + " ".join((binary,) + p) + "'" for p in prefixes[binary])
             reasons.append(f"'{binary}' is allowlisted only as {_allowed} [{seg_norm}]")
+            if binary not in candidates:
+                candidates.append(binary)   # v1.23.93: the owner sees the attempt
         elif not known:
             # DEFAULT-DENY: unknown binary never runs, regardless of danger.
             verdict = _stricter(verdict, Verdict.HARD_DENY)

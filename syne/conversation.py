@@ -428,6 +428,8 @@ class Conversation:
         audio = meta.get("audio")
         if isinstance(audio, dict) and audio.get("from_reply") and not audio.get("own_voice"):
             return True
+        if isinstance(audio, dict) and audio.get("forwarded"):
+            return True     # v1.23.93: a forwarded voice note sent directly
         import re as _re
         if _re.search(r'https?://|www\.', user_message or '', _re.IGNORECASE):
             return True

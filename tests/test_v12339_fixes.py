@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 async def test_unlinked_only_when_a_name_is_shared():
     fam = lambda pf, pid, name: _u(pf, pid, name, access="family")
     c = _C([RIYO, YULI], [OWNER_TG, OWNER_WA, CLI,
-                          fam("whatsapp", "628111681524", "Yuli WA"),    # listed
+                          fam("whatsapp", "620000000002", "Yuli WA"),    # listed
                           fam("discord", "77", "Bunli"),                 # like Yuli
                           fam("telegram", "88", "Budi"),                 # nobody else
                           fam("whatsapp", "6281", "Budi"),               # like the Budi above

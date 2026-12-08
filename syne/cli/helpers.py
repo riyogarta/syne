@@ -823,7 +823,9 @@ def _split_sql_statements(schema: str) -> list[str]:
             in_block = True
         current.append(line)
         if in_block:
-            if stripped.endswith("$$;") or stripped == "$$;" or stripped.endswith("$$ LANGUAGE plpgsql;"):
+            if stripped.endswith("$$;") or re.match(
+                    r"^\$\$\s+LANGUAGE\s+\w+(\s+(STABLE|IMMUTABLE|VOLATILE))?\s*;$",
+                    stripped, re.IGNORECASE):
                 statements.append("\n".join(current))
                 current = []
                 in_block = False

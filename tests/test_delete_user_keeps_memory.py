@@ -163,5 +163,5 @@ def test_dm_recognised_by_group_predicate_not_chat_id():
 async def test_dm_query_takes_only_user_id(monkeypatch):
     conn = _Conn()
     monkeypatch.setattr(M, "get_connection", lambda: _CM(conn))
-    await M.delete_user_preview("discord", "652096670653218826")
+    await M.delete_user_preview("discord", "100000000000000004")
     assert conn.dm_args == (7,)

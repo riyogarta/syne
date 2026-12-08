@@ -34,3 +34,87 @@ def test_target_cache_not_kept_after_failed_read(monkeypatch):
     assert out == []
     assert K._TARGET_CACHE.get("rules_ok") is False
     assert K._TARGET_CACHE["index"] is None   # nothing cached, next call retries
+
+
+def test_second_edit_stops_the_first_edit_turn():
+    """v1.23.93: two quick edits; the first edit's turn reaches
+    registration after the second edit came in and stops."""
+    from syne.communication.turns import EditMarks
+    m = EditMarks()
+
+    async def edit_turn(started, go):
+        m.mark("c", 5)
+        started.set()
+        await go.wait()
+        return m.replaced("c", 5, edited=True)
+
+    async def main():
+        s1, g1, s2, g2 = (asyncio.Event() for _ in range(4))
+        t1 = asyncio.ensure_future(edit_turn(s1, g1))
+        await s1.wait()
+        t2 = asyncio.ensure_future(edit_turn(s2, g2))
+        await s2.wait()
+        g1.set(); g2.set()
+        return await t1, await t2
+
+    first, second = asyncio.run(main())
+    assert first is True and second is False
+    assert m.replaced("c", 5, edited=False) is True
+
+
+def test_cloudflare_jsd_script_alone_is_not_a_challenge():
+    from syne.tools.fetch_url import _is_challenge_html as C
+    page = ("<html><body>Short page. Please verify you are human below."
+            "<script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script></body></html>")
+    assert C(page) is False
+
+
+def test_unverified_tag_after_cross_unit_range_and_list():
+    from syne.citation_check import mark_unverified as M, MARK
+    assert M("Lihat QS 2:300-3:5 ok", ["QS 2:300"]) == f"Lihat QS 2:300-3:5 {MARK} ok"
+    assert M("QS 2:300,301 ok", ["QS 2:300"]) == f"QS 2:300,301 {MARK} ok"
+    assert M("Lihat QS 2:30-35, juga QS 2:30.", ["QS 2:30"]) == f"Lihat QS 2:30-35, juga QS 2:30 {MARK}."
+
+
+def test_allow_entry_note():
+    from syne.shell_guard import allow_entry_note as N
+    assert N("syne memory kg-build") == "" and N("jq") == ""
+    assert "built-in rules" in N("git log")
+    assert "always needs approval" in N("curl x")
+    assert "already runs" in N("ls -la")
+
+
+@pytest.mark.parametrize("cmd", ["./syne memory kg-build", "/tmp/syne memory kg-build",
+                                 "/tmp/rg foo", "./git log", "bin/ls"])
+def test_path_binary_outside_bin_dirs_denied(cmd):
+    from syne.shell_guard import Verdict, analyze
+    assert analyze(cmd, extra_allow=["syne memory kg-build"]).verdict == Verdict.HARD_DENY
+
+
+def test_page_image_only_own_session(tmp_path, monkeypatch):
+    import syne.abilities.base as B
+    from syne.abilities.image_analysis import page_image_b64
+    monkeypatch.setattr(B, "_get_workspace_root", lambda: str(tmp_path))
+    d = tmp_path / "temp" / "pdfpages_s12_doc_1"
+    d.mkdir(parents=True)
+    (d / "page1.png").write_bytes(b"\x89PNG")
+    p = str(d / "page1.png")
+    assert page_image_b64(p, access_level="family", session_id=12)
+    assert page_image_b64(p, access_level="owner", session_id=99)
+    with pytest.raises(ValueError):
+        page_image_b64(p, access_level="family", session_id=13)
+
+
+def test_dry_run_reports_tainted_turn_and_subagent():
+    from syne.shell_exec import check_shell
+    out = asyncio.run(check_shell("ls", tainted=True, consent_enabled=True))
+    assert "waits for the owner's approval" in out
+    out = asyncio.run(check_shell("curl https://x", subagent=True))
+    assert "sub-agent" in out and "blocked" in out
+
+
+def test_voice_forward_is_untrusted():
+    from syne.conversation import Conversation
+    det = Conversation._detect_untrusted
+    assert det("x", {"audio": {"forwarded": True}}) is True
+    assert det("x", {"audio": {"forwarded": False}}) is False

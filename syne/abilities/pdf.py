@@ -40,6 +40,12 @@ def _now_ts() -> str:
     return time.strftime("%Y%m%d_%H%M%S")
 
 
+
+def _session_tag(context) -> str:
+    """Session id of the call, digits only ('0' when unknown)."""
+    sid = "".join(ch for ch in str((context or {}).get("session_id") or "") if ch.isdigit())
+    return sid or "0"
+
 def _safe_filename(name: str, default: str = "document") -> str:
     name = (name or "").strip() or default
     name = re.sub(r"[^a-zA-Z0-9._-]+", "_", name)
@@ -1119,7 +1125,15 @@ class PdfAbility(Ability):
                     return idx, None, f"timed out after {self._VISION_PAGE_TIMEOUT}s"
 
         tasks = [asyncio.ensure_future(_one(idx, mode, b64)) for idx, mode, b64 in rendered]
-        done, pending = await asyncio.wait(tasks, timeout=self._VISION_TOTAL_TIMEOUT)
+        try:
+            done, pending = await asyncio.wait(tasks, timeout=self._VISION_TOTAL_TIMEOUT)
+        except asyncio.CancelledError:
+            # v1.23.93: asyncio.wait does not cancel its tasks; a cancelled
+            # turn left up to 10 vision calls running (and billed).
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         for t in pending:
             t.cancel()
         if pending:
@@ -1393,7 +1407,10 @@ class PdfAbility(Ability):
                 try:
                     stem = _safe_filename(os.path.splitext(filename)[0]) or "pdf"
                     image_dir = os.path.join(
-                        _get_workspace_root(), "temp", f"pdfpages_{stem}_{_now_ts()}"
+                        _get_workspace_root(), "temp",
+                        # v1.23.93: the session is in the name, so only that
+                        # session (or the owner) can read the pages back.
+                        f"pdfpages_s{_session_tag(context)}_{stem}_{_now_ts()}"
                     )
                     os.makedirs(image_dir, exist_ok=True)
                 except Exception:

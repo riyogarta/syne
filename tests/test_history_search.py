@@ -16,8 +16,8 @@ from syne.tools import history as H
 # The handlers now refuse to run without a scope. The owner in a DM is the
 # unrestricted case, so the pre-existing shape tests keep their meaning.
 OWNER_DM = {
-    "access": "owner", "platform": "telegram", "chat_id": "3478983",
-    "is_group": False, "sender_pid": "3478983", "session_id": 1,
+    "access": "owner", "platform": "telegram", "chat_id": "1000001",
+    "is_group": False, "sender_pid": "1000001", "session_id": 1,
 }
 
 

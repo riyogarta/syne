@@ -1378,10 +1378,9 @@ class WhatsAppChannel:
 
         # Edit addressed to us: stop the turn of the old version.
         if edited_of:
+            self._edit_marks.mark(chat_jid, edited_of)
             if self._turns.cancel(chat_jid, edited_of):
                 logger.info("[whatsapp] edit of %s: cancelled the turn of its old version", edited_of)
-            else:
-                self._edit_marks.mark(chat_jid, edited_of)
 
         # Members: blocked check + auto-register.
         by_jid = await self._load_members()

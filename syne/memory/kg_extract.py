@@ -62,7 +62,9 @@ logger = logging.getLogger("syne.memory.kg_extract")
 # except the nodes of a link target: a name that is exactly one item joins
 # the existing node (resolve_ref). Core knows only 'chunk'; the node types of
 # the link targets and config kg.protected_entity_types (the owner's corpus,
-# v1.23.80) are added at runtime by reference_types().
+# v1.23.80) are added at runtime by reference_types(). v1.23.93: the SQL
+# that filters by them also adds kg_protected_types(), so a call before the
+# target cache is loaded (just after a restart) does not see only 'chunk'.
 REFERENCE_TYPES = ["chunk"]
 PROTECTED_TYPES_KEY = "kg.protected_entity_types"
 PROTECTED_TYPES_DESC = ("KG entity types never pruned when a memory is deleted and never "
@@ -563,7 +565,7 @@ async def resolve_entity(conn, name: str, etype: str, embed: Optional[Embedder],
             await link_accounts(conn, eid, getattr(key, "accounts", None) or ())
             return eid, "person"
     row = await conn.fetchrow(
-        "SELECT id FROM kg_entities WHERE norm_name = $1 AND entity_type <> ALL($2::text[]) "
+        "SELECT id FROM kg_entities WHERE norm_name = $1 AND entity_type <> ALL($2::text[] || kg_protected_types()) "
         "AND entity_type = $3 AND scope IS NOT DISTINCT FROM $4 ORDER BY id LIMIT 1",
         norm, reference_types(), etype, scope,
     )
@@ -1045,7 +1047,19 @@ async def sync_account_links(conn, groups) -> int:
     for key in {id(v): v for v in (groups or {}).values()}.values():
         for acc in getattr(key, "accounts", None) or ():
             owner_of[(str(acc[0]), _account_id(str(acc[0]), str(acc[1])))] = id(key)
-    rows = await conn.fetch("SELECT entity_id, platform, account_id FROM kg_entity_accounts")
+    # v1.23.93: a person whose names are all ambiguous is not in `groups`,
+    # but their accounts are still backed by the directory (their links
+    # used to be dropped on every worker cycle).
+    try:
+        people, _amb = await _people(conn)
+        for i, per in enumerate(people):
+            for acc in per.get("accounts") or ():
+                owner_of.setdefault(
+                    (str(acc[0]), _account_id(str(acc[0]), str(acc[1]))), ("person", i))
+    except Exception as e:
+        logger.debug(f"KG account sync: directory people unavailable: {e}")
+    rows = await conn.fetch(
+        "SELECT entity_id, platform, account_id, created_at FROM kg_entity_accounts")
     drop: list = []
     by_entity: dict = {}
     for r in rows:
@@ -1054,14 +1068,20 @@ async def sync_account_links(conn, groups) -> int:
         if who is None:
             drop.append(acc)
         else:
-            by_entity.setdefault(r["entity_id"], []).append((acc, who))
+            by_entity.setdefault(r["entity_id"], []).append((acc, who, r.get("created_at")))
     for links in by_entity.values():
         counts: dict = {}
-        for _, who in links:
+        first: dict = {}
+        for _, who, at in links:
             counts[who] = counts.get(who, 0) + 1
+            if at is not None and (who not in first or at < first[who]):
+                first[who] = at
         if len(counts) > 1:
-            keep = max(counts, key=lambda w: counts[w])
-            drop.extend(acc for acc, who in links if who != keep)
+            # Most links wins; on a tie the person linked first keeps the
+            # entity (v1.23.93: was decided by the SELECT's row order).
+            keep = max(counts, key=lambda w: (
+                counts[w], -(first[w].timestamp()) if w in first else float("-inf")))
+            drop.extend(acc for acc, who, _at in links if who != keep)
     if not drop:
         return 0
     await conn.execute(
@@ -1700,7 +1720,7 @@ async def reset_source(conn, source_type: str, source_id: int) -> int:
     if ents:
         await conn.execute(
             "DELETE FROM kg_entities e WHERE e.id = ANY($1::int[]) "
-            "AND COALESCE(e.entity_type, '') <> ALL($2::text[]) "
+            "AND COALESCE(e.entity_type, '') <> ALL($2::text[] || kg_protected_types()) "
             "AND NOT EXISTS (SELECT 1 FROM kg_relations r "
             "WHERE r.subject_id = e.id OR r.object_id = e.id)", ents, reference_types())
     return len(rows)
@@ -1967,7 +1987,7 @@ async def prepare_embeddings(extracted: dict, embed: Optional[Embedder],
                     continue
             hit = await conn.fetchval(
                 "SELECT 1 FROM kg_entities WHERE norm_name = $1 "
-                "AND entity_type <> ALL($2::text[]) AND entity_type = $3 "
+                "AND entity_type <> ALL($2::text[] || kg_protected_types()) AND entity_type = $3 "
                 "AND scope IS NOT DISTINCT FROM $4 LIMIT 1",
                 entity_norm(name, e["type"]), reference_types(), e["type"], scope)
             if not hit:

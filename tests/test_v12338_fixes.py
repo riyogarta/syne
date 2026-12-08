@@ -27,7 +27,7 @@ def _u(platform, pid, name, access="owner", display=None):
             "name": name, "display_name": display, "aliases": "{}"}
 
 
-OWNER_TG = _u("telegram", "3478983", "Riyogarta", display="Riyogarta Pratikto")
+OWNER_TG = _u("telegram", "1000001", "Riyogarta", display="Riyogarta Pratikto")
 OWNER_WA = _u("whatsapp", "628111681624", "Pak Riyo")
 CLI = _u("cli", "cli:syne", "syne")
 
@@ -60,7 +60,7 @@ async def test_directory_stored_as_a_string():
 async def test_multi_word_name_needs_every_word():
     G = "chat:telegram:-100"
     known = await K.known_people(_C([RIYO, AGHA_TG], [OWNER_TG],
-                                    groups={("telegram", "-100"): ["3478983", "41005565"]}))
+                                    groups={("telegram", "-100"): ["1000001", "10000003"]}))
     assert K.person_scope("Riyogarta Hadi", "person", G, known) == G
     assert K.person_scope("Hadi Riyogarta", "person", G, known) == G
     assert K.person_scope("Riyo Gamitra", "person", G, known) == G      # two people
@@ -75,7 +75,7 @@ async def test_owner_rows_join_entry_without_access_flag():
     plain = {k: v for k, v in RIYO.items() if k != "access"}
     g = await K.person_groups(_C([plain, YULI], [OWNER_TG, OWNER_WA, CLI]), fresh=True)
     assert g["riyo"].canon == "Riyo"
-    assert {("telegram", "3478983"), ("whatsapp", "628111681624")} <= g["riyo"].accounts
+    assert {("telegram", "1000001"), ("whatsapp", "628111681624")} <= g["riyo"].accounts
     assert "riyogarta pratikto" in g["riyo"]
     # no account of theirs in the directory: joined by a shared name
     g2 = await K.person_groups(_C([plain, YULI], [OWNER_WA]), fresh=True)
@@ -84,7 +84,7 @@ async def test_owner_rows_join_entry_without_access_flag():
 
 async def test_unlinked_accounts_listed():
     # v1.23.39: owner accounts and listed accounts are never reported
-    yuli_wa = _u("whatsapp", "628111681524", "Yuli WA", access="family")
+    yuli_wa = _u("whatsapp", "620000000002", "Yuli WA", access="family")
     assert await K.unlinked_accounts(_C([RIYO, YULI], [OWNER_TG, OWNER_WA, CLI, yuli_wa])) == []
 
 
@@ -125,7 +125,7 @@ async def test_unlinked_notice_sent_once(monkeypatch):
 async def test_speaker_known_by_account():
     g = await K.person_groups(_C([RIYO, YULI]), fresh=True)
     it = {"role": "user", "sender_platform": "whatsapp",
-          "sender_account": "628111681524@s.whatsapp.net"}
+          "sender_account": "620000000002@s.whatsapp.net"}
     assert K.speaker_person(it, g).canon == "Yuli"
     assert K.speaker_person({**it, "role": "assistant"}, g) is None
     assert K.speaker_person({**it, "sender_account": "62800"}, g) is None
@@ -138,7 +138,7 @@ async def test_speaker_known_by_account():
 # ── F: recall in a group skips family who are not members ────────────────
 
 class _RC:
-    def __init__(self, grp=True, members=("3478983",)):
+    def __init__(self, grp=True, members=("1000001",)):
         self.grp, self.members, self.calls = grp, members, []
 
     async def fetchrow(self, q, *a):
@@ -157,7 +157,7 @@ async def test_recall_skips_family_outside_the_group():
     c = _RC()
     people, ids = await R._outsiders(c, 7, pg)
     assert [p.canon for p in people] == ["Agha"] and ids == [99]
-    assert c.calls == [(["telegram"], ["41005565"])]
+    assert c.calls == [(["telegram"], ["10000003"])]
     assert R._key_in("gamitra", pg, people) == ()
     assert R._key_in("yahyo", pg, people) is pg["riyo"]
     assert await R._outsiders(_RC(grp=False), 7, pg) == ([], [])
@@ -231,8 +231,8 @@ async def test_person_entities_anchored_by_account():
         await M._m67_kg_entity_accounts(c)
         rows = await c.fetch("SELECT platform, account_id FROM kg_entity_accounts "
                              "WHERE entity_id = $1 ORDER BY 1", agha)
-        assert [tuple(r) for r in rows] == [("discord", "652096670653218826"),
-                                            ("telegram", "41005565")]
+        assert [tuple(r) for r in rows] == [("discord", "100000000000000004"),
+                                            ("telegram", "10000003")]
         await M._m67_kg_entity_accounts(c)                  # idempotent
         assert await c.fetchval("SELECT count(*) FROM kg_entity_accounts") == 2
 
@@ -246,7 +246,7 @@ async def test_person_entities_anchored_by_account():
         riyo, how = await K.resolve_entity(c, "Yahyo", "person", None, st, None)
         assert how == "person"
         assert await c.fetchval("SELECT entity_id FROM kg_entity_accounts WHERE "
-                                "platform = 'telegram' AND account_id = '3478983'") == riyo
+                                "platform = 'telegram' AND account_id = '1000001'") == riyo
         assert await K.resolve_entity(c, "Riyogarta", "person", None, st, None) == (riyo, "person")
 
         # one person's accounts on two entities: merged into the oldest
@@ -285,14 +285,14 @@ CREATE TABLE kg_extract_log (source_type TEXT, source_id INT, status TEXT, attem
     updated_at TIMESTAMPTZ);
 """)
         uid = await c.fetchval("INSERT INTO users (platform, platform_id, name) "
-                               "VALUES ('telegram', '3478983', 'Riyo') RETURNING id")
+                               "VALUES ('telegram', '1000001', 'Riyo') RETURNING id")
         dm = await c.fetchval("INSERT INTO sessions (user_id, platform, platform_chat_id) "
-                              "VALUES ($1, 'telegram', '3478983') RETURNING id", uid)
+                              "VALUES ($1, 'telegram', '1000001') RETURNING id", uid)
         grp = await c.fetchval("INSERT INTO sessions (user_id, platform, platform_chat_id) "
                                "VALUES ($1, 'telegram', '-100') RETURNING id", uid)
         await c.execute("INSERT INTO messages (session_id, role, content, metadata) VALUES "
                         "($1, 'user', 'halo dm', '{}'), "
-                        "($2, 'user', 'halo grup', '{\"sender_id\": \"41005565\"}'), "
+                        "($2, 'user', 'halo grup', '{\"sender_id\": \"10000003\"}'), "
                         "($2, 'assistant', 'jawab', '{}')", dm, grp)
         st = {"kg.extract_batch": 10, "kg.extract_max_attempts": 3,
               "kg.extract_skip_categories": [], "kg.extract_skip_scheduled": True}
@@ -300,8 +300,8 @@ CREATE TABLE kg_extract_log (source_type TEXT, source_id INT, status TEXT, attem
                                datetime.now(timezone.utc) - timedelta(days=1), st)
         got = [(r["content"], r["sender_platform"], r["sender_account"], r["chat_scope"])
                for r in rows]
-        assert got == [("halo dm", "telegram", "3478983", None),
-                       ("halo grup", "telegram", "41005565", "chat:telegram:-100"),
+        assert got == [("halo dm", "telegram", "1000001", None),
+                       ("halo grup", "telegram", "10000003", "chat:telegram:-100"),
                        ("jawab", "telegram", None, "chat:telegram:-100")]
     finally:
         await c.execute(f"DROP SCHEMA {s} CASCADE")

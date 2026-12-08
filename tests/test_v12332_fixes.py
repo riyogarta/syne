@@ -9,16 +9,16 @@ import syne.db.migrations as M
 from syne.memory import kg_extract as K
 
 DIRECTORY = [
-    {"names": ["Riyo", "Riyogarta", "Yahyo"], "access": "owner", "chat_id": "3478983", "platform": "telegram"},
-    {"names": ["Yuli", "Yuliazmi", "Bunli"], "access": "family", "chat_id": "1544010", "platform": "telegram"},
-    {"names": ["Agha", "Gamitra"], "access": "family", "chat_id": "41005565", "platform": "telegram"},
+    {"names": ["Riyo", "Riyogarta", "Yahyo"], "access": "owner", "chat_id": "1000001", "platform": "telegram"},
+    {"names": ["Yuli", "Yuliazmi", "Bunli"], "access": "family", "chat_id": "1000002", "platform": "telegram"},
+    {"names": ["Agha", "Gamitra"], "access": "family", "chat_id": "10000003", "platform": "telegram"},
 ]
 USERS = [
-    {"platform": "telegram", "platform_id": "3478983", "name": "Riyogarta",
+    {"platform": "telegram", "platform_id": "1000001", "name": "Riyogarta",
      "display_name": "Riyogarta Pratikto", "aliases": "{}", "access_level": "owner"},
     {"platform": "whatsapp", "platform_id": "628111681624", "name": "Pak Riyo",
      "display_name": "Pak Riyo", "aliases": "{}", "access_level": "owner"},
-    {"platform": "telegram", "platform_id": "1544010", "name": "Yuliazmi",
+    {"platform": "telegram", "platform_id": "1000002", "name": "Yuliazmi",
      "display_name": "Yuliazmi", "aliases": json.dumps({"default": "Bu Yuli"}),
      "access_level": "family"},
 ]

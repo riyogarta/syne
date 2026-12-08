@@ -1599,7 +1599,10 @@ class SyneAgent:
             _dce = await get_config("security.consent_enabled", True)
             if isinstance(_dce, str):
                 _dce = _dce.strip().lower() in ("1", "true", "yes", "on")
-            return await check_shell(command, db_pool=_dpool, consent_enabled=bool(_dce))
+            _dconv = self._get_active_conversation()
+            return await check_shell(
+                command, db_pool=_dpool, consent_enabled=bool(_dce),
+                tainted=bool(getattr(_dconv, "_turn_untrusted", False)) if _dconv else False)
 
         is_owner_dm = self._is_owner_dm()
 

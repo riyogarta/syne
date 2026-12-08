@@ -29,8 +29,8 @@ class _C:
 
 
 RIYO = {"names": ["Riyo", "Riyogarta", "Yahyo"], "access": "owner",
-        "chat_id": "3478983", "platform": "telegram"}
-AGHA = {"names": ["Agha", "Gamitra"], "access": "family", "chat_id": "41005565",
+        "chat_id": "1000001", "platform": "telegram"}
+AGHA = {"names": ["Agha", "Gamitra"], "access": "family", "chat_id": "10000003",
         "platform": "telegram"}
 BUDI = {"names": ["Budi Santoso"], "access": "family", "chat_id": "2", "platform": "telegram"}
 
@@ -38,7 +38,7 @@ BUDI = {"names": ["Budi Santoso"], "access": "family", "chat_id": "2", "platform
 # ── E: a word counts only when it is unique ──────────────────────────────
 
 async def test_word_of_a_name_needs_membership_and_uniqueness():
-    c = _C([RIYO, BUDI], groups={("telegram", "-100"): ["3478983"],
+    c = _C([RIYO, BUDI], groups={("telegram", "-100"): ["1000001"],
                                  ("telegram", "-200"): ["2"]})
     known = await K.known_people(c)
     assert "budi" in known and "santoso" in known
@@ -52,8 +52,8 @@ async def test_word_of_a_name_needs_membership_and_uniqueness():
 # ── F: in a group, only a member is the family person ────────────────────
 
 async def test_namesake_in_a_group_without_the_person():
-    c = _C([RIYO, AGHA], groups={("telegram", "-300"): ["3478983"],
-                                 ("telegram", "-1001185869359"): ["3478983", "41005565"]})
+    c = _C([RIYO, AGHA], groups={("telegram", "-300"): ["1000001"],
+                                 ("telegram", "-1001185869359"): ["1000001", "10000003"]})
     known = await K.known_people(c)
     assert K.person_scope("Gamitra", "person", "chat:telegram:-300", known) == "chat:telegram:-300"
     assert K.person_scope("Gamitra", "person", "chat:telegram:-1001185869359", known) is None
@@ -115,13 +115,13 @@ async def test_shared_name_joins_nobody():
 async def test_family_row_joins_only_by_chat_id():
     users = [{"platform": "whatsapp", "platform_id": "628", "access_level": "family",
               "name": "Gamitra", "display_name": "Gamitra", "aliases": "{}"},
-             {"platform": "telegram", "platform_id": "41005565", "access_level": "family",
+             {"platform": "telegram", "platform_id": "10000003", "access_level": "family",
               "name": "Agha G", "display_name": None, "aliases": "{}"}]
     g = await K.person_groups(_C([AGHA], users), fresh=True)
     # the linked telegram row adds its names; the unlinked whatsapp row is
     # another person, so "gamitra" now belongs to nobody
     assert "agha g" in g["agha"] and "gamitra" not in g
-    assert g["agha"].accounts == {("telegram", "41005565")}
+    assert g["agha"].accounts == {("telegram", "10000003")}
 
 
 _DB = os.environ.get("SYNE_TEST_DATABASE_URL")

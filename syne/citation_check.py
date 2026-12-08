@@ -167,6 +167,13 @@ def mark_unverified(text: str, raws: Iterable[str]) -> str:
             return f"{m.group(0)} {MARK}"
         # (?!\d): "REF 2:30" must not match the start of "REF 2:300";
         # (?!\s*[-\u2013]\s*\d): nor the start of the range "REF 2:30-35".
-        out = re.sub(re.escape(raw) + r"(?!\d)(?![.,]\d)(?!\s*[-\u2013]\s*\d)(?!\s*"
+        # v1.23.93: a cross-unit range ("REF 2:300-3:5") or a list
+        # ("REF 2:300,301") continuing the failed reference is part of it:
+        # the tag goes after the whole of it (atomic, so a tagged longer
+        # reference is not tagged again through its prefix).
+        out = re.sub(re.escape(raw)
+                     + r"(?!\d)(?!\.\d)"
+                     + r"(?>(?:\s*[-\u2013]\s*\d+:\d+(?!\d)|,\s?\d+(?![\d:]))*)"
+                     + r"(?![.,]\d)(?!\s*[-\u2013]\s*\d)(?!\s*"
                      + re.escape(MARK) + ")", tag, out)
     return out

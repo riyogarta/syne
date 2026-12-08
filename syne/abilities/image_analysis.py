@@ -143,7 +143,9 @@ class ImageAnalysisAbility(Ability):
         image_path = params.get("image_path", "")
         if image_path and not image_url and not image_base64:
             try:
-                image_base64 = page_image_b64(image_path)
+                image_base64 = page_image_b64(
+                    image_path, access_level=context.get("access_level"),
+                    session_id=context.get("session_id"))
             except ValueError as e:
                 return {"success": False, "error": str(e)}
             params = {**params, "mime_type": "image/png"}
@@ -495,10 +497,13 @@ class ImageAnalysisAbility(Ability):
         return []
 
 
-def page_image_b64(path: str) -> str:
+def page_image_b64(path: str, access_level=None, session_id=None) -> str:
     """Base64 of a PDF page image the pdf ability saved (review v1.23.38-77:
     its notes pointed at a tool that did not exist). Only
-    <workspace>/temp/pdfpages_*/page<N>.png, at most 20 MB."""
+    <workspace>/temp/pdfpages_*/page<N>.png, at most 20 MB.
+
+    v1.23.93: the owner may read any page image; anyone else only those of
+    their own session (folder pdfpages_s<session id>_...)."""
     import os
     import re as _re
     from .base import _get_workspace_root
@@ -508,6 +513,10 @@ def page_image_b64(path: str) -> str:
     if (rel.startswith("..") or os.path.isabs(rel)
             or not _re.fullmatch(r"pdfpages_[^/]+/page\d+\.png", rel)):
         raise ValueError("image_path must be a PDF page image (workspace/temp/pdfpages_*/page<N>.png)")
+    if access_level != "owner":
+        sid = "".join(ch for ch in str(session_id or "") if ch.isdigit())
+        if not sid or not rel.startswith(f"pdfpages_s{sid}_"):
+            raise ValueError("this page image belongs to another conversation")
     if not os.path.isfile(real):
         raise ValueError(f"page image not found: {os.path.basename(real)}")
     if os.path.getsize(real) > 20 * 1024 * 1024:

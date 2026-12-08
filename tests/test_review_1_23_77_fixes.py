@@ -269,7 +269,7 @@ def test_page_image_path_only_inside_pdfpages(tmp_path, monkeypatch):
     d = tmp_path / "temp" / "pdfpages_x_1"
     d.mkdir(parents=True)
     (d / "page2.png").write_bytes(b"\x89PNG")
-    assert page_image_b64(str(d / "page2.png"))
+    assert page_image_b64(str(d / "page2.png"), access_level="owner")
     (tmp_path / "secret.png").write_bytes(b"x")
     for bad in (str(tmp_path / "secret.png"), str(d / ".." / ".." / "secret.png"),
                 "/etc/passwd"):

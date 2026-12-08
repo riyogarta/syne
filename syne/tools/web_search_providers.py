@@ -601,7 +601,16 @@ async def _run_chain(query, count, providers, active, failures, end) -> str:
                 429, f"rate limited (cooling down, {math.ceil(left)}s left)")))
             continue
         try:
-            results = await search_with_entry(entry, query, count)
+            # v1.23.93: the time limit also cuts a request in flight (it
+            # only stopped new providers before, worst case ~60-90 s).
+            results = await asyncio.wait_for(
+                search_with_entry(entry, query, count),
+                timeout=max(1.0, end - time.monotonic()))
+        except asyncio.TimeoutError:
+            logger.warning(f"Web search provider {key} cut at the search time limit")
+            failures.append((entry, SearchProviderError(
+                None, f"stopped at the search time limit ({int(_SEARCH_TOTAL_S)}s)")))
+            continue
         except SearchProviderError as e:
             if e.retry_after:
                 _cooldowns[key] = time.monotonic() + e.retry_after

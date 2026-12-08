@@ -43,8 +43,9 @@ BEGIN
     RETURN ARRAY(
         SELECT 'chunk'
         UNION
-        SELECT jsonb_array_elements_text(c.value) FROM config c
-         WHERE c.key = 'kg.protected_entity_types' AND jsonb_typeof(c.value) = 'array'
+        SELECT x #>> '{}' FROM config c, jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(c.value) = 'array' THEN c.value ELSE '[]'::jsonb END) AS x
+         WHERE c.key = 'kg.protected_entity_types' AND jsonb_typeof(x) = 'string'
         UNION
         SELECT e.v->'target'->>'node_type'
           FROM config c,
@@ -55,7 +56,7 @@ BEGIN
            AND jsonb_typeof(e.v->'target') = 'object'
            AND e.v->'target'->>'node_type' IS NOT NULL);
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql STABLE;
 
 CREATE OR REPLACE FUNCTION kg_prune_sources(p_type TEXT, p_ids INT[]) RETURNS void AS $$
 DECLARE

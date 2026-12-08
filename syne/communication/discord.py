@@ -428,10 +428,9 @@ class DiscordChannel:
 
         # Edit addressed to us: stop the turn of the old version.
         if edit_key is not None:
+            self._edit_marks.mark(message.channel.id, message.id)
             if self._turns.cancel(message.channel.id, message.id):
                 logger.info("Discord edit of %s: cancelled the turn of its old version", message.id)
-            else:
-                self._edit_marks.mark(message.channel.id, message.id)
 
         # 👀 read receipt, matching Telegram and WhatsApp. Without the
         # MESSAGE_CONTENT intent Discord only delivers text when the bot

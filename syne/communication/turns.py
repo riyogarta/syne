@@ -8,36 +8,57 @@ _active_tasks with the same shape.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections import OrderedDict
 from typing import Dict, Hashable, Optional
 
 
+# Generation of the edit this task is handling (set by EditMarks.mark in the
+# edit's own task, read by EditMarks.replaced in the same task).
+_EDIT_GEN: contextvars.ContextVar = contextvars.ContextVar("edit_gen", default=0)
+
+
 class EditMarks:
-    """Edits that found no turn to cancel (review v1.23.38-77).
+    """Edits of a message, numbered (review v1.23.38-77, v1.23.78-87).
 
     A turn registers only after its pre-work (members, media download, ...).
-    An edit arriving before that cancelled nothing, and both versions got a
-    reply. The edit leaves a mark; the original (non-edit) turn of that
-    message stops when it reaches registration. A mark whose original has
-    already finished is never read; the oldest are dropped past _MAX.
+    An edit arriving before that cancels nothing, so every edit leaves a
+    numbered mark: the original (non-edit) turn of that message stops when
+    it reaches registration, and so does an edit turn when a newer edit of
+    the same message came in meanwhile (two quick edits used to both get a
+    reply). The oldest marks are dropped past _MAX.
     """
 
     _MAX = 512
 
     def __init__(self) -> None:
-        self._marks: "OrderedDict[tuple, bool]" = OrderedDict()
+        self._marks: "OrderedDict[tuple, int]" = OrderedDict()
+        self._orig_seen: set = set()
 
-    def mark(self, chat: Hashable, message_id: Hashable) -> None:
-        self._marks[(chat, message_id)] = True
-        self._marks.move_to_end((chat, message_id))
+    def mark(self, chat: Hashable, message_id: Hashable) -> int:
+        """Record one more edit of the message; call it in the edit's task."""
+        key = (chat, message_id)
+        gen = self._marks.get(key, 0) + 1
+        self._marks[key] = gen
+        self._orig_seen.discard(key)
+        self._marks.move_to_end(key)
         while len(self._marks) > self._MAX:
-            self._marks.popitem(last=False)
+            old, _ = self._marks.popitem(last=False)
+            self._orig_seen.discard(old)
+        _EDIT_GEN.set(gen)
+        return gen
 
     def replaced(self, chat: Hashable, message_id: Hashable, edited: bool) -> bool:
-        """True for an original turn whose message was edited meanwhile."""
-        if edited:
+        """True for a turn whose message was edited (again) meanwhile."""
+        key = (chat, message_id)
+        latest = self._marks.get(key, 0)
+        if not edited:
+            # the original stops once; its mark stays for the edits
+            if latest > 0 and key not in self._orig_seen:
+                self._orig_seen.add(key)
+                return True
             return False
-        return self._marks.pop((chat, message_id), None) is not None
+        return latest > _EDIT_GEN.get()
 
 
 def edit_marker(message_id) -> str:

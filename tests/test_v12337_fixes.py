@@ -12,26 +12,26 @@ from syne.memory import embed_dims as D
 from tests.test_v12336_fixes import _C, RIYO
 
 
-YULI = {"names": ["Yuli", "Yuliazmi", "Bunli"], "access": "family", "chat_id": "1544010",
+YULI = {"names": ["Yuli", "Yuliazmi", "Bunli"], "access": "family", "chat_id": "1000002",
         "platform": "telegram",
-        "accounts": [{"platform": "whatsapp", "chat_id": "628111681524@s.whatsapp.net"}]}
-AGHA = {"names": ["Agha", "Gamitra"], "access": "family", "chat_id": "41005565",
+        "accounts": [{"platform": "whatsapp", "chat_id": "620000000002@s.whatsapp.net"}]}
+AGHA = {"names": ["Agha", "Gamitra"], "access": "family", "chat_id": "10000003",
         "platform": "telegram",
-        "accounts": [{"platform": "discord", "chat_id": "652096670653218826"}, "bad", {}]}
+        "accounts": [{"platform": "discord", "chat_id": "100000000000000004"}, "bad", {}]}
 
 
 def test_entry_accounts():
-    assert K.entry_accounts(YULI) == [("telegram", "1544010"), ("whatsapp", "628111681524")]
-    assert K.entry_accounts(AGHA) == [("telegram", "41005565"),
-                                      ("discord", "652096670653218826")]
+    assert K.entry_accounts(YULI) == [("telegram", "1000002"), ("whatsapp", "620000000002")]
+    assert K.entry_accounts(AGHA) == [("telegram", "10000003"),
+                                      ("discord", "100000000000000004")]
     assert K.entry_accounts({"names": ["X"]}) == []
     assert K.entry_accounts({"chat_id": "628:51@s.whatsapp.net", "platform": "whatsapp"}) == \
         [("whatsapp", "628")]
 
 
 async def test_member_on_another_platform_is_the_family_person():
-    groups = {("whatsapp", "120@g.us"): ["628111681524"],
-              ("discord", "1120"): ["652096670653218826"],
+    groups = {("whatsapp", "120@g.us"): ["620000000002"],
+              ("discord", "1120"): ["100000000000000004"],
               ("whatsapp", "999@g.us"): ["628000"]}
     known = await K.known_people(_C([RIYO, YULI, AGHA], groups=groups))
     assert K.person_scope("Bunli", "person", "chat:whatsapp:120@g.us", known) is None
@@ -39,11 +39,11 @@ async def test_member_on_another_platform_is_the_family_person():
     assert K.person_scope("Bunli", "person", "chat:whatsapp:999@g.us", known) == \
         "chat:whatsapp:999@g.us"
     g = await K.person_groups(_C([RIYO, YULI, AGHA]), fresh=True)
-    assert ("whatsapp", "628111681524") in g["bunli"].accounts
+    assert ("whatsapp", "620000000002") in g["bunli"].accounts
 
 
 async def test_linked_user_row_on_extra_account_joins_the_entry():
-    users = [{"platform": "whatsapp", "platform_id": "628111681524", "access_level": "family",
+    users = [{"platform": "whatsapp", "platform_id": "620000000002", "access_level": "family",
               "name": "Bu Yuli WA", "display_name": None, "aliases": "{}"}]
     g = await K.person_groups(_C([RIYO, YULI], users), fresh=True)
     assert "yuli wa" in g["yuli"]

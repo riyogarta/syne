@@ -108,7 +108,7 @@ _MATCH_SQL = """
 SELECT e.id, e.norm_name
 FROM kg_entities e
 WHERE e.norm_name = ANY($1::text[])
-  AND e.entity_type <> ALL($2::text[])
+  AND e.entity_type <> ALL($2::text[] || kg_protected_types())
   AND (e.scope IS NULL OR e.scope = (
       SELECT 'chat:' || ss.platform || ':' || coalesce(ss.platform_chat_id, '')
       FROM sessions ss WHERE ss.id = $4))

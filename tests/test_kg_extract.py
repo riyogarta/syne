@@ -309,7 +309,7 @@ async def test_sender_meta_trusted_sources(monkeypatch):
     from syne.conversation import Conversation
 
     async def fake_get_user(platform, pid):
-        if pid == "3478983":
+        if pid == "1000001":
             return {"name": "Riyogarta", "display_name": "Riyogarta Pratikto"}
         return None
     monkeypatch.setattr(models, "get_user", fake_get_user)
@@ -324,7 +324,7 @@ async def test_sender_meta_trusted_sources(monkeypatch):
     assert await Conversation._sender_meta(conv(None, None, False, owner)) == \
         {"access": "owner", "speaker": "Riyogarta Pratikto"}
     # group where the owner is public: the registry level wins, name by id
-    assert await Conversation._sender_meta(conv("public", "3478983", True, owner)) == \
+    assert await Conversation._sender_meta(conv("public", "1000001", True, owner)) == \
         {"access": "public", "speaker": "Riyogarta Pratikto"}
     # group sender the registry does not know: public, not the session user's level
     assert await Conversation._sender_meta(conv(None, "999", True, owner)) == \

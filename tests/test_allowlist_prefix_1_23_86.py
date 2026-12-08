@@ -1,6 +1,9 @@
 """v1.23.86: a runtime allowlist entry may carry leading arguments
 ('syne memory kg-build'): only commands starting with those exact tokens run,
 every other use of that binary stays hard-denied."""
+import os
+import sys
+
 import pytest
 
 from syne.shell_guard import Verdict, analyze, normalize_allow_entry, parse_allow_entry
@@ -12,7 +15,8 @@ ENTRY = ["syne memory kg-build"]
     "syne memory kg-build",
     "syne memory kg-build --dry-run",
     "syne memory kg-build uu --dry-run",
-    "/home/u/syne/.venv/bin/syne memory kg-build",
+    # v1.23.93: a path form only in a trusted bin dir (Syne's own venv here)
+    os.path.join(os.path.dirname(sys.executable), "syne") + " memory kg-build",
     "syne memory kg-build | tail -5",
 ])
 def test_prefix_allows(cmd):
@@ -29,7 +33,8 @@ def test_other_subcommands_denied(cmd):
     a = analyze(cmd, extra_allow=ENTRY)
     assert a.verdict == Verdict.HARD_DENY
     assert "allowlisted only as 'syne memory kg-build'" in a.reason
-    assert a.candidates == []
+    # v1.23.93: the attempt is recorded so the owner sees it in /allowlist
+    assert a.candidates == ["syne"]
 
 
 def test_danger_still_escalates():

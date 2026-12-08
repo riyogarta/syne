@@ -108,7 +108,8 @@ async def _record_candidates(db_pool, candidates: list[str], sample: str, contex
                        ON CONFLICT (bin_name) DO UPDATE
                          SET seen_count = shell_allowlist_candidates.seen_count + 1,
                              last_seen_at = now(),
-                             sample_command = EXCLUDED.sample_command""",
+                             sample_command = EXCLUDED.sample_command,
+                             status = 'pending'""",
                     b, sample[:500], (context or "")[:200],
                 )
     except Exception as e:
@@ -258,7 +259,8 @@ async def check_interactive(command: str, *, db_pool=None):
         return Analysis(Verdict.HARD_DENY, f"guard error (fail-closed): {e}")
 
 
-async def check_shell(command: str, *, db_pool=None, consent_enabled: bool = True) -> str:
+async def check_shell(command: str, *, db_pool=None, consent_enabled: bool = True,
+                      tainted: bool = False, subagent: bool = False) -> str:
     """Dry run: classify a command exactly like run_shell() does for an
     untrusted source (runtime allowlist/denylist included) WITHOUT spawning,
     prompting, or recording allowlist candidates."""
@@ -279,10 +281,20 @@ async def check_shell(command: str, *, db_pool=None, consent_enabled: bool = Tru
                     "sub-command via /allowlist add BINARY ARGS).")
         return (f"dry_run verdict: HARD_DENY (never runs, cannot be approved). "
                 f"Reason: {result.reason}.{cand}")
+    # v1.23.93: the verdict says what a real run would do here - a sub-agent
+    # stops on CONSENT, and a turn that read outside content (web, file, PDF)
+    # holds every shell command for the owner while consent is on.
     if result.verdict == Verdict.CONSENT:
+        if subagent:
+            return ("dry_run verdict: CONSENT - in a sub-agent this command is blocked "
+                    f"(no owner to approve). Reason: {result.reason}")
         if consent_enabled:
             return (f"dry_run verdict: CONSENT (runs after the owner approves). "
                     f"Reason: {result.reason}")
         return ("dry_run verdict: CONSENT, but security.consent_enabled is off "
                 f"so it runs without a prompt. Reason: {result.reason}")
+    if tainted and consent_enabled and not subagent:
+        return ("dry_run verdict: ALLOW by the shell guard, but this turn read outside "
+                "content (web/file/PDF/upload), so a real run waits for the owner's "
+                f"approval. Reason: {result.reason}")
     return f"dry_run verdict: ALLOW (runs without approval). Reason: {result.reason}"

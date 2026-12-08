@@ -6,12 +6,12 @@ from syne.tools import history as H
 
 
 def test_scope_uses_this_turns_inbound():
-    turn = SimpleNamespace(platform="telegram", chat_id="-100", sender_id="3478983")
-    later = SimpleNamespace(platform="telegram", chat_id="-100", sender_id="1544010")
+    turn = SimpleNamespace(platform="telegram", chat_id="-100", sender_id="1000001")
+    later = SimpleNamespace(platform="telegram", chat_id="-100", sender_id="1000002")
     conv = SimpleNamespace(inbound=later, _inb=lambda: turn, user={"platform": "telegram"},
                            is_group=True, chat_id="-100", session_id=1)
     sc = H.build_history_scope(conv, "owner")
-    assert sc["sender_pid"] == "3478983" and sc["access"] == "owner"
+    assert sc["sender_pid"] == "1000001" and sc["access"] == "owner"
 
 
 def test_migration_59_registered():

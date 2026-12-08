@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from syne.security import TOOL_PERMISSIONS, needs_consent
 from syne.tools import history as H
 
-SCOPE = {"access": "owner", "platform": "telegram", "chat_id": "3478983",
-         "is_group": False, "sender_pid": "3478983", "session_id": 1}
+SCOPE = {"access": "owner", "platform": "telegram", "chat_id": "1000001",
+         "is_group": False, "sender_pid": "1000001", "session_id": 1}
 
 
 def _conn(row):
@@ -87,7 +87,7 @@ async def test_search_returns_log_id_and_judge_hint():
     prov.embed = AsyncMock(return_value=MagicMock(vector=[0.1]))
     H.set_embedding_provider(prov)
     from datetime import datetime, timezone
-    row = {"id": 101, "session_id": 1, "chat_id": "3478983", "platform": "telegram",
+    row = {"id": 101, "session_id": 1, "chat_id": "1000001", "platform": "telegram",
            "role": "user", "created_at": datetime.now(timezone.utc), "similarity": 0.7}
     conn = AsyncMock()
     conn.fetch = AsyncMock(return_value=[row])

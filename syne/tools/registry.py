@@ -192,12 +192,18 @@ class ToolRegistry:
         _agent = None
         if conv is not None and getattr(conv, "_mgr", None) is not None:
             _agent = getattr(conv._mgr, "_agent", None)
-        gate_action, gate_prompt = await _consent_gate(
-            conv=conv, agent=_agent,
-            tool_name=name, args=arguments,
-            access_level=access_level, permission=tool.permission,
-            scheduled=scheduled,
-        )
+        if name == "exec" and str((arguments or {}).get("dry_run", "")).strip().lower() \
+                in ("true", "1", "yes"):
+            # v1.23.93: a dry run only classifies the command and never runs
+            # it; asking the owner to approve it ran nothing on "ya".
+            gate_action, gate_prompt = "allow", None
+        else:
+            gate_action, gate_prompt = await _consent_gate(
+                conv=conv, agent=_agent,
+                tool_name=name, args=arguments,
+                access_level=access_level, permission=tool.permission,
+                scheduled=scheduled,
+            )
         if gate_action == "held":
             # Not a permission error and not retryable — a legitimate user-action
             # prompt. Use ok=True so the LLM surfaces it as the tool's normal

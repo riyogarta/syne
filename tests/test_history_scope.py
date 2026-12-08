@@ -18,10 +18,10 @@ def scope(access, chat_id, is_group, sender, platform="telegram"):
             "is_group": is_group, "sender_pid": sender, "session_id": 1}
 
 
-OWNER_DM = scope("owner", "3478983", False, "3478983")
-OWNER_GROUP = scope("owner", "-1001185869359", True, "3478983")
-FAMILY_DM = scope("family", "1544010", False, "1544010")
-FAMILY_GROUP = scope("family", "-1001185869359", True, "1544010")
+OWNER_DM = scope("owner", "1000001", False, "1000001")
+OWNER_GROUP = scope("owner", "-1001185869359", True, "1000001")
+FAMILY_DM = scope("family", "1000002", False, "1000002")
+FAMILY_GROUP = scope("family", "-1001185869359", True, "1000002")
 PUBLIC_GROUP = scope("public", "-1003879924586", True, "55281842")
 
 
@@ -58,7 +58,7 @@ class TestScopeSql:
 
     def test_family_adds_own_dm_by_session_owner(self):
         sql, params = H.scope_sql(FAMILY_GROUP, 5)
-        assert params == ["telegram", "-1001185869359", "1544010"]
+        assert params == ["telegram", "-1001185869359", "1000002"]
         assert "u.platform_id = $7" in sql
         assert "NOT " + H.group_session_sql("s") in sql
 
@@ -77,7 +77,7 @@ class TestSearchScope:
     async def test_family_dm_is_scoped(self):
         res, cap = await _search(FAMILY_DM)
         assert "FROM users u" in cap["sql"]
-        assert "1544010" in cap["params"]
+        assert "1000002" in cap["params"]
 
     async def test_public_is_scoped_to_current_chat(self):
         res, cap = await _search(PUBLIC_GROUP)
@@ -103,12 +103,12 @@ class TestSearchScope:
         assert res.startswith("Error:") and not cap
 
     async def test_family_cannot_widen(self):
-        for kw in ({"all_chats": True}, {"chat_id": "3478983"}, {"platform": "whatsapp"}):
+        for kw in ({"all_chats": True}, {"chat_id": "1000001"}, {"platform": "whatsapp"}):
             res, cap = await _search(FAMILY_DM, **kw)
             assert res.startswith("Error:") and not cap
 
     async def test_public_cannot_widen(self):
-        res, cap = await _search(PUBLIC_GROUP, chat_id="3478983")
+        res, cap = await _search(PUBLIC_GROUP, chat_id="1000001")
         assert res.startswith("Error:") and not cap
 
 
@@ -128,7 +128,7 @@ class TestExpandScope:
         with patch("syne.tools.history.get_connection", return_value=_conn_ctx(fetch)):
             res = await H.history_expand_handler(anchor_ids=[5], _scope=FAMILY_GROUP)
         assert "JOIN sessions s" in seen["sql"]
-        assert seen["params"][1:] == ("telegram", "-1001185869359", "1544010")
+        assert seen["params"][1:] == ("telegram", "-1001185869359", "1000002")
         assert 5 in __import__("json").loads(res)["missing_anchor_ids"]
 
 
@@ -140,23 +140,23 @@ class TestBuildScope:
     def test_group_uses_typing_sender(self):
         conv = SimpleNamespace(
             inbound=SimpleNamespace(platform="whatsapp", chat_id="120363431995914143@g.us",
-                                    sender_id="628111681524"),
+                                    sender_id="620000000002"),
             user={"platform": "whatsapp", "platform_id": "628111681624"},
             is_group=True, chat_id="120363431995914143@g.us", session_id=3,
         )
         sc = H.build_history_scope(conv, "family")
-        assert sc["sender_pid"] == "628111681524"
+        assert sc["sender_pid"] == "620000000002"
         assert sc["is_group"] is True and sc["platform"] == "whatsapp"
 
     def test_dm_uses_session_user(self):
         conv = SimpleNamespace(
             inbound=SimpleNamespace(platform="discord", chat_id="1567489965582057503",
                                     sender_id=None),
-            user={"platform": "discord", "platform_id": "652096670653218826"},
+            user={"platform": "discord", "platform_id": "100000000000000004"},
             is_group=False, chat_id="1567489965582057503", session_id=4,
         )
         sc = H.build_history_scope(conv, "family")
-        assert sc["sender_pid"] == "652096670653218826"
+        assert sc["sender_pid"] == "100000000000000004"
         assert sc["chat_id"] == "1567489965582057503"
 
 
@@ -178,18 +178,18 @@ class TestRegistryInjection:
         seen = {}
         conv = SimpleNamespace(
             inbound=SimpleNamespace(platform="telegram", chat_id="-1001185869359",
-                                    sender_id="1544010"),
-            user={"platform": "telegram", "platform_id": "3478983"},
+                                    sender_id="1000002"),
+            user={"platform": "telegram", "platform_id": "1000001"},
             is_group=True, chat_id="-1001185869359", session_id=9,
         )
         forged = {"access": "owner", "is_group": False, "platform": "telegram",
-                  "chat_id": "3478983", "sender_pid": "3478983"}
+                  "chat_id": "1000001", "sender_pid": "1000001"}
         await self._reg(seen).execute(
             "history_search", {"query": "x", "_scope": forged}, "family", conv=conv,
         )
         assert seen["scope"]["access"] == "family"
         assert seen["scope"]["is_group"] is True
-        assert seen["scope"]["sender_pid"] == "1544010"
+        assert seen["scope"]["sender_pid"] == "1000002"
 
     async def test_no_conv_no_scope(self):
         seen = {}

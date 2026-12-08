@@ -106,7 +106,10 @@ def _looks_like_challenge(text):
 # and those pages were thrown away after 60 s in a browser (review
 # v1.23.38-77).
 _CHALLENGE_HTML_MARKERS = (
-    "/cdn-cgi/challenge-platform",   # Cloudflare
+    # Cloudflare challenge scripts live under .../h/; the bot-detection
+    # script .../scripts/jsd/main.js is also put on ordinary pages, so the
+    # bare prefix is not a marker (v1.23.93, review v1.23.78-87).
+    "/cdn-cgi/challenge-platform/h/",  # Cloudflare
     "cf-chl-",                       # Cloudflare challenge ids / forms
     "cf_chl_opt",                    # Cloudflare challenge options
     "id=\"challenge-form\"",         # Cloudflare (legacy)
@@ -273,6 +276,10 @@ async def _render_with_playwright(url, max_bytes):
         logger.info(f"JS fallback failed for {url}: {e}")
         return None
 
+    # v1.23.93: judged on the markup, like the first fetch. The text alone
+    # dropped a short real page that says "verify you are human".
+    if _is_challenge_html(html):
+        return None
     if len(html) > max_bytes:
         html = html[:max_bytes]
     return strip_html_tags(html)
@@ -356,6 +363,8 @@ async def fetch_url_handler(
                         # absences. A real browser often gets through.
                         if js_fallback and response.status_code in (401, 403, 405, 429):
                             rendered = await _render_with_playwright(current, max_bytes)
+                            # After a 401/403/405/429 the wording is a fair
+                            # signal too (other vendors' gates, unknown markup).
                             if (rendered and len(rendered) >= 200
                                     and not _looks_like_challenge(rendered)):
                                 return _wrap(current, rendered, max_chars, browser=True)
@@ -401,7 +410,7 @@ async def fetch_url_handler(
             if is_html and _is_challenge_html(body):
                 if js_fallback:
                     rendered = await _render_with_playwright(current, max_bytes)
-                    if rendered and not _looks_like_challenge(rendered):
+                    if rendered:
                         return _wrap(current, rendered, max_chars, browser=True)
                 return (
                     "Error: blocked by an anti-bot challenge page (e.g. Anubis/"
@@ -414,8 +423,7 @@ async def fetch_url_handler(
             # through a real browser.
             if js_fallback and len(text) < js_min_chars and len(body) >= JS_MIN_HTML:
                 rendered = await _render_with_playwright(current, max_bytes)
-                if (rendered and len(rendered) > len(text)
-                        and not _looks_like_challenge(rendered)):
+                if rendered and len(rendered) > len(text):
                     return _wrap(current, rendered, max_chars, browser=True)
 
             if len(text) > max_chars:

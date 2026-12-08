@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from syne.memory import graph as G
 
 ROOT = Path(__file__).resolve().parents[1]
-SCOPE = {"session_id": 51, "platform": "telegram", "chat_id": "3478983"}
+SCOPE = {"session_id": 51, "platform": "telegram", "chat_id": "1000001"}
 
 
 def _rel(rid, s, o, pred="rel", sname=None, oname=None):
@@ -87,7 +87,7 @@ async def test_recall_is_keyword_only_and_logs():
     ins = [p for sql, p in cap["execute"] if "kg_recall_log" in sql]
     assert len(ins) == 1
     p = ins[0]
-    assert p[0] == 51 and p[1] == "telegram" and p[2] == "3478983"
+    assert p[0] == 51 and p[1] == "telegram" and p[2] == "1000001"
     assert p[6] is False                 # query_embedded
     assert p[7] is None and p[8] is None  # entity embedding counts unused
     assert p[9] == 2 and p[10] == 0      # kw / sem candidate counts

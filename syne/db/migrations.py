@@ -1854,6 +1854,19 @@ async def _m73_corpus_config_in_db(conn) -> None:
             "AND description IS DISTINCT FROM $2", key, desc)
 
 
+async def _m74_protected_types_strings_only(conn) -> None:
+    """kg_protected_types() reads only string items of
+    kg.protected_entity_types (a JSON null in the list made every
+    '<> ALL(...)' NULL, so nothing was pruned) and is STABLE (review
+    v1.23.78-87). Re-runs the prune DDL; idempotent."""
+    from ..cli.helpers import _split_sql_statements
+    from .kg_prune_ddl import KG_PRUNE_SCHEMA_SQL
+    for stmt in _split_sql_statements(KG_PRUNE_SCHEMA_SQL):
+        stmt = stmt.strip()
+        if stmt and not stmt.startswith("--"):
+            await conn.execute(stmt)
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1928,6 +1941,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (71, _m71_citation_enabled, "transactional"),
     (72, _m72_noop, "transactional"),
     (73, _m73_corpus_config_in_db, "transactional"),
+    (74, _m74_protected_types_strings_only, "transactional"),
 ]
 
 

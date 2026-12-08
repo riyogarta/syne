@@ -43,7 +43,7 @@ def test_ddl_splits_into_statements():
     assert stmts[1].startswith("CREATE OR REPLACE FUNCTION kg_protected_types")
     assert stmts[2].startswith("CREATE OR REPLACE FUNCTION kg_prune_sources")
     assert stmts[3].startswith("CREATE OR REPLACE FUNCTION kg_prune_on_delete")
-    assert all(s.endswith("$$ LANGUAGE plpgsql;") for s in stmts[1:4])
+    assert all(s.endswith(("$$ LANGUAGE plpgsql;", "$$ LANGUAGE plpgsql STABLE;")) for s in stmts[1:4])
     assert stmts[4].startswith("DO $$") and stmts[4].endswith("END $$;")
 
 
