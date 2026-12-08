@@ -85,3 +85,20 @@ def test_cli_pty_is_guarded(cmd, want):
 def test_cli_pty_runtime_lists_apply():
     assert analyze_interactive("ssh h", extra_deny_bins=["ssh"]).verdict == D
     assert analyze_interactive("sudo apt update", extra_allow=["apt"]).verdict == C
+
+
+@pytest.mark.parametrize("cmd,want", [
+    ("git tag -a v1 -F msg.txt", C), ("git tag -a v1", C), ("git tag -s v1", C),
+    ("git tag --annotate v1", C), ("git tag", A), ("git tag -n", A),
+    ("git tag --contains abc", A), ("git branch -a", A), ("git branch --all", A),
+])
+def test_git_tag_create_flags_1_23_90(cmd, want):
+    """v1.23.90 (Molt): -a creates an annotated tag; it lists only for branch."""
+    assert analyze(cmd).verdict == want
+
+
+def test_old_sudo_reply_step_removed_1_23_90():
+    import inspect
+    from syne import agent
+    src = inspect.getsource(agent)
+    assert "_sudo_confirmed_recently" not in src and "replying 'ya'" not in src

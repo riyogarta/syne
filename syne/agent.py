@@ -51,8 +51,6 @@ class SyneAgent:
         self.conversations: Optional[ConversationManager] = None
         self.subagents: Optional[SubAgentManager] = None
         self._running = False
-        self._pending_sudo_command: Optional[str] = None
-        self._pending_sudo_at: float = 0.0  # timestamp when pending was set
         self._cli_cwd: Optional[str] = None  # Set by CLI channel to override exec cwd
         self.gateway = None  # Set by main.py if gateway is enabled
         self._consent = ConsentStore(ttl_seconds=DEFAULT_TTL_SECONDS, mode=DEFAULT_MODE)  # consent-system grant cache
@@ -1527,36 +1525,6 @@ class SyneAgent:
         active = list(self.conversations._active.values())
         return active[-1] if active else None
 
-    def _sudo_confirmed_recently(self, conv) -> bool:
-        """Check if user explicitly confirmed sudo in recent messages.
-        
-        Confirmation is only valid if:
-        - There IS a pending sudo command
-        - The pending command was set within the last 120 seconds (TTL)
-        - The user replied with a confirmation word
-        """
-        import time as _time
-        # TTL check: pending sudo expires after 120 seconds
-        if self._pending_sudo_command and self._pending_sudo_at:
-            if _time.time() - self._pending_sudo_at > 120:
-                logger.info("Sudo confirmation expired (TTL 120s)")
-                self._pending_sudo_command = None
-                self._pending_sudo_at = 0.0
-                return False
-
-        if not hasattr(conv, '_message_cache') or not conv._message_cache:
-            return False
-        # Check last 3 user messages for confirmation
-        user_msgs = [m for m in conv._message_cache[-6:] if m.role == "user"]
-        for msg in reversed(user_msgs[-3:]):
-            content = (msg.content or "").strip().lower()
-            if content in ("ya", "yes", "ok", "oke", "lanjut", "proceed", "confirm"):
-                # Clear pending after confirmation is consumed
-                self._pending_sudo_command = None
-                self._pending_sudo_at = 0.0
-                return True
-        return False
-
     def _is_owner_dm(self) -> bool:
         """Check if current context is a verified owner in a direct message.
 
@@ -1653,9 +1621,11 @@ class SyneAgent:
         # sudo commands require:
         #   1. Owner access level
         #   2. Direct message (NOT group chat)
-        #   3. Explicit user confirmation in the same conversation
-        # The LLM should ask the user first; if it calls sudo directly,
-        # this guard blocks it and returns a message to ask the user.
+        # Approval is the shell guard's: sudo is consent-tier on the CLI PTY
+        # path and unknown (hard-denied) elsewhere unless the owner allowlists
+        # it. v1.23.90: the old "reply ya" step is gone - it asked a second
+        # time after the consent gate (it compared the whole cached user
+        # message to "ya", which was also reported never to match).
         # ═══════════════════════════════════════════════════════════════
         command_stripped = command.strip()
         is_sudo = command_stripped.startswith("sudo ") or "| sudo " in command_stripped or "&& sudo " in command_stripped
@@ -1673,18 +1643,6 @@ class SyneAgent:
             if is_group:
                 logger.warning(f"Sudo blocked in group: {command[:100]}")
                 return "Error: sudo commands are not allowed in group chats. Please use a direct message."
-
-            # Check if user explicitly confirmed in recent messages
-            if active_conv and not self._sudo_confirmed_recently(active_conv):
-                import time as _time
-                logger.info(f"Sudo requires confirmation: {command[:100]}")
-                self._pending_sudo_command = command
-                self._pending_sudo_at = _time.time()
-                return (
-                    "⚠️ This command requires sudo (root access). "
-                    "Please confirm you want to run this command by replying 'ya' or 'yes'.\n\n"
-                    f"Command: `{command}`"
-                )
 
         timeout_max = await get_config("exec.timeout_max", 300)
         output_max = await get_config("exec.output_max_chars", 4000)

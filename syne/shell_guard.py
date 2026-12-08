@@ -212,7 +212,16 @@ _GIT_WRITE_FLAGS: frozenset[str] = frozenset({
 _GIT_EXEC_WRITE_FLAGS: frozenset[str] = frozenset({
     "--output", "--ext-diff", "--open-files-in-pager",
 })
-# With one of these, 'git tag' / 'git branch' only list (names are patterns).
+_GIT_TAG_LIST_FLAGS: frozenset[str] = frozenset({
+    "-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged",
+    "--points-at", "--format", "--sort", "-n", "-v", "--verify", "--column",
+    "--no-column", "-i", "--ignore-case",
+})
+_GIT_TAG_CREATE_FLAGS: frozenset[str] = frozenset({
+    "--annotate", "--sign", "--local-user", "--file", "--edit", "--cleanup",
+    "--create-reflog", "--trailer",
+})
+# With one of these, 'git branch' only lists (names are patterns).
 _GIT_LIST_FLAGS: frozenset[str] = frozenset({
     "-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv",
     "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
@@ -320,9 +329,19 @@ def _git_verdict(args) -> "Verdict":
         return Verdict.CONSENT          # bare stash = push; pop/drop/clear write
     if subcmd == "remote" and words and words[0] not in ("show", "get-url"):
         return Verdict.CONSENT          # add/remove/rename/set-url write
-    if subcmd in ("tag", "branch") and words and not any(
+    if subcmd == "tag":
+        # v1.23.90: -a/-s/-u/-F/-e create a tag (annotated/signed); for
+        # 'git branch' -a means --all and only lists, for 'git tag' it writes.
+        if any(t.split('=', 1)[0] in _GIT_TAG_CREATE_FLAGS
+               or (t.startswith('-') and not t.startswith('--')
+                   and any(ch in "asuFe" for ch in t[1:]))
+               for t in rest):
+            return Verdict.CONSENT
+        if words and not any(t.split('=', 1)[0] in _GIT_TAG_LIST_FLAGS for t in rest):
+            return Verdict.CONSENT      # 'git tag v1' creates
+    if subcmd == "branch" and words and not any(
             t in _GIT_LIST_FLAGS or t.split('=', 1)[0] in _GIT_LIST_FLAGS for t in rest):
-        return Verdict.CONSENT          # 'git tag v1' / 'git branch x' create
+        return Verdict.CONSENT          # 'git branch x' creates
     return Verdict.ALLOW
 
 
