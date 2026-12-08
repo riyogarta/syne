@@ -26,7 +26,7 @@ def test_parse_codex_sse_error():
 
 
 @pytest.mark.parametrize("driver,expect", [
-    ("codex", "codex"), ("xai", "compat"), ("google_cca", "gemini"),
+    ("codex", "codex"), ("xai", "codex"), ("google_cca", "gemini"),
     ("others", "compat"), ("openai_compat", "compat"),
     ("anthropic", "chat"), ("ollama", "chat"),
 ])
@@ -52,8 +52,6 @@ def test_dispatch(monkeypatch, driver, expect):
              "base_url": "https://api.groq.com/openai/v1"}
     out = asyncio.run(G.ImageGenAbility()._gen_via_driver("cat", entry, "KEY"))
     assert out["via"] == expect
-    if driver == "xai":
-        assert out["args"][1] == "https://api.x.ai/v1" and out["args"][2] == "t"
 
 
 def test_execute_no_preblock(monkeypatch):

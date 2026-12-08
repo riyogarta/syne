@@ -421,13 +421,10 @@ class ImageGenAbility(Ability):
                 return await self._gen_vertex_gemini(prompt, f"{base}/models/{model}", api_key, who=label)
             from ..llm.drivers import create_provider
             provider = await create_provider(entry)
-            if driver == "codex":
+            # v1.24.05: xAI Grok OAuth goes the same way as ChatGPT: the chat
+            # model with the image_generation tool on the Responses API.
+            if driver in ("codex", "xai"):
                 return await self._gen_codex(prompt, provider, model, label)
-            if driver == "xai":
-                provider._refresh_token_sync()
-                return await self._gen_openai_compat(
-                    prompt, provider.base_url.rstrip("/"), provider.access_token, model, label,
-                )
             return await self._gen_chat(prompt, provider, model, label)
         except Exception as e:
             return {"success": False, "error": f"{label}: {type(e).__name__}: {e}"}
@@ -461,7 +458,8 @@ class ImageGenAbility(Ability):
             return {"success": False, "error": f"{label} timeout (120s)"}
 
     async def _gen_codex(self, prompt: str, provider, model: str, label: str) -> bytes | dict:
-        """ChatGPT/Codex OAuth: Responses API with the image_generation tool."""
+        """ChatGPT/Codex and xAI Grok OAuth: Responses API with the
+        image_generation tool (both stream the same SSE events)."""
         body = {
             "model": model or provider.chat_model,
             "instructions": "Generate the image the user describes with the image_generation tool.",
