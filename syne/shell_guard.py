@@ -1176,27 +1176,30 @@ def analyze(
 
     for seg in raw_segments:
         seg_norm = _normalize(seg)
+        # v1.23.94: the reason text shows the segment with its original case
+        # ('git -C' read like 'git -c'); decisions never used the lowercase.
+        seg_show = " ".join(seg.split())
         seg_dump.append(seg_norm)
 
         # per-segment haram (belt: catches patterns that only exist in a segment)
         seg_haram = _check_haram(seg_norm)
         if seg_haram:
             verdict = _stricter(verdict, Verdict.HARD_DENY)
-            reasons.append(f"segment forbidden: {seg_haram} [{seg_norm}]")
+            reasons.append(f"segment forbidden: {seg_haram} [{seg_show}]")
             continue
 
         binary = _first_binary(seg)
         if binary is None:
             # tokenize failed OR no binary → fail-closed
             verdict = _stricter(verdict, Verdict.HARD_DENY)
-            reasons.append(f"fail-closed: unparseable segment [{seg_norm}]")
+            reasons.append(f"fail-closed: unparseable segment [{seg_show}]")
             continue
 
         # runtime denylist by binary name — checked BEFORE allowlist so an
         # allowlisted duplicate can never save a denied binary.
         if binary.lower() in deny_bins:
             verdict = _stricter(verdict, Verdict.HARD_DENY)
-            reasons.append(f"denylist binary '{binary}' [{seg_norm}]")
+            reasons.append(f"denylist binary '{binary}' [{seg_show}]")
             continue
 
         # v1.23.93: './syne', '/tmp/rg' are files of the same name, not the
@@ -1207,7 +1210,7 @@ def analyze(
                 binary not in _DEFAULT_CONSENT or binary in ("git", "sed", "awk")):
             verdict = _stricter(verdict, Verdict.HARD_DENY)
             reasons.append(f"'{_first_token(seg)}' is outside the system/venv bin "
-                           f"directories; call '{binary}' by name [{seg_norm}]")
+                           f"directories; call '{binary}' by name [{seg_show}]")
             continue
 
         # ── interpreters: arbitrary code execution. Only pure version/help
@@ -1218,13 +1221,13 @@ def analyze(
             iargs = _args_after_binary(seg)
             if iargs is None:
                 verdict = _stricter(verdict, Verdict.HARD_DENY)
-                reasons.append(f"fail-closed: unparseable interpreter segment [{seg_norm}]")
+                reasons.append(f"fail-closed: unparseable interpreter segment [{seg_show}]")
                 continue
             if iargs and not _untrusted and all(a in _VERSION_HELP_FLAGS for a in iargs):
-                reasons.append(f"interpreter '{binary}' version/help only [{seg_norm}]")
+                reasons.append(f"interpreter '{binary}' version/help only [{seg_show}]")
                 continue
             verdict = _stricter(verdict, Verdict.CONSENT)
-            reasons.append(f"interpreter '{binary}' executes arbitrary code [{seg_norm}]")
+            reasons.append(f"interpreter '{binary}' executes arbitrary code [{seg_show}]")
             continue
 
         # ── pip family: sub-command sensitive (read-only ALLOW, else CONSENT).
@@ -1232,11 +1235,11 @@ def analyze(
             pargs = _args_after_binary(seg)
             if pargs is None:
                 verdict = _stricter(verdict, Verdict.HARD_DENY)
-                reasons.append(f"fail-closed: unparseable pip segment [{seg_norm}]")
+                reasons.append(f"fail-closed: unparseable pip segment [{seg_show}]")
                 continue
             pv = _pip_verdict(pargs)
             verdict = _stricter(verdict, pv)
-            reasons.append(f"pip '{binary}' -> {pv.value} [{seg_norm}]")
+            reasons.append(f"pip '{binary}' -> {pv.value} [{seg_show}]")
             continue
 
         # ── git/sed/awk: sub-command / flag sensitive. Pure inspection →
@@ -1249,28 +1252,28 @@ def analyze(
             _bargs = _args_after_binary(seg)
             if _bargs is None:
                 verdict = _stricter(verdict, Verdict.HARD_DENY)
-                reasons.append(f"fail-closed: unparseable git segment [{seg_norm}]")
+                reasons.append(f"fail-closed: unparseable git segment [{seg_show}]")
                 continue
             _tiered = _git_verdict(_bargs)
         elif binary == "sed":
             _bargs = _args_after_binary(seg)
             if _bargs is None:
                 verdict = _stricter(verdict, Verdict.HARD_DENY)
-                reasons.append(f"fail-closed: unparseable sed segment [{seg_norm}]")
+                reasons.append(f"fail-closed: unparseable sed segment [{seg_show}]")
                 continue
             _tiered = _sed_verdict(_bargs)
         elif binary == "awk":
             _bargs = _args_after_binary(seg)
             if _bargs is None:
                 verdict = _stricter(verdict, Verdict.HARD_DENY)
-                reasons.append(f"fail-closed: unparseable awk segment [{seg_norm}]")
+                reasons.append(f"fail-closed: unparseable awk segment [{seg_show}]")
                 continue
             _tiered = _awk_verdict(_bargs)
         elif binary == "rg" and binary in allow:
             _bargs = _args_after_binary(seg)
             if _bargs is None:
                 verdict = _stricter(verdict, Verdict.HARD_DENY)
-                reasons.append(f"fail-closed: unparseable rg segment [{seg_norm}]")
+                reasons.append(f"fail-closed: unparseable rg segment [{seg_show}]")
                 continue
             _tiered = _rg_verdict(_bargs)
 
@@ -1282,7 +1285,7 @@ def analyze(
                 _tiered = _stricter(_tiered, Verdict.CONSENT)
             verdict = _stricter(verdict, _tiered)
             reasons.append(
-                f"{binary} tiered -> {_tiered.value} [{seg_norm}]"
+                f"{binary} tiered -> {_tiered.value} [{seg_show}]"
                 + (f" (danger: {_danger_reason})" if _danger_reason else "")
             )
             continue
@@ -1290,7 +1293,7 @@ def analyze(
         # ── consent-tier: legitimate but weaponizable → conscious Yes required.
         if binary in _DEFAULT_CONSENT:
             verdict = _stricter(verdict, Verdict.CONSENT)
-            reasons.append(f"consent-tier '{binary}' [{seg_norm}]")
+            reasons.append(f"consent-tier '{binary}' [{seg_show}]")
             continue
 
         known = binary in allow
@@ -1308,21 +1311,21 @@ def analyze(
         if not known and binary in prefixes:
             verdict = _stricter(verdict, Verdict.HARD_DENY)
             _allowed = ", ".join("'" + " ".join((binary,) + p) + "'" for p in prefixes[binary])
-            reasons.append(f"'{binary}' is allowlisted only as {_allowed} [{seg_norm}]")
+            reasons.append(f"'{binary}' is allowlisted only as {_allowed} [{seg_show}]")
             if binary not in candidates:
                 candidates.append(binary)   # v1.23.93: the owner sees the attempt
         elif not known:
             # DEFAULT-DENY: unknown binary never runs, regardless of danger.
             verdict = _stricter(verdict, Verdict.HARD_DENY)
-            reasons.append(f"unknown binary '{binary}' [{seg_norm}]")
+            reasons.append(f"unknown binary '{binary}' [{seg_show}]")
             if binary not in candidates:
                 candidates.append(binary)
         elif danger:
             # allowlisted but weaponizable → escalate to human, never auto-run.
             verdict = _stricter(verdict, Verdict.CONSENT)
-            reasons.append(f"allowlisted '{binary}' but danger: {danger} [{seg_norm}]")
+            reasons.append(f"allowlisted '{binary}' but danger: {danger} [{seg_show}]")
         else:
-            reasons.append(f"ok '{via or binary}' [{seg_norm}]")
+            reasons.append(f"ok '{via or binary}' [{seg_show}]")
 
     reason = "; ".join(reasons)
     return Analysis(verdict, reason, candidates=candidates, segments=seg_dump)
@@ -1378,7 +1381,7 @@ def analyze_interactive(command: str, extra_allow=None, extra_deny_bins=None,
                 reasons.append(whole.reason)
                 continue
             verdict = _stricter(verdict, Verdict.CONSENT)
-            reasons.append(f"interactive '{binary}' [{_normalize(seg)}]")
+            reasons.append(f"interactive '{binary}' [{' '.join(seg.split())}]")
             if binary in _INTERACTIVE_BINS:
                 continue
             args = _args_after_binary(seg) or []

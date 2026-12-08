@@ -139,3 +139,10 @@ def test_rg(cmd, want):
 ])
 def test_git(cmd, want):
     assert analyze(cmd).verdict == want
+
+
+def test_reason_keeps_original_case():
+    """v1.23.94: 'git -C' must not read like 'git -c' in the reason."""
+    r = analyze("git -C /repo log -1").reason
+    assert "[git -C /repo log -1]" in r
+    assert "[sudo ls -R]" in analyze_interactive("sudo ls -R").reason
