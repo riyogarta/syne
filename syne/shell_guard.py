@@ -65,6 +65,9 @@ class Analysis:
     reason: str
     candidates: list[str] = field(default_factory=list)
     segments: list[str] = field(default_factory=list)  # for audit/logging
+    # v1.23.97: the command to execute when it differs from the one given
+    # (symlinked command words pinned to the file they pointed to).
+    run_command: Optional[str] = None
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -942,7 +945,10 @@ def _first_token(segment: str) -> Optional[str]:
     return tokens[idx] if idx < len(tokens) else None
 
 
-def _path_untrusted(segment: str) -> bool:
+_AUTO = object()
+
+
+def _path_untrusted(segment: str, pin=_AUTO) -> bool:
     """The command word has a path outside _TRUSTED_BIN_DIRS (./x, /tmp/x,
     a relative dir/x): the file there is not the allowlisted program."""
     tok = _first_token(segment)
@@ -954,12 +960,59 @@ def _path_untrusted(segment: str) -> bool:
         return True
     if os.path.realpath(os.path.dirname(path)) in _TRUSTED_BIN_DIRS:
         return False
-    # A symlink to a trusted program (~/.local/bin/syne -> venv) is that
-    # program, but only under the same name: the rules are picked by the
-    # name written ('ls' -> /usr/bin/rm would be judged as ls). v1.23.96.
+    # v1.23.97: analyze() resolves the link once and passes it in, so the
+    # verdict and the path that runs come from the same resolution.
+    return (_symlink_target(segment) if pin is _AUTO else pin) is None
+
+
+def _symlink_target(segment: str) -> Optional[str]:
+    """The trusted program a command word outside _TRUSTED_BIN_DIRS links to
+    (~/.local/bin/syne -> the venv's syne), or None. Only under the same
+    name: the rules are picked by the name written ('ls' -> /usr/bin/rm
+    would be judged as ls). v1.23.96. v1.23.97: the command then runs this
+    path (Analysis.run_command), so a link swapped after the check runs
+    nothing else."""
+    tok = _first_token(segment)
+    if not tok or "/" not in tok:
+        return None
+    path = os.path.expanduser(_HOME_VAR.sub("~", tok))
+    if not os.path.isabs(path) or os.path.realpath(os.path.dirname(path)) in _TRUSTED_BIN_DIRS:
+        return None
     real = os.path.realpath(path)
-    return (os.path.dirname(real) not in _TRUSTED_BIN_DIRS
-            or os.path.basename(real) != os.path.basename(path))
+    if (os.path.dirname(real) in _TRUSTED_BIN_DIRS
+            and os.path.basename(real) == os.path.basename(path)):
+        return real
+    return None
+
+
+# Leading VAR=value words (plain, unquoted) and the command word as written.
+_RAW_HEAD = re.compile(r"(\s*(?:[A-Za-z_]\w*=[^\s'\"\\;&|<>()]*\s+)*)([^\s'\"\\;&|<>()]+)")
+
+
+def _pin_command(command: str, segs: list, pins: dict) -> Optional[str]:
+    """v1.23.97: the command with the command word of each segment in `pins`
+    (segment index -> resolved path) replaced by that path, so the program
+    run is the one that was checked even if the link changes afterwards.
+    None when a symlinked word cannot be located in the raw text (quoted
+    word, segment not found): the command must not run."""
+    if not pins:
+        return command
+    out, pos = [], 0
+    for k, seg in enumerate(segs[:max(pins) + 1]):
+        at = command.find(seg, pos)
+        if at < 0:
+            return None
+        if k in pins:
+            m = _RAW_HEAD.match(seg)
+            if not m or m.group(2) != _first_token(seg):
+                return None
+            out.append(command[pos:at] + m.group(1) + shlex.quote(pins[k]))
+            pos = at + m.end()
+        else:
+            out.append(command[pos:at + len(seg)])
+            pos = at + len(seg)
+    out.append(command[pos:])
+    return "".join(out)
 
 
 def _first_binary(segment: str) -> Optional[str]:
@@ -1183,6 +1236,7 @@ def analyze(
     reasons: list[str] = []
     candidates: list[str] = []
     seg_dump: list[str] = []
+    pins: dict[int, str] = {}
 
     for seg in raw_segments:
         seg_norm = _normalize(seg)
@@ -1215,7 +1269,10 @@ def analyze(
         # v1.23.93: './syne', '/tmp/rg' are files of the same name, not the
         # allowlisted programs. Interpreters and consent-tier binaries already
         # need approval whatever the path, so they keep their rules.
-        _untrusted = _path_untrusted(seg)
+        _pin = _symlink_target(seg)
+        if _pin is not None:
+            pins[len(seg_dump) - 1] = _pin
+        _untrusted = _path_untrusted(seg, _pin)
         if _untrusted and binary not in _INTERPRETERS and (
                 binary not in _DEFAULT_CONSENT or binary in ("git", "sed", "awk")):
             verdict = _stricter(verdict, Verdict.HARD_DENY)
@@ -1338,7 +1395,16 @@ def analyze(
             reasons.append(f"ok '{via or binary}' [{seg_show}]")
 
     reason = "; ".join(reasons)
-    return Analysis(verdict, reason, candidates=candidates, segments=seg_dump)
+    run_command = None
+    if pins and verdict != Verdict.HARD_DENY:
+        run_command = _pin_command(command, raw_segments, pins)
+        if run_command is None:
+            verdict = Verdict.HARD_DENY
+            reason = ("fail-closed: a symlinked command word could not be pinned to "
+                      "the file it points to (write it unquoted, or call the program "
+                      f"by name); {reason}")
+    return Analysis(verdict, reason, candidates=candidates, segments=seg_dump,
+                    run_command=run_command)
 
 
 # v1.23.88: `syne cli` runs commands that need a terminal (sudo, ssh, su,

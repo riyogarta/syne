@@ -208,7 +208,10 @@ async def run_shell(
     if check_only:
         # Caller runs the command themselves (e.g. remote node). Guard passed.
         return ShellResult(Outcome.ALLOWED, verdict=result.verdict)
-    return await _spawn(command, cwd, timeout, output_max, redact_fn)
+    # v1.23.97: a symlinked command word (~/.local/bin/syne) runs the file it
+    # pointed to when checked, so swapping the link afterwards runs nothing else.
+    run_cmd = result.run_command or command
+    return await _spawn(run_cmd, cwd, timeout, output_max, redact_fn)
 
 
 async def _spawn(command, cwd, timeout, output_max, redact_fn) -> ShellResult:
@@ -300,4 +303,5 @@ async def check_shell(command: str, *, db_pool=None, consent_enabled: bool = Tru
         return ("dry_run verdict: ALLOW by the shell guard, but this turn read outside "
                 "content (web/file/PDF/upload), so a real run waits for the owner's "
                 f"approval. Reason: {result.reason}")
-    return f"dry_run verdict: ALLOW (runs without approval). Reason: {result.reason}"
+    pinned = f". Runs as: {result.run_command}" if result.run_command else ""
+    return f"dry_run verdict: ALLOW (runs without approval). Reason: {result.reason}{pinned}"
