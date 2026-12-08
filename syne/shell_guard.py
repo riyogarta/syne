@@ -114,8 +114,6 @@ _DANGER_SIGNALS: list[tuple[str, "re.Pattern[str]"]] = [
     ("sudo / privilege escalation", re.compile(r'\bsudo\b|\bsu\b\s')),
     ("background/detach (&)", re.compile(r'&\s*$')),
     ("write flag on normally-read tool", re.compile(r'\bgit\b[^|;&]*\b(push|reset\s+--hard|clean\s+-\S*f)')),
-    # v1.23.88: rg runs the program given to --pre on every searched file.
-    ("rg preprocessor runs a program (--pre)", re.compile(r'\brg\b[^|;&]*\s--pre(-glob)?\b')),
     # mv touching a system dir, /tmp, or /dev (incl. /dev/null = destroy).
     # Match a system path ANYWHERE in the mv command: moving INTO them
     # (overwrite system file) and OUT of them (removing a system file) are
@@ -202,31 +200,61 @@ _GIT_READONLY_SUB: frozenset[str] = frozenset({
     "blame", "shortlog", "reflog", "stash",  # stash list/show only when no write args
     "grep", "cat-file", "version",
 })
-# Write-mutating branch flags: -d/-D/-M/-m/-c/-C makes 'git branch' a write.
-_GIT_WRITE_FLAGS: frozenset[str] = frozenset({
-    "-d", "-D", "-M", "-m", "-c", "-C", "--delete", "--move", "--copy",
-    "--set-upstream", "--unset-upstream", "--edit-description",
-    "--force", "-f",
+# v1.23.91: git option checks work on parsed options: bundled short flags
+# are split (-Df = -D -f) and a long option matches when it is a prefix of
+# a listed name (git accepts unique abbreviations: --open = --open-files-in-pager).
+# Options that write a file or start a program, on any read-only sub-command:
+_GIT_EXEC_WRITE_LONG: frozenset[str] = frozenset({
+    "output", "ext-diff", "open-files-in-pager",
+})
+# Per sub-command: options that write (refs, config) or start an editor.
+_GIT_BRANCH_WRITE_SHORT = frozenset("dDmMcCfut")
+_GIT_BRANCH_WRITE_LONG: frozenset[str] = frozenset({
+    "delete", "move", "copy", "force", "set-upstream", "set-upstream-to",
+    "unset-upstream", "edit-description", "create-reflog", "track",
+    "no-track", "recurse-submodules",
+})
+_GIT_TAG_WRITE_SHORT = frozenset("asuFmefd")
+_GIT_TAG_WRITE_LONG: frozenset[str] = frozenset({
+    "annotate", "sign", "local-user", "file", "message", "edit", "cleanup",
+    "create-reflog", "trailer", "force", "delete",
+})
+# Options that put 'git branch' / 'git tag' in list mode (names are then
+# patterns, nothing is created). --sort/--format/--column do NOT.
+_GIT_BRANCH_LIST_SHORT = frozenset("larv")
+_GIT_BRANCH_LIST_LONG: frozenset[str] = frozenset({
+    "list", "all", "remotes", "verbose", "contains", "no-contains",
+    "merged", "no-merged", "points-at", "show-current",
+})
+_GIT_TAG_LIST_SHORT = frozenset("lnv")
+_GIT_TAG_LIST_LONG: frozenset[str] = frozenset({
+    "list", "contains", "no-contains", "merged", "no-merged", "points-at", "verify",
 })
 
-_GIT_EXEC_WRITE_FLAGS: frozenset[str] = frozenset({
-    "--output", "--ext-diff", "--open-files-in-pager",
-})
-_GIT_TAG_LIST_FLAGS: frozenset[str] = frozenset({
-    "-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged",
-    "--points-at", "--format", "--sort", "-n", "-v", "--verify", "--column",
-    "--no-column", "-i", "--ignore-case",
-})
-_GIT_TAG_CREATE_FLAGS: frozenset[str] = frozenset({
-    "--annotate", "--sign", "--local-user", "--file", "--edit", "--cleanup",
-    "--create-reflog", "--trailer",
-})
-# With one of these, 'git branch' only lists (names are patterns).
-_GIT_LIST_FLAGS: frozenset[str] = frozenset({
-    "-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv",
-    "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
-    "--format", "--sort", "--show-current",
-})
+
+def _git_opts(rest) -> tuple:
+    """(short option letters, long option names, words) of the arguments
+    after a git sub-command. Everything after '--' is a word."""
+    shorts: set = set()
+    longs: list = []
+    words: list = []
+    for k, t in enumerate(rest):
+        if t == "--":
+            words.extend(rest[k + 1:])
+            break
+        if t.startswith("--"):
+            longs.append(t[2:].split("=", 1)[0])
+        elif t.startswith("-") and len(t) > 1:
+            shorts.update(t[1:])
+        else:
+            words.append(t)
+    return shorts, longs, words
+
+
+def _long_hit(longs, names) -> bool:
+    """A given long option names (or abbreviates) one of `names`."""
+    return any(b and any(nm.startswith(b) for nm in names) for b in longs)
+
 
 # sed: -n makes it a print-only pipeline (no in-place edits, no writes).
 # ALLOW only when -n is present AND no -i / --in-place (the mutating flag).
@@ -298,6 +326,8 @@ def _git_verdict(args) -> "Verdict":
         # (lowercase c only; '-C' is the benign chdir flag handled below).
         if base in _GIT_PRECMD_DANGER_FLAGS or t[:2] == '-c':
             return Verdict.CONSENT
+        if t.startswith("--exec-path="):
+            return Verdict.CONSENT      # v1.23.91: runs git programs from that dir
         # benign path-taking pre-command flags: skip the flag and its value.
         if base in _GIT_PRECMD_PATH_FLAGS:
             i += 1 if '=' in t else 2   # glued '--flag=val' is one token
@@ -313,35 +343,32 @@ def _git_verdict(args) -> "Verdict":
     if subcmd not in _GIT_READONLY_SUB:
         return Verdict.CONSENT
     rest = args[subcmd_idx + 1:]
-    # Write-mutating flags matter ONLY after the sub-command
-    # (git branch -D main is a write; pre-command -C/-c were handled above).
-    for t in rest:
-        if t in _GIT_WRITE_FLAGS:
-            return Verdict.CONSENT
-        # v1.23.88: --output writes a file, --ext-diff runs the external diff
-        # program, -O / --open-files-in-pager (git grep) runs a program.
-        base = t.split('=', 1)[0]
-        if base in _GIT_EXEC_WRITE_FLAGS or (subcmd == "grep" and t.startswith("-O")):
-            return Verdict.CONSENT
-    # v1.23.88: sub-commands that are read-only only in some forms.
-    words = [t for t in rest if not t.startswith('-')]
-    if subcmd == "stash" and (not words or words[0] not in ("list", "show")):
+    shorts, longs, words = _git_opts(rest)
+    # --output writes a file, --ext-diff runs the external diff program,
+    # -O / --open-files-in-pager (git grep) runs a program.
+    if _long_hit(longs, _GIT_EXEC_WRITE_LONG) or (subcmd == "grep" and "O" in shorts):
+        return Verdict.CONSENT
+    # Sub-commands that are read-only only in some forms.
+    if subcmd == "stash" and (not rest or rest[0] not in ("list", "show")):
         return Verdict.CONSENT          # bare stash = push; pop/drop/clear write
-    if subcmd == "remote" and words and words[0] not in ("show", "get-url"):
-        return Verdict.CONSENT          # add/remove/rename/set-url write
-    if subcmd == "tag":
-        # v1.23.90: -a/-s/-u/-F/-e create a tag (annotated/signed); for
-        # 'git branch' -a means --all and only lists, for 'git tag' it writes.
-        if any(t.split('=', 1)[0] in _GIT_TAG_CREATE_FLAGS
-               or (t.startswith('-') and not t.startswith('--')
-                   and any(ch in "asuFe" for ch in t[1:]))
-               for t in rest):
+    if subcmd == "remote" and ("--" in rest or (words and words[0] not in ("show", "get-url"))):
+        return Verdict.CONSENT          # add/remove/rename/set-url/update/prune write
+    if subcmd == "reflog" and rest and rest[0] in ("expire", "delete", "write", "drop"):
+        return Verdict.CONSENT          # removes the history used to recover commits
+    if subcmd == "branch":
+        if (shorts & _GIT_BRANCH_WRITE_SHORT) or _long_hit(longs, _GIT_BRANCH_WRITE_LONG):
             return Verdict.CONSENT
-        if words and not any(t.split('=', 1)[0] in _GIT_TAG_LIST_FLAGS for t in rest):
+        listing = bool(shorts & _GIT_BRANCH_LIST_SHORT) or any(
+            b in _GIT_BRANCH_LIST_LONG for b in longs)
+        if words and not listing:
+            return Verdict.CONSENT      # 'git branch x' creates
+    if subcmd == "tag":
+        if (shorts & _GIT_TAG_WRITE_SHORT) or _long_hit(longs, _GIT_TAG_WRITE_LONG):
+            return Verdict.CONSENT      # -a annotates (creates) for tag
+        listing = bool(shorts & _GIT_TAG_LIST_SHORT) or any(
+            b in _GIT_TAG_LIST_LONG for b in longs)
+        if words and not listing:
             return Verdict.CONSENT      # 'git tag v1' creates
-    if subcmd == "branch" and words and not any(
-            t in _GIT_LIST_FLAGS or t.split('=', 1)[0] in _GIT_LIST_FLAGS for t in rest):
-        return Verdict.CONSENT          # 'git branch x' creates
     return Verdict.ALLOW
 
 
@@ -350,36 +377,139 @@ def _git_verdict(args) -> "Verdict":
 # and s/// with print-only flags. Anything else (e, w, W, r, R, the e/w
 # flags of s///, a, i, c, y, labels and branches) needs approval: GNU sed's
 # e runs a shell command and w/W/r/R touch files.
-_SED_SAFE_CMD = re.compile(
-    r"\s*(?:"
-    + r"(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/[IM]*)"
-    + r"(?:\s*,\s*(?:(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)*/[IM]*)|[+~]\d+))?"
-    + r")?\s*!?\s*(?:"
-    + r"[pPlDdnNhHgGxz=]|[qQ]\s*\d*|\{"
-    + r"|s([^\\\n\s])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiImM0-9]*"
-    + r")\s*")
-_SED_SEP = re.compile(r"[\s;}]*")
+def _sed_address(script: str, i: int) -> Optional[int]:
+    """End of one sed address at i (i itself when there is none), or None
+    when it is malformed. Forms: N, N~S, $, /re/[IM], \\cREc[IM]."""
+    n = len(script)
+    if i < n and script[i].isdigit():
+        while i < n and script[i].isdigit():
+            i += 1
+        if i < n and script[i] == "~":
+            i += 1
+            while i < n and script[i].isdigit():
+                i += 1
+        return i
+    if i < n and script[i] == "$":
+        return i + 1
+    if i < n and script[i] in "/\\":
+        if script[i] == "\\":
+            if i + 1 >= n or script[i + 1] in "\\\n":
+                return None
+            delim, i = script[i + 1], i + 2
+        else:
+            delim, i = "/", i + 1
+        while i < n and script[i] != delim:
+            if script[i] == "\n":
+                return None
+            i += 2 if script[i] == "\\" else 1
+        if i >= n:
+            return None
+        i += 1
+        while i < n and script[i] in "IM":
+            i += 1
+        return i
+    return i
+
+
+def _sed_s_command(script: str, i: int) -> Optional[int]:
+    """End of an s/// command starting at i (on the 's'), or None when it is
+    malformed or uses a flag that writes or executes (w, W, e): only
+    g p i I m M and digits are accepted."""
+    n = len(script)
+    i += 1
+    if i >= n or script[i] in "\\\n":
+        return None
+    delim = script[i]
+    i += 1
+    for _part in range(2):
+        while i < n and script[i] != delim:
+            if script[i] == "\\":
+                i += 2
+                continue
+            if script[i] == "\n":
+                return None
+            i += 1
+        if i >= n:
+            return None
+        i += 1
+    while i < n and script[i] in "gpiImM0123456789":
+        i += 1
+    return i
 
 
 def _sed_script_is_readonly(script: str) -> bool:
-    pos, n = 0, len(script)
+    """True when every command of the sed script only prints or moves text
+    (v1.23.91: a small parser instead of one regex): addresses + p P l D d
+    n N h H g G x z = q Q, braces, comments, and s/// with print-only flags.
+    e, w, W, r, R, a, i, c, y, labels, branches and anything unparsed are
+    not read-only."""
+    i, n = 0, len(script)
     while True:
-        pos = _SED_SEP.match(script, pos).end()
-        if pos >= n:
+        while i < n and script[i] in " \t\n;}":
+            i += 1
+        if i >= n:
             return True
-        m = _SED_SAFE_CMD.match(script, pos)
-        if not m or m.end() == pos:
+        if script[i] == "#":
+            end = script.find("\n", i)
+            i = n if end == -1 else end
+            continue
+        j = _sed_address(script, i)
+        if j is None:
             return False
-        pos = m.end()
+        if j != i:
+            k = j
+            while k < n and script[k] in " \t":
+                k += 1
+            if k < n and script[k] == ",":
+                k += 1
+                while k < n and script[k] in " \t":
+                    k += 1
+                if k < n and script[k] in "+~":
+                    k += 1
+                    m = k
+                    while k < n and script[k].isdigit():
+                        k += 1
+                    if k == m:
+                        return False
+                else:
+                    k2 = _sed_address(script, k)
+                    if k2 is None or k2 == k:
+                        return False
+                    k = k2
+            j = k
+        while j < n and script[j] in " \t":
+            j += 1
+        if j < n and script[j] == "!":
+            j += 1
+            while j < n and script[j] in " \t":
+                j += 1
+        if j >= n:
+            return False
+        c = script[j]
+        if c == "s":
+            k = _sed_s_command(script, j)
+            if k is None:
+                return False
+            i = k
+        elif c in "pPDdnNhHgGxz={":
+            i = j + 1
+        elif c in "lqQ":
+            i = j + 1
+            while i < n and script[i] in " \t":
+                i += 1
+            while i < n and script[i].isdigit():
+                i += 1
+        else:
+            return False
 
 
 _SED_LONG_OK = frozenset({"--quiet", "--silent", "--regexp-extended", "--separate",
                           "--null-data", "--zero-terminated", "--posix", "--debug",
-                          "--sandbox", "--unbuffered", "--line-length", "--follow-symlinks"})
+                          "--sandbox", "--unbuffered", "--follow-symlinks"})
 
 
 def _sed_verdict(args) -> "Verdict":
-    """Classify a sed call. ALLOW only with -n (print mode), no -i / -f, and
+    """Classify a sed call. ALLOW only with no -i / -f and
     every script read-only (_sed_script_is_readonly). Anything else, or
     anything unclear, is CONSENT."""
     has_n = False
@@ -404,6 +534,11 @@ def _sed_verdict(args) -> "Verdict":
                 explicit = True
             elif base in ("--quiet", "--silent"):
                 has_n = True
+            elif base == "--line-length":
+                # v1.23.91: takes a value; without '=' it is the next word
+                # (it used to be read as the script, hiding the real one).
+                if not eq:
+                    i += 1
             elif base not in _SED_LONG_OK:
                 return Verdict.CONSENT     # --in-place, --file, unknown
             i += 1
@@ -441,8 +576,8 @@ def _sed_verdict(args) -> "Verdict":
         if not positional:
             return Verdict.CONSENT
         scripts.append(positional[0])
-    if not has_n:
-        return Verdict.CONSENT
+    # v1.23.91: -n is no longer required - without it sed also only prints
+    # to stdout; what can write or execute is in the script and the flags.
     if all(_sed_script_is_readonly(sc) for sc in scripts):
         return Verdict.ALLOW
     return Verdict.CONSENT
@@ -451,8 +586,76 @@ def _sed_verdict(args) -> "Verdict":
 # v1.23.88: an awk program runs without approval only when it cannot run a
 # command or write a file: no pipe (| other than ||), no system(), no
 # getline, no print/printf redirect (> or >>), no @load/@include.
-_AWK_UNSAFE_PROG = re.compile(
-    r"\bsystem\b|\bgetline\b|@\s*(?:load|include|namespace)|\bprintf?\b[^;{}\n]*>")
+_AWK_UNSAFE_PROG = re.compile(r"\bsystem\b|\bgetline\b|@")
+# After strings and regex literals are blanked: a '/' starts a regex literal
+# where an operand is expected (after these characters, or at the start).
+_AWK_REGEX_AFTER = frozenset("(,~!{};&|=<>?:+-*%^\n")
+
+
+def _awk_code(prog: str) -> Optional[str]:
+    """v1.23.91: the program with string and regex literals blanked out, so
+    '>' ';' '{' '|' inside them are not read as code; None when a literal is
+    unterminated."""
+    out = []
+    i, n = 0, len(prog)
+    last = ""
+    while i < n:
+        c = prog[i]
+        if c == '"':
+            j = i + 1
+            while j < n and prog[j] != '"':
+                if prog[j] == "\\":
+                    j += 1
+                elif prog[j] == "\n":
+                    return None
+                j += 1
+            if j >= n:
+                return None
+            out.append('""')
+            i, last = j + 1, '"'
+            continue
+        if c == "/" and (last == "" or last in _AWK_REGEX_AFTER):
+            j = i + 1
+            while j < n and prog[j] != "/":
+                if prog[j] == "\\":
+                    j += 1
+                elif prog[j] == "\n":
+                    return None
+                j += 1
+            if j >= n:
+                return None
+            out.append("//")
+            i, last = j + 1, "/"
+            continue
+        if c == "#":
+            end = prog.find("\n", i)
+            i = n if end == -1 else end
+            continue
+        out.append(c)
+        if not c.isspace():
+            last = c
+        i += 1
+    return "".join(out)
+
+
+def _awk_writes(code: str) -> bool:
+    """A print/printf whose statement has a '>' outside parentheses (output
+    redirect: > or >>), or a pipe anywhere ('|' that is not '||')."""
+    if "|" in code.replace("||", ""):
+        return True
+    for m in re.finditer(r"\bprintf?\b", code):
+        depth = 0
+        for ch in code[m.end():]:
+            if ch in ";}\n{":
+                if depth == 0:
+                    break
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif ch == ">" and depth == 0:
+                return True
+    return False
 _AWK_VALUE_FLAGS = frozenset({"-v", "-F"})
 
 
@@ -507,7 +710,23 @@ def _awk_verdict(args) -> "Verdict":
             return Verdict.CONSENT
         programs.append(positional[0])
     for prog in programs:
-        if "|" in prog.replace("||", "") or _AWK_UNSAFE_PROG.search(prog):
+        code = _awk_code(prog)
+        if code is None or _awk_writes(code) or _AWK_UNSAFE_PROG.search(code):
+            return Verdict.CONSENT
+    return Verdict.ALLOW
+
+
+# v1.23.91: rg options that start another program, checked on the parsed
+# arguments (quotes cannot hide them): --pre runs a preprocessor on every
+# searched file, --hostname-bin runs a program for hyperlinks.
+_RG_EXEC_LONG: frozenset[str] = frozenset({"--pre", "--hostname-bin"})
+
+
+def _rg_verdict(args) -> "Verdict":
+    for t in args:
+        if t == "--":
+            break
+        if t.split("=", 1)[0] in _RG_EXEC_LONG:
             return Verdict.CONSENT
     return Verdict.ALLOW
 
@@ -553,9 +772,18 @@ _SQ, _DQ, _BSL = chr(39), chr(34), chr(92)
 _SEPARATORS = frozenset({_SEMI, _PIPE, _AMP})
 
 _NL = chr(10)
-# Here-document operator: << (not <<< here-string), optional '-', optional
-# blanks, then the delimiter word (bare, or quoted with ' or ").
-_HEREDOC = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z0-9_.+-]+))")
+_CR = chr(13)
+_HASH = chr(35)
+# Here-document operator (v1.23.91: strict). Only these delimiter forms are
+# understood: WORD, 'WORD', "WORD", \WORD with WORD = letters, digits, _.
+# The word must end at a blank, an operator, a CR or the end of the line.
+# Any other '<<' (not '<<<') is fail-closed: sh joins mixed quoting,
+# backslashes and line continuations into one delimiter word, and a body
+# read with the wrong delimiter would hide the commands after it.
+_HEREDOC = re.compile(
+    r"<<(-?)[ \t]*(?:'([A-Za-z0-9_]+)'|\"([A-Za-z0-9_]+)\"|\\([A-Za-z0-9_]+)|([A-Za-z0-9_]+))"
+    r"(?=[ \t\n\r;&|<>()]|$)")
+_WORD_BREAK = frozenset(" \t\n;&|()<>")
 
 
 def _split_segments(command):
@@ -566,13 +794,17 @@ def _split_segments(command):
     so a line is a segment like any other.
     Here-document bodies (<<WORD ... WORD) are data, not commands: they are
     skipped up to the delimiter line and are not segments.
+    v1.23.91: an unquoted '#' that starts a word is a comment up to the end
+    of the line (sh ignores it, so quotes or '<<' inside it must not steer
+    the splitter); a '<<' whose delimiter is not a plain word fails closed.
     Redirects are kept in each segment so danger-signals still fire.
     Returns a list of segment strings, or None on an unterminated quote or
-    here-document (caller treats None as fail-closed)."""
+    here-document or an unsupported here-document form (caller treats None
+    as fail-closed)."""
     segs = []
     buf = []
     quote = None
-    heredocs = []      # pending (delimiter, strip_tabs) on the current line
+    heredocs = []      # pending (delimiter, strip_tabs, unquoted) on the current line
     i = 0
     n = len(command)
     while i != n:
@@ -593,20 +825,28 @@ def _split_segments(command):
             buf.append(command[i + 1])
             i = i + 2
             continue
+        if c == _HASH and (i == 0 or command[i - 1] in _WORD_BREAK):
+            # comment: skip to (not past) the end of the line
+            end = command.find(_NL, i)
+            i = n if end == -1 else end
+            continue
         if c == _LT:
             if command.startswith(_LT * 3, i):      # <<< here-string: plain data
                 buf.append(_LT * 3)
                 i = i + 3
                 continue
-            m = _HEREDOC.match(command, i)
-            if m:
-                word = m.group(2) if m.group(2) is not None else (
-                    m.group(3) if m.group(3) is not None else m.group(4))
-                if not word:
-                    return None
-                heredocs.append((word, bool(m.group(1))))
-                buf.append(m.group(0))
-                i = m.end()
+            if command.startswith(_LT * 2, i):
+                m = _HEREDOC.match(command, i)
+                if not m:
+                    return None                     # unsupported here-document form
+                word = next(g for g in m.groups()[1:] if g is not None)
+                end = m.end()
+                if end < n and command[end] == _CR:  # CRLF script: sh keeps the CR
+                    word = word + _CR
+                    end = end + 1
+                heredocs.append((word, bool(m.group(1)), m.group(5) is not None))
+                buf.append(command[i:end])
+                i = end
                 continue
         if c == _NL:
             seg = ''.join(buf).strip()
@@ -615,7 +855,7 @@ def _split_segments(command):
             buf = []
             i = i + 1
             # skip each pending here-document body, delimiter line included
-            for word, strip_tabs in heredocs:
+            for word, strip_tabs, unquoted in heredocs:
                 while True:
                     if i >= n:
                         return None          # body never closed: fail closed
@@ -624,6 +864,10 @@ def _split_segments(command):
                     i = n if end == -1 else end + 1
                     if (line.lstrip(chr(9)) if strip_tabs else line) == word:
                         break
+                    # bash joins backslash-newline inside an unquoted body,
+                    # so its delimiter line can differ from ours: fail closed.
+                    if unquoted and line.endswith(_BSL):
+                        return None
             heredocs = []
             continue
         if c in _SEPARATORS:
@@ -721,10 +965,80 @@ def normalize_allow_entry(entry) -> Optional[str]:
     return " ".join((parsed[0],) + parsed[1])
 
 
-def _check_danger(segment_norm: str) -> Optional[str]:
+_REDIRECT_REASON = "output redirect to a path"
+
+
+def _unquoted_write_redirect(segment: str) -> bool:
+    """v1.23.91: True when the segment has an UNQUOTED output redirect to a
+    file: >, >>, >|, N>, <> - but not >&N / >&- (fd duplication) and not
+    to /dev/null. A '>' inside quotes is data (awk '$3 > 100'), and a
+    digit before '>' no longer hides a redirect (1>file writes too)."""
+    quote = None
+    i, n = 0, len(segment)
+    while i < n:
+        c = segment[i]
+        if quote:
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in (_SQ, _DQ):
+            quote = c
+            i += 1
+            continue
+        if c == _BSL:
+            i += 2
+            continue
+        if c == _LT and segment.startswith(_LT + _GT, i):
+            return True
+        if c == _GT:
+            j = i + 1
+            if j < n and segment[j] == _AMP:
+                k = j + 1
+                while k < n and segment[k] in " \t":
+                    k += 1
+                tgt = re.match(r"\d+|-", segment[k:])
+                if tgt and (k + tgt.end() >= n or segment[k + tgt.end()] in " \t"):
+                    i = k + tgt.end()
+                    continue
+                return True
+            if j < n and segment[j] in (_GT, _PIPE):
+                j += 1
+            while j < n and segment[j] in " \t":
+                j += 1
+            k = j
+            while k < n and segment[k] not in " \t;&|<>":
+                k += 1
+            if segment[j:k] != "/dev/null":
+                return True
+            i = k
+            continue
+        i += 1
+    return False
+
+
+def _plain(segment: str) -> str:
+    """The segment as the program sees its words: quotes removed (shlex),
+    lower-cased, single spaces. Flags hidden in quotes ('--pre', "-exec")
+    are visible here."""
+    try:
+        return " ".join(shlex.split(segment, comments=False, posix=True)).lower()
+    except ValueError:
+        return _normalize(segment)
+
+
+def _check_danger(segment: str) -> Optional[str]:
+    """Danger signals of one RAW segment (v1.23.91: run on the text as typed
+    and on its unquoted words; the redirect signal only counts unquoted
+    operators)."""
+    norm, plain = _normalize(segment), _plain(segment)
     for reason, pat in _DANGER_SIGNALS:
-        if pat.search(segment_norm):
+        if reason == _REDIRECT_REASON:
+            continue
+        if pat.search(norm) or pat.search(plain):
             return reason
+    if _unquoted_write_redirect(segment):
+        return _REDIRECT_REASON
     return None
 
 
@@ -884,11 +1198,18 @@ def analyze(
                 reasons.append(f"fail-closed: unparseable awk segment [{seg_norm}]")
                 continue
             _tiered = _awk_verdict(_bargs)
+        elif binary == "rg" and binary in allow:
+            _bargs = _args_after_binary(seg)
+            if _bargs is None:
+                verdict = _stricter(verdict, Verdict.HARD_DENY)
+                reasons.append(f"fail-closed: unparseable rg segment [{seg_norm}]")
+                continue
+            _tiered = _rg_verdict(_bargs)
 
         if _tiered is not None:
             # Danger signals ALSO run so redirect / write-flag patterns can
             # escalate an ALLOW to CONSENT (belt-and-suspenders).
-            _danger_reason = _check_danger(seg_norm)
+            _danger_reason = _check_danger(seg)
             if _danger_reason:
                 _tiered = _stricter(_tiered, Verdict.CONSENT)
             verdict = _stricter(verdict, _tiered)
@@ -914,7 +1235,7 @@ def analyze(
                 if tuple(_pargs[:len(_p)]) == _p:
                     known, via = True, " ".join((binary,) + _p)
                     break
-        danger = _check_danger(seg_norm)
+        danger = _check_danger(seg)
 
         if not known and binary in prefixes:
             verdict = _stricter(verdict, Verdict.HARD_DENY)
@@ -961,11 +1282,20 @@ def analyze_interactive(command: str, extra_allow=None, extra_deny_bins=None,
     haram = _check_haram(_normalize(command))
     if haram:
         return Analysis(Verdict.HARD_DENY, f"forbidden: {haram}", segments=[_normalize(command)])
+    if "$" + _SQ in command:
+        # bash ANSI-C quoting: '\'' inside $'...' does not end the quote,
+        # which the splitter (written for sh) would misread.
+        return Analysis(Verdict.HARD_DENY, "fail-closed: $'...' quoting is not supported here",
+                        segments=[_normalize(command)])
     segs = _split_segments(command)
     if not segs:
         return Analysis(Verdict.HARD_DENY, "fail-closed: unparseable command")
     verdict, reasons, candidates = Verdict.ALLOW, [], []
     for seg in segs:
+        # v1.23.91: the here-document body was already skipped by the
+        # splitter; drop the operator too, so the segment on its own is not
+        # read as an unterminated here-document.
+        seg = _HEREDOC.sub("", seg).replace(_CR, " ").strip() or seg
         binary = _first_binary(seg)
         if binary == "sudo" or binary in _INTERACTIVE_BINS:
             # The segment as a whole is still checked: a runtime-denylisted
@@ -1023,12 +1353,12 @@ def describe_policy() -> str:
         "call with dry_run=true "
         "to check an exact command before claiming it can or cannot run.\n"
         f"- Runs without approval: {allow}; git read-only ({git_ro}); "
-        "sed -n whose script only prints (no e/w/W/r/R, no s///e or s///w, "
+        "sed whose script only prints (no e/w/W/r/R, no s///e or s///w, "
         "no -i/-f); awk whose program has no pipe, system(), getline or "
         f"print redirect (no -f/-i); {pip_bins} read-only ({pip_ro}); "
         f"{interp} only with {vh}.\n"
         f"- Needs owner approval: {consent}; {interp} running code (-c, -m, "
-        f"script); other {pip_bins}/git/sed/awk forms; any allowed command "
+        f"script); other {pip_bins}/git/sed/awk forms; rg --pre / --hostname-bin; any allowed command "
         f"with a danger signal ({danger}).\n"
         "- Every line of a multi-line command is checked on its own; "
         "here-document bodies are data.\n"

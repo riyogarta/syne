@@ -38,7 +38,7 @@ def test_newline_and_heredoc(cmd, allow, want):
     ("sed -n '1e touch /tmp/x' f", C), ("sed -n 'w /tmp/y' f", C),
     ("sed -ni 's/a/b/' f", C), ("sed -n 's/a/b/w /tmp/x' f", C),
     ("sed -n 's/a/id/e' f", C), ("sed -n -f s.sed f", C), ("sed -n '1r /etc/passwd' f", C),
-    ("sed -n 'p;W /tmp/z' f", C), ("sed -n --in-place 'p' f", C), ("sed 's/a/b/' f", C),
+    ("sed -n 'p;W /tmp/z' f", C), ("sed -n --in-place 'p' f", C), ("sed 's/a/b/' f", A),
 ])
 def test_sed(cmd, want):
     assert analyze(cmd).verdict == want
@@ -56,7 +56,7 @@ def test_awk(cmd, want):
 
 
 @pytest.mark.parametrize("cmd,want", [
-    ("rg -n foo src", A), ("rg --pre ./prog x .", C), ("rg --pre-glob '*.pdf' x", C),
+    ("rg -n foo src", A), ("rg --pre ./prog x .", C), ("rg --pre-glob '*.pdf' x", A),
     ("git log --oneline -5", A), ("git diff HEAD~1", A), ("git grep -n x", A),
     ("git diff --output=/tmp/z", C), ("git log --output /tmp/z", C),
     ("git diff --ext-diff", C), ("git grep -Ovim x", C),
