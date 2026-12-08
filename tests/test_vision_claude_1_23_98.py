@@ -45,7 +45,7 @@ def test_any_driver_goes_through_chat_driver(monkeypatch, driver):
 
 
 def test_model_flagged_without_vision_is_still_sent(monkeypatch):
-    """v1.23.100: no pre-check; the model's own error is shown."""
+    """v1.24.00: no pre-check; the model's own error is shown."""
     class _P:
         supports_vision = False
 

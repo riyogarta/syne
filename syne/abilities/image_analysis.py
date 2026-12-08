@@ -294,7 +294,7 @@ class ImageAnalysisAbility(Ability):
         from ..llm.provider import ChatMessage
         label = entry.get("label") or entry.get("key") or "model"
         try:
-            # v1.23.100: no pre-check on supports_vision. The image is sent;
+            # v1.24.00: no pre-check on supports_vision. The image is sent;
             # if the model cannot read it, its own API error is shown.
             provider = await create_provider(entry)
             resp = await provider.chat(
