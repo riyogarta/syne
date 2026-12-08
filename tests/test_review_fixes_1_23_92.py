@@ -126,14 +126,19 @@ def test_local_bin_not_trusted_but_symlink_to_venv_is(tmp_path):
     import os
     import sys
     from syne.shell_guard import Verdict, analyze
-    venv_bin = os.path.dirname(sys.executable)
-    target = os.path.join(venv_bin, os.path.basename(sys.executable))
-    link = tmp_path / "syne"
+    target = os.path.realpath(sys.executable)
+    name = os.path.basename(target)
+    link = tmp_path / name
     link.symlink_to(target)
     (tmp_path / "ls").write_text("")
-    allow = ["syne status"]
+    allow = [f"{name} status"]
     assert analyze(f"{link} status", extra_allow=allow).verdict == Verdict.ALLOW
     assert analyze(f"{tmp_path}/ls", extra_allow=allow).verdict == Verdict.HARD_DENY
+    # v1.23.96: same target, another name -> judged by the written name, denied
+    other = tmp_path / "sub"
+    other.mkdir()
+    (other / "cat").symlink_to(target)
+    assert analyze(f"{other}/cat x").verdict == Verdict.HARD_DENY
     assert analyze("$HOME/x").verdict == Verdict.HARD_DENY
     assert analyze("${HOME}/x").verdict == Verdict.HARD_DENY
 

@@ -954,8 +954,12 @@ def _path_untrusted(segment: str) -> bool:
         return True
     if os.path.realpath(os.path.dirname(path)) in _TRUSTED_BIN_DIRS:
         return False
-    # a symlink to a trusted program (~/.local/bin/syne -> venv) is that program
-    return os.path.dirname(os.path.realpath(path)) not in _TRUSTED_BIN_DIRS
+    # A symlink to a trusted program (~/.local/bin/syne -> venv) is that
+    # program, but only under the same name: the rules are picked by the
+    # name written ('ls' -> /usr/bin/rm would be judged as ls). v1.23.96.
+    real = os.path.realpath(path)
+    return (os.path.dirname(real) not in _TRUSTED_BIN_DIRS
+            or os.path.basename(real) != os.path.basename(path))
 
 
 def _first_binary(segment: str) -> Optional[str]:
