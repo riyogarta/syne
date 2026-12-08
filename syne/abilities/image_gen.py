@@ -11,6 +11,8 @@ The entry decides the provider:
   driver codex                          → Responses API, image_generation tool
   driver google_cca                     → Gemini API generateContent (IMAGE)
   anything else (Claude, Ollama, ...)   → asked through chat; text = error
+  v1.24.02: chat models are asked for SVG; an <svg> answer is
+  rendered to PNG with headless Chromium (Playwright)
 API key comes from the entry's credential_key.
 
 Output size (v1.23.51): optional `size` preset, default "square" (1024x1024).
@@ -22,6 +24,7 @@ Vertex and OpenAI keep their square output and say so in the result.
 import base64
 import logging
 import os
+import re
 import time
 import httpx
 
@@ -53,6 +56,55 @@ def resolve_size(name) -> tuple[str, int, int]:
         key = DEFAULT_SIZE
     w, h = SIZE_PRESETS[key]
     return key, w, h
+
+
+# ── v1.24.02: SVG from chat-only models (Claude, Ollama, ...) ──────────────
+SVG_PROMPT = (
+    "Draw this image as one complete, self-contained SVG: {prompt}\n\n"
+    "Rules: reply with only the SVG code, starting with <svg and ending with "
+    "</svg>. Use viewBox=\"0 0 1024 1024\". Make it detailed (shapes, "
+    "gradients, shading, background). No external images, fonts or links, "
+    "no scripts."
+)
+SVG_RENDER_WIDTH = 1024
+_SVG_RE = re.compile(r"<svg\b.*?</svg\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def extract_svg(text: str) -> str:
+    """First complete <svg>...</svg> in a model answer ('' if none)."""
+    m = _SVG_RE.search(text or "")
+    return m.group(0) if m else ""
+
+
+async def render_svg_png(svg: str, width: int = SVG_RENDER_WIDTH) -> bytes:
+    """SVG -> PNG with headless Chromium (Playwright, as website_screenshot).
+    JavaScript off and every network request aborted: the SVG comes from a
+    model and must not fetch anything."""
+    from playwright.async_api import async_playwright
+    html = (
+        "<!doctype html><html><head><style>"
+        "html,body{margin:0;padding:0;background:#fff}"
+        f"svg{{display:block;width:{width}px;height:auto}}"
+        "</style></head><body>" + svg + "</body></html>"
+    )
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=["--no-sandbox"])
+        try:
+            page = await browser.new_page(
+                java_script_enabled=False,
+                viewport={"width": width, "height": width},
+            )
+            await page.route("**/*", lambda route: route.abort())
+            await page.set_content(html, wait_until="load", timeout=30000)
+            el = await page.query_selector("svg")
+            if el is None:
+                raise ValueError("no <svg> element after parsing")
+            box = await el.bounding_box()
+            if not box or box["width"] < 1 or box["height"] < 1:
+                raise ValueError("SVG has no visible size")
+            return await el.screenshot(type="png")
+        finally:
+            await browser.close()
 
 
 def parse_codex_image_sse(raw: str) -> tuple[str, str, str]:
@@ -439,14 +491,23 @@ class ImageGenAbility(Ability):
         return {"success": False, "error": f"{label} returned no image" + (f": {text[:300]}" if text else "")}
 
     async def _gen_chat(self, prompt: str, provider, model: str, label: str) -> bytes | dict:
-        """Drivers without an image API (Claude, Ollama, ...): ask the model;
-        it answers with text, which is shown as the error."""
+        """Drivers without an image API (Claude, Ollama, ...).
+
+        v1.24.02: the model is asked to draw the image as SVG. An <svg> in the
+        answer is rendered to PNG (headless Chromium); any other answer is
+        shown as the error."""
         from ..llm.provider import ChatMessage
         resp = await provider.chat(
-            [ChatMessage(role="user", content=f"Generate an image: {prompt}")],
-            model=model or None, max_tokens=1024, thinking_budget=0,
+            [ChatMessage(role="user", content=SVG_PROMPT.format(prompt=prompt))],
+            model=model or None, max_tokens=16000, thinking_budget=0,
         )
         text = (resp.content or "").strip()
+        svg = extract_svg(text)
+        if svg:
+            try:
+                return await render_svg_png(svg)
+            except Exception as e:
+                return {"success": False, "error": f"{label} drew SVG, but rendering failed: {type(e).__name__}: {e}"}
         return {"success": False, "error": f"{label} returned no image" + (f": {text[:300]}" if text else "")}
 
     async def _resolve_model_entry(self, model_key: str) -> tuple[dict | None, str]:
