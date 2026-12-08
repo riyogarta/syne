@@ -132,7 +132,7 @@ def test_predicate_order_from_config():
 def test_surah_group_is_not_a_unit():
     """v1.23.81: only the group 'unit' names the unit in head/title patterns."""
     idx = QF.surah_index_from({2: "Al-Baqarah"}, {2: 286})
-    assert R.parse_title("T 2:5", r"^T (?P<surah>\d+):(?P<a1>\d+)$", idx) == (None, "no_unit")
+    assert R.parse_title("T 2:5", r"^T (?P<surah>\d+):(?P<a1>\d+)$", idx) == (None, "pattern_no_unit_group")
     assert R.parse_title("T 2:5", r"^T (?P<unit>\d+):(?P<a1>\d+)$", idx) == (R.Ref(2, 5, 5), "ok")
     assert R.parse_head("T 2:5", r"^T (?P<surah>\d+):(?P<a1>\d+)") is None
 

@@ -327,6 +327,10 @@ def parse_title(title: str, pattern: str,
     m = re.match(pattern, (title or "").strip())
     if not m:
         return None, "no_match"
+    if not ({"unit", "name"} & set(m.re.groupindex)):
+        # v1.23.92: e.g. an old seed with another group name: say so instead of
+        # every title failing as no_unit.
+        return None, "pattern_no_unit_group"
     g = m.groupdict()
     return make_ref(index, (g.get("name") or "").strip() or None,
                     g.get("unit"), g.get("a1"), g.get("a2"))

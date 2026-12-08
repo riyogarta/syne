@@ -1691,10 +1691,12 @@ class WhatsAppChannel:
         # 👀 receipt + typing indicator. The trigger word is mandatory
         # everywhere on WhatsApp (DM included), so anything reaching this
         # line was addressed to us by name — no extra check needed.
+        await self._react(chat_jid, sender_jid, msg_id, "👀")
+        # v1.23.92: checked after the reaction's await, right before the turn
+        # is registered, so an edit arriving during that await is not missed.
         if self._edit_marks.replaced(chat_jid, msg_id, bool(edited_of)):
             logger.info("[whatsapp] %s was edited before its turn started; answering the edit only", msg_id)
             return
-        await self._react(chat_jid, sender_jid, msg_id, "👀")
         _me = self._turns.register(chat_jid, msg_id)
         presence = _ChatPresenceIndicator(self, chat_jid)
         await presence.start()

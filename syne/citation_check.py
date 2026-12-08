@@ -51,6 +51,7 @@ _REASONS = {
     "unknown_unit": "this unit does not exist",
     "unit_conflict": "the name and the number point to different units",
     "no_unit": "no unit given",
+    "pattern_no_unit_group": "title pattern has no unit/name group",
     "item_out_of_range": "this item number does not exist in that unit",
     "bad_range": "the range is invalid or runs past the end of the unit",
     "item_not_in_kg": "this item is not in the stored reference",

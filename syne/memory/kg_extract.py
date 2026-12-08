@@ -418,8 +418,12 @@ async def _target_rules() -> tuple:
         pt = await get_config(PROTECTED_TYPES_KEY, None)
         if isinstance(pt, list):
             protected = [t for t in pt if isinstance(t, str) and t]
-    except Exception:
-        pass
+        _TARGET_CACHE["rules_ok"] = True
+    except Exception as e:
+        # v1.23.92: remembered so target_indexes() does not cache an empty
+        # result for an hour after one failed config read (a pool timeout).
+        _TARGET_CACHE["rules_ok"] = False
+        logger.warning(f"KG target rules could not be read: {e}")
     return _refs.target_configs(sources), max_range, protected
 
 
@@ -431,6 +435,9 @@ async def target_indexes(conn) -> list:
     if _TARGET_CACHE["index"] is not None and now - _TARGET_CACHE["at"] < _TARGET_CACHE_TTL:
         return _TARGET_CACHE["index"]
     targets, max_range, protected = await _target_rules()
+    if not _TARGET_CACHE.get("rules_ok", True):
+        # Keep serving the last good indexes (or none) and retry next call.
+        return _TARGET_CACHE["index"] or []
     out: list = []
     for cfg in targets.values():
         rows = await conn.fetch(

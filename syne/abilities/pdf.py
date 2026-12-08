@@ -734,6 +734,9 @@ class PdfAbility(Ability):
     _DRAWING_MIN_VECTORS = 20  # above this → page has technical drawing (CAD-like)
     _DRAWING_MAX_TEXT_CHARS = 800  # if also < this much text → drawing dominates
     _MIXED_MIN_IMAGE_COVER = 0.25  # text page whose embedded images cover >= this share → also vision
+    # v1.23.92: a full-page image with only this much text is a scan with a
+    # stamp or header layer (court filings, fax headers), not an OCR'd page.
+    _FULLPAGE_SCAN_MAX_TEXT_CHARS = 200
 
     # Vision budget
     _VISION_MAX_PAGES = 10  # max pages to send to vision (cost/time guard)
@@ -909,6 +912,7 @@ class PdfAbility(Ability):
                 # Share of the page covered by embedded raster images
                 # (scanned tables, screenshots, photos of text).
                 img_cover = 0.0
+                full_page_img = False
                 try:
                     page_area = page.rect.get_area() or 1.0
                     for info in page.get_image_info():
@@ -916,8 +920,12 @@ class PdfAbility(Ability):
                         # A full-page image under a text layer is a slide
                         # background, letterhead or a scan already OCR'd:
                         # the text is there, vision adds cost only.
-                        if not r.is_empty and r.get_area() < 0.9 * page_area:
+                        if r.is_empty:
+                            continue
+                        if r.get_area() < 0.9 * page_area:
                             img_cover += r.get_area()
+                        else:
+                            full_page_img = True
                     img_cover = min(img_cover / page_area, 1.0)
                 except Exception:
                     pass
@@ -927,7 +935,8 @@ class PdfAbility(Ability):
                     per_page_mode.append("image")  # image-only → OCR
                 elif vec_count >= self._DRAWING_MIN_VECTORS and len(t) < self._DRAWING_MAX_TEXT_CHARS:
                     per_page_mode.append("drawing")  # technical drawing → text + vision
-                elif img_cover >= self._MIXED_MIN_IMAGE_COVER:
+                elif img_cover >= self._MIXED_MIN_IMAGE_COVER or (
+                        full_page_img and len(t) < self._FULLPAGE_SCAN_MAX_TEXT_CHARS):
                     per_page_mode.append("mixed")  # text + large image → text + vision OCR
                 else:
                     per_page_mode.append("text")  # regular text page

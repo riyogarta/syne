@@ -22,6 +22,13 @@ logger = logging.getLogger("syne.llm.openai")
 _TOTAL_ATTEMPTS = _MAX_RETRIES + 1  # 5
 
 
+def _as_parts(content) -> list:
+    """Content as a list of Chat Completions parts."""
+    if isinstance(content, list):
+        return list(content)
+    return [{"type": "text", "text": content}] if content else []
+
+
 def _merge_consecutive(messages: list[dict]) -> list[dict]:
     """Merge consecutive same-role messages (can happen after orphan removal)."""
     if not messages:
@@ -30,10 +37,15 @@ def _merge_consecutive(messages: list[dict]) -> list[dict]:
     for msg in messages[1:]:
         prev = result[-1]
         if msg["role"] == prev["role"] and msg["role"] in ("user", "system"):
-            # Merge content
+            # Merge content. v1.23.92: content may be a list of parts (an
+            # image message); joining it as a string raised TypeError, so
+            # a session with a dropped tool call next to a photo stayed stuck.
             prev_content = prev.get("content", "") or ""
             msg_content = msg.get("content", "") or ""
-            prev["content"] = (prev_content + "\n" + msg_content).strip()
+            if isinstance(prev_content, str) and isinstance(msg_content, str):
+                prev["content"] = (prev_content + "\n" + msg_content).strip()
+            else:
+                prev["content"] = _as_parts(prev_content) + _as_parts(msg_content)
         else:
             result.append(msg)
     return result

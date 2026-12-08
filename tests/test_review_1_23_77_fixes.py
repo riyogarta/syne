@@ -23,7 +23,7 @@ def test_compression_read_from_magic_bytes(tmp_path):
 @pytest.mark.skipif(not shutil.which("bzip2"), reason="bzip2 not installed")
 def test_damaged_backup_is_refused(tmp_path):
     good = tmp_path / "g.sql.bz2"
-    good.write_bytes(bz2.compress(b"SELECT 1;\n" * 1000))
+    good.write_bytes(bz2.compress(b"--\n-- PostgreSQL database dump\n--\n" + b"SELECT 1;\n" * 1000))
     assert CB._check_backup_file(str(good)) == ""
     bad = tmp_path / "b.sql.bz2"
     bad.write_bytes(good.read_bytes()[:40])

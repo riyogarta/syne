@@ -47,17 +47,54 @@ def _decompress_cmd(filepath):
     return None
 
 
+_DUMP_MARK = b"PostgreSQL database dump"
+
+
+def _dump_head(filepath, size=65536):
+    """First bytes of the (decompressed) dump."""
+    cmd = _decompress_cmd(filepath)
+    if cmd is None:
+        with open(filepath, "rb") as f:
+            return f.read(size)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        return proc.stdout.read(size)
+    finally:
+        proc.stdout.close()
+        proc.kill()
+        proc.wait()
+
+
 def _check_backup_file(filepath):
     """Test the file before the database is dropped. Returns an error or ''."""
     if os.path.getsize(filepath) == 0:
         return "backup file is empty"
     kind = _compression(filepath)
-    if kind is None:
-        return ""
-    test = subprocess.run([kind, "-t", filepath], capture_output=True, text=True)
-    if test.returncode != 0:
-        return f"backup file is damaged ({kind} -t: {(test.stderr or '').strip()[:200]})"
+    if kind is not None:
+        test = subprocess.run([kind, "-t", filepath], capture_output=True, text=True)
+        if test.returncode != 0:
+            return f"backup file is damaged ({kind} -t: {(test.stderr or '').strip()[:200]})"
+    # v1.23.92: only a pg_dump file is restored; any other SQL file (or a
+    # valid archive of something else) used to replace the database.
+    if _DUMP_MARK not in _dump_head(filepath):
+        return "not a pg_dump backup (no 'PostgreSQL database dump' header)"
     return ""
+
+
+def _restored_ok(db_user, db_name):
+    """'' when the restored database has the config table with rows (checked
+    before the schema migration, which would create an empty one)."""
+    r = subprocess.run(
+        ["docker", "exec", "syne-db", "psql", "-U", db_user, "-d", db_name, "-tAc",
+         "SELECT count(*) FROM config"],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        return (r.stderr or "config table missing").strip()[:200]
+    try:
+        return "" if int((r.stdout or "0").strip() or 0) > 0 else "config table is empty"
+    except ValueError:
+        return f"unexpected answer: {r.stdout.strip()[:100]}"
 
 
 def _dump_to(output, db_user, db_name):
@@ -282,10 +319,26 @@ def run_restore(filepath):
                 returncode = result.returncode
                 stderr = result.stderr.decode() if result.stderr else ""
 
+        safety_name = os.path.basename(safety_path)
+        # v1.23.92: psql exits 0 even when statements fail, so the result
+        # is judged from the restored data and the ERROR lines.
+        missing = _restored_ok(db_user, db_name)
+        errors = [ln.strip() for ln in (stderr or "").splitlines() if "ERROR:" in ln]
+        if missing:
+            return False, (
+                f"Restore failed: {missing}"
+                + (f" (first error: {errors[0][:200]})" if errors else "")
+                + f". Safety backup available: {safety_name}"
+            )
+
         # Schema migration
         _run_schema_migration(syne_dir)
 
-        safety_name = os.path.basename(safety_path)
+        if errors:
+            return True, (
+                f"Restored with {len(errors)} error(s), first: {errors[0][:200]}. "
+                f"Safety backup: {safety_name}"
+            )
         if returncode != 0:
             return True, f"Restored (with warnings). Safety backup: {safety_name}"
         return True, f"Database restored successfully. Safety backup: {safety_name}"
