@@ -496,6 +496,7 @@ params (temperature, max_tokens, thinking_budget, top_p, top_k, frequency_penalt
 and reasoning_visible, plus an optional `capabilities` object.
 - `capabilities` overrides what the driver would otherwise guess from the model name: `thinking_mode` (adaptive | budget | level | effort | none), `api_mode` (responses | chat, OpenAI only), `reserved_output_tokens` (positive int), `vision` (bool). Missing/null = auto-detect. Edit via /models → model → 🧩 Capabilities. Lets a new model (GPT-7, Claude 6, Gemini 5, ...) work without a code change when name detection guesses wrong.
 - Managed via `/model` and `/embedding` commands — avoid editing raw JSON directly.
+- An Ollama embedding entry may carry `keep_alive` (default `-1` = keep the model loaded; or seconds, or a duration like `24h`). Syne sends it with every embed request, so no Ollama server setting is needed. A shorter value frees RAM but the model then reloads on the next request, which can take a minute after a reload from disk while the recall embed waits only `embedding.recall_timeout` seconds. Set it with /embedding → model → Keep Alive.
 - Each model has its own `thinking_budget` and `reasoning_visible` per-model settings.
 - **Warning**: Invalid JSON in these registries will break model selection.
 

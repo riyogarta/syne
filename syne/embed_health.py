@@ -312,6 +312,48 @@ async def _quick_embed(provider, text: str) -> list:
     return vector
 
 
+# v1.23.89: warm-up at start. Ollama loads a model on its first request;
+# after a boot or an Ollama restart that took 49-65 s on the owner's server,
+# far past the 10 s recall embed, so the first turns were refused as
+# "embedding down". Syne now sends one embed at start with a long timeout.
+WARMUP_TIMEOUT = 180.0
+WARMUP_TRIES = 5
+
+
+async def warm_up(provider_getter: Callable[[], object], sleep=asyncio.sleep) -> bool:
+    """Load the Ollama embedding model once at start. Runs as a background
+    embed, so a recall that times out meanwhile is excused (busy, not dead).
+    Never marks the service down: a failure is only logged, the recall path
+    keeps deciding. True when a vector came back."""
+    try:
+        entry = await active_embedding_entry()
+    except Exception as e:
+        logger.debug(f"Embedding warm-up skipped: {e}")
+        return False
+    if entry.get("driver") != "ollama":
+        return False
+    for attempt in range(WARMUP_TRIES):
+        provider = provider_getter()
+        if provider is None:
+            return False
+        t0 = time.monotonic()
+        try:
+            async with background_embed():
+                resp = await provider.embed_fast("warm up", timeout=WARMUP_TIMEOUT)
+            if getattr(resp, "vector", None):
+                logger.info(f"Embedding model warmed up in {time.monotonic() - t0:.1f}s")
+                return True
+            logger.warning("Embedding warm-up: empty vector")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"Embedding warm-up attempt {attempt + 1}/{WARMUP_TRIES} "
+                           f"failed: {_describe(e, WARMUP_TIMEOUT)}")
+        if attempt < WARMUP_TRIES - 1:
+            await sleep(min(60.0, 10.0 * (attempt + 1)))
+    return False
+
+
 def schedule_owner_notice() -> None:
     try:
         asyncio.get_running_loop().create_task(_notify_owner())
@@ -452,7 +494,8 @@ async def restart_ollama(progress: ProgressFn = None) -> str:
     await say("🧪 Testing one embed...")
     try:
         from .llm.ollama import OllamaProvider
-        resp = await OllamaProvider(embedding_model=model, base_url=base).embed_fast(
+        resp = await OllamaProvider(embedding_model=model, base_url=base,
+                                    keep_alive=entry.get("keep_alive")).embed_fast(
             "health check", timeout=120,
         )
         if not getattr(resp, "vector", None):

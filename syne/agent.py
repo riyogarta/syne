@@ -184,6 +184,13 @@ class SyneAgent:
                 embed_provider_getter=lambda: self.memory.provider if self.memory else None,
             ))
 
+        # 13. v1.23.89: load the Ollama embedding model now, not on the first
+        # recall (a cold load can take a minute, the recall waits 10 s).
+        if background:
+            from .embed_health import warm_up as _warm_up
+            self._embed_warmup_task = asyncio.create_task(_warm_up(
+                lambda: self.memory.provider if self.memory else None))
+
         logger.info("Syne agent started.")
 
     async def _run_startup_migration(self):
@@ -261,7 +268,7 @@ class SyneAgent:
                 await self._dedup_task
             except asyncio.CancelledError:
                 pass
-        for _name in ('_bm25_backfill_task', '_kg_extract_task'):
+        for _name in ('_bm25_backfill_task', '_kg_extract_task', '_embed_warmup_task'):
             _bf = getattr(self, _name, None)
             if _bf and not _bf.done():
                 _bf.cancel()

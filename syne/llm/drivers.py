@@ -328,6 +328,7 @@ async def create_embedding_provider(embed_entry: dict) -> LLMProvider:
         return OllamaProvider(
             embedding_model=model_id,
             base_url=base_url,
+            keep_alive=embed_entry.get("keep_alive"),   # v1.23.89, per model
         )
     
     # API-key-based providers need a key

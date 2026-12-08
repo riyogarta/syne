@@ -8,6 +8,7 @@ import asyncio
 import httpx
 import logging
 import random
+import re
 from typing import Optional
 from .provider import LLMProvider, ChatMessage, ChatResponse, EmbeddingResponse, StreamCallbacks
 
@@ -44,17 +45,57 @@ _BATCH_TIMEOUT = 180.0
 _MAX_RETRIES = 3
 _BASE_DELAY = 1.0  # initial backoff
 
+# v1.23.89: how long Ollama keeps the embedding model loaded after a request,
+# sent with every request (per model entry, field "keep_alive"). Ollama's
+# own default is 5 minutes; a cold load took up to 65 s on the owner's
+# server, far past the 10 s recall embed. -1 = keep it loaded.
+DEFAULT_KEEP_ALIVE = -1
+_KEEP_ALIVE_RE = re.compile(r"^-?\d+(?:\.\d+)?(?:ms|s|m|h)?$")
+
+
+def normalize_keep_alive(value):
+    """A keep_alive value Ollama accepts: an integer number of seconds
+    (-1 = forever, 0 = unload at once) or a duration string like "30m",
+    "24h". None, empty or anything else gives DEFAULT_KEEP_ALIVE."""
+    if isinstance(value, bool) or value is None:
+        return DEFAULT_KEEP_ALIVE
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value == value and abs(value) < 1e12 else DEFAULT_KEEP_ALIVE
+    text = str(value).strip().lower()
+    if not text or not _KEEP_ALIVE_RE.match(text):
+        return DEFAULT_KEEP_ALIVE
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    return text
+
+
+def describe_keep_alive(value) -> str:
+    v = normalize_keep_alive(value)
+    if isinstance(v, int):
+        if v < 0:
+            return "forever (-1)"
+        if v == 0:
+            return "unload after each request (0)"
+        return f"{v}s"
+    return v
+
 
 class OllamaProvider(LLMProvider):
     """Ollama provider for local embeddings."""
+
+    keep_alive = DEFAULT_KEEP_ALIVE
 
     def __init__(
         self,
         embedding_model: str = "qwen3-embedding:0.6b",
         base_url: str = "http://localhost:11434",
+        keep_alive=DEFAULT_KEEP_ALIVE,
     ):
         self.embedding_model = embedding_model
         self.base_url = base_url.rstrip("/")
+        self.keep_alive = normalize_keep_alive(keep_alive)
 
     @property
     def name(self) -> str:
@@ -101,7 +142,7 @@ class OllamaProvider(LLMProvider):
                     async with httpx.AsyncClient(timeout=_EMBED_TIMEOUT) as client:
                         resp = await client.post(
                             f"{self.base_url}/api/embed",
-                            json={"model": model, "input": text},
+                            json={"model": model, "input": text, "keep_alive": self.keep_alive},
                         )
                         resp.raise_for_status()
                         data = resp.json()
@@ -145,7 +186,7 @@ class OllamaProvider(LLMProvider):
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(
                     f"{self.base_url}/api/embed",
-                    json={"model": model, "input": text},
+                    json={"model": model, "input": text, "keep_alive": self.keep_alive},
                 )
                 if resp.status_code >= 400:
                     raise RuntimeError(
@@ -187,7 +228,8 @@ class OllamaProvider(LLMProvider):
                     async with httpx.AsyncClient(timeout=_BATCH_TIMEOUT) as client:
                         resp = await client.post(
                             f"{self.base_url}/api/embed",
-                            json={"model": model, "input": texts},
+                            json={"model": model, "input": texts,
+                                  "keep_alive": self.keep_alive},
                         )
                         resp.raise_for_status()
                         data = resp.json()

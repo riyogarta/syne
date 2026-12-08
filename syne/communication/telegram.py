@@ -5263,6 +5263,9 @@ Or just send me a message!"""
             f"Driver: <code>{driver}</code> | Model: <code>{model_id}</code>\n"
             f"Dimensions: {dims} | Cost: {cost}"
         )
+        if driver == "ollama":
+            from ..llm.ollama import describe_keep_alive
+            text += f"\nKeep alive: {describe_keep_alive(entry.get('keep_alive'))}"
         if is_active:
             text += "\n✅ <b>Active</b>"
 
@@ -5270,6 +5273,8 @@ Or just send me a message!"""
         if not is_active:
             buttons.append([InlineKeyboardButton("✅ Set Active", callback_data=f"embed:set_active:{embed_key}")])
         buttons.append([InlineKeyboardButton("✏️ Edit Label", callback_data=f"embed:edit_label:{embed_key}")])
+        if driver == "ollama":
+            buttons.append([InlineKeyboardButton("⏱ Keep Alive", callback_data=f"embed:keep_alive:{embed_key}")])
         buttons.append([InlineKeyboardButton("🗑 Delete", callback_data=f"embed:delete_confirm:{embed_key}")])
         buttons.append([InlineKeyboardButton("⬅️ Back", callback_data="embed:main")])
 
@@ -5399,6 +5404,31 @@ Or just send me a message!"""
             else:
                 await query.answer(f"Failed: {result[:50]}", show_alert=True)
             await self._embed_menu_main(query)
+
+        elif data.startswith("embed:keep_alive:"):
+            # v1.23.89: how long Ollama keeps this model loaded (per model).
+            from ..llm.ollama import describe_keep_alive
+            embed_key = data.split(":", 2)[2]
+            models = await get_config("provider.embedding_models", [])
+            entry = next((m for m in models if m.get("key") == embed_key), None)
+            if not entry:
+                await query.answer("Embedding not found", show_alert=True)
+                return
+            self._auth_state[user.id] = {
+                "type": "embed_keep_alive",
+                "embed_key": embed_key,
+                "chat_id": query.message.chat_id,
+            }
+            await query.edit_message_text(
+                f"⏱ <b>Keep Alive — {entry.get('label', embed_key)}</b>\n\n"
+                f"Now: {describe_keep_alive(entry.get('keep_alive'))}\n\n"
+                "How long Ollama keeps this model in memory after a request. "
+                "Send <code>-1</code> (forever, default), a duration such as "
+                "<code>30m</code> or <code>24h</code>, or seconds. A model that is "
+                "unloaded takes long to load again, and the recall waits only a few seconds.\n"
+                "Send /cancel to abort.",
+                parse_mode="HTML",
+            )
 
         elif data.startswith("embed:edit_label:"):
             embed_key = data.split(":", 2)[2]
@@ -9358,6 +9388,8 @@ Or just send me a message!"""
             return await self._process_wsearch_input(user_id, chat_id, text, state, context)
         elif auth_type == "embed_edit_label":
             return await self._process_embed_edit_label(user_id, chat_id, text, state, context)
+        elif auth_type == "embed_keep_alive":
+            return await self._process_embed_keep_alive(user_id, chat_id, text, state, context)
         elif auth_type == "eval_add":
             return await self._process_addeval_input(user_id, chat_id, text, state, context)
         elif auth_type == "group_alias":
@@ -10145,6 +10177,39 @@ Or just send me a message!"""
             await bot.send_message(chat_id=chat_id, text="❌ Embedding not found in registry.")
 
         self._auth_state.pop(user_id, None)
+        return True
+
+    async def _process_embed_keep_alive(self, user_id: int, chat_id: int, text: str, state: dict, context) -> bool:
+        """v1.23.89: set keep_alive on one Ollama embedding entry."""
+        from ..llm.ollama import _KEEP_ALIVE_RE, describe_keep_alive, normalize_keep_alive
+        bot = context.bot if context else self.app.bot
+        raw = text.strip().lower()
+        if not _KEEP_ALIVE_RE.match(raw):
+            await bot.send_message(
+                chat_id=chat_id,
+                text="❌ Send -1, a number of seconds, or a duration like 30m / 24h. /cancel to abort.")
+            return True
+        value = normalize_keep_alive(raw)
+        embed_key = state.get("embed_key", "")
+        models = await get_config("provider.embedding_models", [])
+        entry = next((m for m in models if m.get("key") == embed_key), None)
+        self._auth_state.pop(user_id, None)
+        if not entry:
+            await bot.send_message(chat_id=chat_id, text="❌ Embedding not found in registry.")
+            return True
+        entry["keep_alive"] = value
+        await set_config("provider.embedding_models", models)
+        active = await get_config("provider.active_embedding", None)
+        if active == embed_key and self.agent:
+            try:
+                await self.agent.reload_provider(raise_on_unavailable=False)
+            except Exception as e:
+                logger.warning(f"reload after keep_alive change failed: {e}")
+        await bot.send_message(
+            chat_id=chat_id,
+            text=f"✅ Keep alive of <b>{entry.get('label', embed_key)}</b>: {describe_keep_alive(value)}",
+            parse_mode="HTML",
+        )
         return True
 
     async def _process_addembed_input(self, user_id: int, chat_id: int, text: str, state: dict, context) -> bool:
