@@ -59,13 +59,9 @@ def resolve_size(name) -> tuple[str, int, int]:
 
 
 # ── v1.24.02: SVG from chat-only models (Claude, Ollama, ...) ──────────────
-SVG_PROMPT = (
-    "Draw this image as one complete, self-contained SVG: {prompt}\n\n"
-    "Rules: reply with only the SVG code, starting with <svg and ending with "
-    "</svg>. Use viewBox=\"0 0 1024 1024\". Make it detailed (shapes, "
-    "gradients, shading, background). No external images, fonts or links, "
-    "no scripts."
-)
+# v1.24.04: only what is needed to get an SVG back. No style or detail
+# instructions: the image follows the user's prompt and nothing else.
+SVG_PROMPT = "Reply with only SVG code (<svg>...</svg>) for this image:\n\n{prompt}"
 SVG_RENDER_WIDTH = 1024
 _SVG_RE = re.compile(r"<svg\b.*?</svg\s*>", re.IGNORECASE | re.DOTALL)
 
@@ -563,12 +559,16 @@ class ImageGenAbility(Ability):
                     "properties": {
                         "prompt": {
                             "type": "string",
-                            "description": "Detailed description of the image to generate",
+                            "description": (
+                                "The user's image request copied exactly as the user wrote it: "
+                                "same words, same language. Do not translate, rephrase, "
+                                "expand or add details."
+                            ),
                         },
                         "style": {
                             "type": "string",
                             "enum": ["realistic", "artistic", "anime", "sketch", "photographic"],
-                            "description": "Style of the generated image (optional)",
+                            "description": "Only when the user explicitly asks for one of these styles.",
                         },
                         "size": {
                             "type": "string",
