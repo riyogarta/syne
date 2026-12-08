@@ -852,7 +852,7 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 | `/embedding` | Manage embedding models | Owner |
 | `/evaluator` | Manage evaluator model | Owner |
 | `/vision` | Manage vision provider (for OCR / image analysis). Any /models entry (Claude, ChatGPT/Codex, Grok, Gemini, OpenAI-compatible, Ollama, ...); the chat model can stay different. A model that cannot read images shows its own API error. Picking the chat model itself sends images to it directly | Owner |
-| `/imagegen` | Manage image generation provider | Owner |
+| `/imagegen` | Manage image generation provider. Any /models entry (Together, OpenAI, Vertex/Gemini, ChatGPT/Codex, Grok, OpenAI-compatible, ...); a model that cannot make images shows its own error | Owner |
 | `/checker` | Rule checker: off, default model, evaluator, or any /models entry (incl. Ollama); `timeout <sec>` | Owner |
 | `/guard` | Memory guard: on/off and the model that judges drafts (any /models entry, incl. Ollama) | Owner |
 | `/browse` | Browse directories (share session with CLI) | Owner |

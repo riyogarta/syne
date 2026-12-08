@@ -5,6 +5,12 @@ The entry decides the provider:
   driver vertex                         → Vertex AI (Gemini image / Imagen)
   driver openai_compat, api.openai.com  → OpenAI Image API
   driver openai_compat, together        → Together AI images
+  v1.24.01, any other entry (no pre-block; the model's own error is shown):
+  driver openai_compat (other) / others → {base_url}/images/generations
+  driver xai                            → api.x.ai /images/generations (OAuth)
+  driver codex                          → Responses API, image_generation tool
+  driver google_cca                     → Gemini API generateContent (IMAGE)
+  anything else (Claude, Ollama, ...)   → asked through chat; text = error
 API key comes from the entry's credential_key.
 
 Output size (v1.23.51): optional `size` preset, default "square" (1024x1024).
@@ -47,6 +53,31 @@ def resolve_size(name) -> tuple[str, int, int]:
         key = DEFAULT_SIZE
     w, h = SIZE_PRESETS[key]
     return key, w, h
+
+
+def parse_codex_image_sse(raw: str) -> tuple[str, str, str]:
+    """v1.24.01: Responses SSE stream -> (image base64, answer text, error)."""
+    import json as _json
+    b64, text, err = "", "", ""
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        try:
+            ev = _json.loads(line[5:].strip())
+        except ValueError:
+            continue
+        t = ev.get("type", "")
+        if t == "response.output_item.done":
+            item = ev.get("item") or {}
+            if item.get("type") == "image_generation_call" and item.get("result"):
+                b64 = item["result"]
+        elif t == "response.output_text.delta":
+            text += ev.get("delta", "")
+        elif t in ("error", "response.failed"):
+            e = ev.get("error") or (ev.get("response") or {}).get("error") or {}
+            err = (e.get("message") if isinstance(e, dict) else str(e)) or ev.get("message", "") or t
+    return b64, text, err
 
 
 class ImageGenAbility(Ability):
@@ -114,7 +145,10 @@ class ImageGenAbility(Ability):
                 prompt, api_key=api_key, model=model, width=width, height=height,
             )
         else:
-            return {"success": False, "error": f"Model '{entry.get('label', model_key)}' (driver {driver}) cannot generate images. Choose another in /imagegen."}
+            # v1.24.01: no pre-block; every other entry is tried.
+            image_bytes = await self._gen_via_driver(prompt, entry, api_key)
+            if size_name != DEFAULT_SIZE:
+                size_note = f" (size {size_name} not supported for this provider yet, made the default size)"
 
         if isinstance(image_bytes, dict):
             return image_bytes  # error dict
@@ -188,7 +222,7 @@ class ImageGenAbility(Ability):
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    async def _gen_vertex_gemini(self, prompt: str, base: str, api_key: str) -> bytes | dict:
+    async def _gen_vertex_gemini(self, prompt: str, base: str, api_key: str, who: str = "Vertex") -> bytes | dict:
         """Generate image via Vertex AI Gemini image models (`:generateContent`).
 
         Response shape:
@@ -209,7 +243,7 @@ class ImageGenAbility(Ability):
                 )
 
                 if resp.status_code != 200:
-                    return {"success": False, "error": f"Vertex HTTP {resp.status_code}: {resp.text[:200]}"}
+                    return {"success": False, "error": f"{who} HTTP {resp.status_code}: {resp.text[:200]}"}
 
                 data = resp.json()
                 candidates = data.get("candidates", [])
@@ -217,7 +251,7 @@ class ImageGenAbility(Ability):
                     # Prompt blocked by safety filters returns no candidates.
                     feedback = data.get("promptFeedback", {})
                     reason = feedback.get("blockReason", "no candidates returned")
-                    return {"success": False, "error": f"Vertex returned no image ({reason})"}
+                    return {"success": False, "error": f"{who} returned no image ({reason})"}
 
                 parts = candidates[0].get("content", {}).get("parts", [])
                 for part in parts:
@@ -228,11 +262,11 @@ class ImageGenAbility(Ability):
                 finish = candidates[0].get("finishReason", "")
                 return {
                     "success": False,
-                    "error": f"No image data in Vertex response (finishReason: {finish or 'unknown'})",
+                    "error": f"No image data in {who} response (finishReason: {finish or 'unknown'})",
                 }
 
         except httpx.TimeoutException:
-            return {"success": False, "error": "Vertex timeout (60s)"}
+            return {"success": False, "error": f"{who} timeout (60s)"}
         except Exception as e:
             return {"success": False, "error": str(e)}
 
@@ -315,6 +349,105 @@ class ImageGenAbility(Ability):
             return {"success": False, "error": "OpenAI timeout (60s)"}
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    # ── v1.24.01: any /models entry in /imagegen ──────────────────────────
+    # No pre-block. Each entry is tried the way its provider generates
+    # images; if the model cannot, its own error (or text answer) is shown.
+
+    async def _gen_via_driver(self, prompt: str, entry: dict, api_key: str) -> bytes | dict:
+        driver = entry.get("driver", "")
+        model = entry.get("model_id", "")
+        label = entry.get("label") or entry.get("key") or "model"
+        try:
+            if driver in ("openai_compat", "others"):
+                base = (entry.get("base_url") or "").rstrip("/")
+                if not base:
+                    return {"success": False, "error": f"{label}: no base_url in /models"}
+                return await self._gen_openai_compat(prompt, base, api_key, model, label)
+            if driver == "google_cca":
+                from ..llm.google import _GEMINI_API
+                base = (entry.get("base_url") or _GEMINI_API).rstrip("/")
+                return await self._gen_vertex_gemini(prompt, f"{base}/models/{model}", api_key, who=label)
+            from ..llm.drivers import create_provider
+            provider = await create_provider(entry)
+            if driver == "codex":
+                return await self._gen_codex(prompt, provider, model, label)
+            if driver == "xai":
+                provider._refresh_token_sync()
+                return await self._gen_openai_compat(
+                    prompt, provider.base_url.rstrip("/"), provider.access_token, model, label,
+                )
+            return await self._gen_chat(prompt, provider, model, label)
+        except Exception as e:
+            return {"success": False, "error": f"{label}: {type(e).__name__}: {e}"}
+
+    async def _gen_openai_compat(self, prompt: str, base: str, api_key: str, model: str, label: str) -> bytes | dict:
+        """OpenAI-compatible POST {base}/images/generations (xAI Grok Imagine,
+        OpenRouter, Groq, ...). Accepts b64_json or a URL in the answer."""
+        try:
+            async with httpx.AsyncClient(timeout=120) as client:
+                resp = await client.post(
+                    f"{base}/images/generations",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={"model": model, "prompt": prompt, "n": 1},
+                )
+                if resp.status_code != 200:
+                    return {"success": False, "error": f"{label} HTTP {resp.status_code}: {resp.text[:300]}"}
+                item = (resp.json().get("data") or [{}])[0]
+                if item.get("b64_json"):
+                    return base64.b64decode(item["b64_json"])
+                if item.get("url"):
+                    from ..security import is_url_safe_async
+                    safe, reason = await is_url_safe_async(item["url"])
+                    if not safe:
+                        return {"success": False, "error": f"Image URL blocked: {reason}"}
+                    img = await client.get(item["url"])
+                    if img.status_code != 200:
+                        return {"success": False, "error": f"{label}: failed to download the image (HTTP {img.status_code})"}
+                    return img.content
+                return {"success": False, "error": f"{label}: no image data in the answer"}
+        except httpx.TimeoutException:
+            return {"success": False, "error": f"{label} timeout (120s)"}
+
+    async def _gen_codex(self, prompt: str, provider, model: str, label: str) -> bytes | dict:
+        """ChatGPT/Codex OAuth: Responses API with the image_generation tool."""
+        body = {
+            "model": model or provider.chat_model,
+            "instructions": "Generate the image the user describes with the image_generation tool.",
+            "input": [{"role": "user", "content": prompt}],
+            "tools": [{"type": "image_generation"}],
+            "stream": True,
+            "store": False,
+        }
+        url = f"{provider.base_url}{provider._responses_path}"
+        headers = provider._get_headers()
+        raw = ""
+        try:
+            async with httpx.AsyncClient(timeout=180) as client:
+                async with client.stream("POST", url, json=body, headers=headers) as resp:
+                    async for chunk in resp.aiter_text():
+                        raw += chunk
+                    if resp.status_code >= 400:
+                        return {"success": False, "error": f"{label} HTTP {resp.status_code}: {raw[:300]}"}
+        except httpx.TimeoutException:
+            return {"success": False, "error": f"{label} timeout (180s)"}
+        b64, text, err = parse_codex_image_sse(raw)
+        if b64:
+            return base64.b64decode(b64)
+        if err:
+            return {"success": False, "error": f"{label}: {err}"}
+        return {"success": False, "error": f"{label} returned no image" + (f": {text[:300]}" if text else "")}
+
+    async def _gen_chat(self, prompt: str, provider, model: str, label: str) -> bytes | dict:
+        """Drivers without an image API (Claude, Ollama, ...): ask the model;
+        it answers with text, which is shown as the error."""
+        from ..llm.provider import ChatMessage
+        resp = await provider.chat(
+            [ChatMessage(role="user", content=f"Generate an image: {prompt}")],
+            model=model or None, max_tokens=1024, thinking_budget=0,
+        )
+        text = (resp.content or "").strip()
+        return {"success": False, "error": f"{label} returned no image" + (f": {text[:300]}" if text else "")}
 
     async def _resolve_model_entry(self, model_key: str) -> tuple[dict | None, str]:
         """Look up model_key in the /models registry → (entry, api_key)."""
