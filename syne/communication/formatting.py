@@ -632,3 +632,27 @@ def _format_text_segment(text: str) -> str:
     text = re.sub(r'^#{1,6}\s+(.+)$', r'<b>\1</b>', text)
     
     return text
+
+
+# Telegram caps a photo/document caption at 1024 characters (counted as
+# UTF-16 units after entity parsing) and a caption cannot show a table.
+TELEGRAM_CAPTION_LIMIT = 1024
+
+
+def _has_md_table(text: str) -> bool:
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith('|') and s.count('|') >= 2:
+            return True
+    return False
+
+
+def telegram_caption_fits(text: str) -> bool:
+    """True when ``text`` can go out as a Telegram caption: no markdown table
+    and at most TELEGRAM_CAPTION_LIMIT visible characters once rendered."""
+    if not text:
+        return True
+    if _has_md_table(text):
+        return False
+    visible = _html.unescape(re.sub(r'<[^>]+>', '', markdown_to_telegram_html(text)))
+    return len(visible.encode('utf-16-le')) // 2 <= TELEGRAM_CAPTION_LIMIT

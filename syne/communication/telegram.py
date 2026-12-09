@@ -11570,6 +11570,7 @@ Or just send me a message!"""
         _extra_media = _all_media[1:]
         _marker_after_extract = "[[CONSENT_BUTTONS:hash=" in (caption_text or "")
         _keep_paths = await self._is_owner_dm(chat_id)
+        _raw_caption = caption_text
         caption_text = process_outbound(caption_text, strip_paths=not _keep_paths)
         _marker_after_outbound = "[[CONSENT_BUTTONS:hash=" in (caption_text or "")
         if _marker_in_input or _marker_after_extract or _marker_after_outbound:
@@ -11582,11 +11583,16 @@ Or just send me a message!"""
 
         if media_path and os.path.isfile(media_path):
             try:
-                from .formatting import markdown_to_telegram_html
+                from .formatting import markdown_to_telegram_html, telegram_caption_fits
 
-                # Truncate caption for Telegram (max 1024 for photos/documents)
-                if len(caption_text) > 1024:
-                    caption_text = caption_text[:1020] + "..."
+                # A caption is capped at 1024 chars and renders no tables. Text
+                # that is too long or holds a table goes out as a normal message
+                # right after the file, through _send_response (cards for wide
+                # tables, HTML formatting, splitting, no truncation).
+                _follow_text = None
+                if caption_text and not telegram_caption_fits(caption_text):
+                    _follow_text = _raw_caption
+                    caption_text = ""
 
                 # Convert caption to HTML (consistent with _send_response)
                 caption_html = markdown_to_telegram_html(caption_text) if caption_text else None
@@ -11604,19 +11610,18 @@ Or just send me a message!"""
                                 parse_mode="HTML" if caption_html else None,
                                 reply_parameters=reply_params,
                             )
-                    async def _send_photo_plain():
-                        with open(media_path, "rb") as fh:
-                            return await bot.send_photo(
-                                chat_id=chat_id,
-                                photo=fh,
-                                caption=caption_text or None,
-                                reply_parameters=reply_params,
-                            )
                     try:
                         sent_msg = await self._telegram_retry(_send_photo_with_html, op="send_photo")
-                    except Exception:
-                        # HTML parse may have failed — retry without parse_mode
-                        sent_msg = await self._telegram_retry(_send_photo_plain, op="send_photo_plain")
+                    except Exception as _cap_err:
+                        if not caption_html:
+                            raise
+                        # Caption rejected: send the photo bare, the text follows
+                        # as a formatted message instead of raw markdown.
+                        logger.warning(f"send_photo with caption failed ({_cap_err}); caption goes as a message")
+                        caption_html = None
+                        if _follow_text is None:
+                            _follow_text = _raw_caption
+                        sent_msg = await self._telegram_retry(_send_photo_with_html, op="send_photo_bare")
                 else:
                     # Use InputFile with explicit basename so recipient sees
                     # a clean filename (not the full server path).
@@ -11631,18 +11636,16 @@ Or just send me a message!"""
                                 parse_mode="HTML" if caption_html else None,
                                 reply_parameters=reply_params,
                             )
-                    async def _send_doc_plain():
-                        with open(media_path, "rb") as fh:
-                            return await bot.send_document(
-                                chat_id=chat_id,
-                                document=InputFile(fh, filename=fname),
-                                caption=caption_text or None,
-                                reply_parameters=reply_params,
-                            )
                     try:
                         sent_msg = await self._telegram_retry(_send_doc_with_html, op="send_document")
-                    except Exception:
-                        sent_msg = await self._telegram_retry(_send_doc_plain, op="send_document_plain")
+                    except Exception as _cap_err:
+                        if not caption_html:
+                            raise
+                        logger.warning(f"send_document with caption failed ({_cap_err}); caption goes as a message")
+                        caption_html = None
+                        if _follow_text is None:
+                            _follow_text = _raw_caption
+                        sent_msg = await self._telegram_retry(_send_doc_with_html, op="send_document_bare")
                 logger.info(f"Sent media: {media_path} to {chat_id}")
                 if sent_msg is not None:
                     from ..sent_ids import record_sent_ids
@@ -11674,6 +11677,14 @@ Or just send me a message!"""
                         logger.info(f"Sent extra media: {_extra} to {chat_id}")
                     except Exception as _ee:
                         logger.error(f"Failed to send extra media {_extra}: {_ee}")
+                # Text that did not fit a caption goes after the file(s). Its
+                # own try: the files already landed, a failure here must not
+                # trigger the full-text fallback below (it would resend them).
+                if _follow_text and _follow_text.strip():
+                    try:
+                        await self._send_response(chat_id, _follow_text, context)
+                    except Exception as _fe:
+                        logger.error(f"Failed to send text after media: {_fe}")
                 return sent_msg
             except Exception as e:
                 logger.error(f"Failed to send media {media_path}: {e}")
