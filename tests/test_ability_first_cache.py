@@ -68,6 +68,10 @@ class _StubConversation:
         self.provider = MagicMock()
         self.provider.supports_vision = provider_supports_vision
 
+    def _vision_is_chat_model(self):
+        # v1.23.98: /vision is not the chat model in these tests
+        return False
+
     def _inline_text_document(self, _input_data):
         # Not exercised by the image tests below; return None so the
         # native-fallback branch behaves like the real one for our

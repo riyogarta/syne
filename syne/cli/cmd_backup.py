@@ -1,6 +1,7 @@
 """Backup and restore commands."""
 
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -48,6 +49,7 @@ def _decompress_cmd(filepath):
 
 
 _DUMP_MARK = b"PostgreSQL database dump"
+_ROLE_MISSING = re.compile(r'ERROR:\s+role "[^"]+" does not exist')
 
 
 def _dump_head(filepath, size=65536):
@@ -97,13 +99,29 @@ def _restored_ok(db_user, db_name):
         return f"unexpected answer: {r.stdout.strip()[:100]}"
 
 
+def private_backup_dir(path):
+    """Create the backup folder readable only by Syne's user (0700). A
+    backup holds every token, API key and the WhatsApp session (v1.24.07)."""
+    os.makedirs(path, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
 def _dump_to(output, db_user, db_name):
     """pg_dump | bzip2 -9 > output. Returns (ok, error message)."""
     dump_proc = subprocess.Popen(
-        ["docker", "exec", "syne-db", "pg_dump", "-U", db_user, "-d", db_name],
+        # v1.24.07: no owner/privilege statements. Each install has its own
+        # random DB user, so a backup restored on another server named a
+        # role that does not exist there (one error per object).
+        ["docker", "exec", "syne-db", "pg_dump", "--no-owner", "--no-privileges",
+         "-U", db_user, "-d", db_name],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
-    with open(output, "wb") as f:
+    # 0600 from the first byte (not left to the umask), also when the file
+    # already existed.
+    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "wb") as f:
         comp_proc = subprocess.Popen(
             _COMPRESS_CMD, stdin=dump_proc.stdout, stdout=f, stderr=subprocess.PIPE,
         )
@@ -164,8 +182,7 @@ def run_backup(output=None):
 
     # Default output path
     if output is None:
-        backup_dir = os.path.join(syne_dir, "backup")
-        os.makedirs(backup_dir, exist_ok=True)
+        backup_dir = private_backup_dir(os.path.join(syne_dir, "backup"))
         timestamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
         output = os.path.join(backup_dir, f"syne-backup-{timestamp}{BACKUP_EXT}")
     output = os.path.expanduser(output)
@@ -259,7 +276,7 @@ def run_restore(filepath):
 
     # Safety: auto-backup current DB before restore
     backup_dir = os.path.join(syne_dir, "backup")
-    os.makedirs(backup_dir, exist_ok=True)
+    private_backup_dir(backup_dir)
     timestamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
     safety_path = os.path.join(backup_dir, f"pre-restore-{timestamp}{BACKUP_EXT}")
 
@@ -323,7 +340,11 @@ def run_restore(filepath):
         # v1.23.92: psql exits 0 even when statements fail, so the result
         # is judged from the restored data and the ERROR lines.
         missing = _restored_ok(db_user, db_name)
-        errors = [ln.strip() for ln in (stderr or "").splitlines() if "ERROR:" in ln]
+        # Backups from before v1.24.07 name the old server's DB user in
+        # OWNER/GRANT statements; on another server those fail harmlessly
+        # (the restoring user owns everything), so they are not counted.
+        errors = [ln.strip() for ln in (stderr or "").splitlines()
+                  if "ERROR:" in ln and not _ROLE_MISSING.search(ln)]
         if missing:
             return False, (
                 f"Restore failed: {missing}"

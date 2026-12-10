@@ -56,23 +56,27 @@ else
 fi
 
 # ── 3. Ensure Python 3.11+ ────────────────────────────────
+# The system python3 first (the distro keeps it patched); otherwise the
+# newest python3.N on PATH, so 3.14 and later are found without a list.
+py_ok() { "$1" -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" 2>/dev/null; }
 PY=""
-for candidate in python3.13 python3.12 python3.11 python3; do
-    if command -v "$candidate" &>/dev/null; then
-        ver=$("$candidate" -c "import sys; print(sys.version_info >= (3,11))" 2>/dev/null || echo "False")
-        if [ "$ver" = "True" ]; then
+if command -v python3 &>/dev/null && py_ok python3; then
+    PY="python3"
+else
+    for candidate in $(compgen -c python3. | grep -E '^python3\.[0-9]+$' | sort -t. -k2 -n -r -u); do
+        if py_ok "$candidate"; then
             PY="$candidate"
             break
         fi
-    fi
-done
+    done
+fi
 
 if [ -z "$PY" ]; then
     echo "Python 3.11+ not found. Installing..."
     sudo apt-get update -qq && sudo apt-get install -y -qq python3 python3-venv python3-pip
     PY="python3"
     # The distro's python3 may still be too old (e.g. Ubuntu 22.04 ships 3.10).
-    if [ "$($PY -c "import sys; print(sys.version_info >= (3,11))" 2>/dev/null)" != "True" ]; then
+    if ! py_ok "$PY"; then
         echo "Syne requires Python 3.11+, but this system provides $($PY --version 2>&1)."
         echo "Supported: Ubuntu 24.04+ or Debian 12+."
         exit 1
@@ -94,6 +98,12 @@ rm -rf "$TEST_VENV"
 
 if ! $PY -m pip --version &>/dev/null 2>&1; then
     PKGS="$PKGS python3-pip"
+fi
+
+# libmagic: the WhatsApp library (neonize) needs it to start; minimal
+# Debian images do not ship it.
+if [ "$INSTALL_MODE" = "server" ] && ! ldconfig -p 2>/dev/null | grep -q "libmagic\.so\.1"; then
+    PKGS="$PKGS libmagic1"
 fi
 
 if [ -n "$PKGS" ]; then
@@ -122,6 +132,14 @@ echo "Installing ability dependencies (PDF, Office)..."
 echo ""
 echo "✓ Syne installed successfully!"
 echo ""
+
+# Stop the sudo keep-alive loop: 'exec' below replaces this shell, so the
+# EXIT trap would never run and the loop would keep sudo open for good.
+# syne init asks for the password again if it needs sudo after ~15 min.
+if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
+    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    trap - EXIT
+fi
 
 # Existing node: just update, no need for syne init
 if [ "$INSTALL_MODE" = "node" ]; then

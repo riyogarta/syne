@@ -1,229 +1,137 @@
 # Syne — Installation Guide
 
-## Prerequisites
+## Requirements
 
-- Python 3.11+
-- Docker (for PostgreSQL + pgvector)
-- A Telegram bot token (from [@BotFather](https://t.me/BotFather))
-- A chat LLM: a ChatGPT or Claude subscription (OAuth), or an API key (Gemini, Vertex AI, OpenAI, Anthropic, Together AI, Groq)
+- Linux: Ubuntu 24.04+ or Debian 12+ (Windows through WSL2 also works)
+- A user with `sudo` (Docker, Ollama and a few system packages are installed for you)
+- Python 3.11 or newer (3.11 to 3.14 are tested); the installer installs it when the system has none
+- A Telegram bot token from [@BotFather](https://t.me/BotFather)
+- At least 2 CPU cores and 2 GB RAM (4 GB recommended); memory runs on a local model, so smaller servers are refused
+- A chat model: a ChatGPT, Claude or Grok subscription (OAuth), or an API key (Gemini, Vertex AI, OpenAI, Anthropic, Together AI, Groq)
 
-## Quick Install
+Docker, PostgreSQL + pgvector and Ollama do not need to be installed beforehand.
+
+## Install
 
 ```bash
-# 1. Clone
+curl -fsSL https://syne.codes/install.sh | bash
+```
+
+Or read the installer first:
+
+```bash
 git clone https://github.com/riyogarta/syne.git
 cd syne
-
-# 2. Create virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-
-# 3. Install
-pip install -e ".[dev]"
-
-# 4. Interactive setup (DB, auth, Telegram)
-syne init
-
-# 5. Start
-syne start
+bash install.sh
 ```
 
-That's it. Syne is running on Telegram.
+Run it as your normal user, not as root.
 
-## Manual Setup (Step by Step)
+### What install.sh does
 
-### 1. Database
+1. Asks for your sudo password once.
+2. Installs git if missing and clones Syne into `~/syne` (or uses the directory you run it from).
+3. Picks Python: the system `python3` when it is 3.11+, otherwise the newest `python3.N` installed.
+4. Installs missing system packages (python venv/pip, libmagic for WhatsApp).
+5. Creates `~/syne/.venv` and installs Syne and the PDF/Office libraries into it.
+6. Starts the setup wizard, `syne init`.
 
-Syne runs its own isolated PostgreSQL container. This is **not optional** — your API keys, OAuth tokens, and personal memories are stored in the database. An isolated container ensures they stay private.
+### The setup wizard (syne init)
+
+1. **Mode** — `1` Server (a full Syne) or `2` Remote Node (a machine that connects to an existing server).
+2. **Docker** — installed and started if missing. When your user is added to the docker group, the wizard restarts itself once.
+   Then **Install type**: `1` New installation (the steps below) or `2` Restore from backup (see [Moving Syne to another server](#moving-syne-to-another-server)).
+3. **Step 1: Chat provider** — ChatGPT, Claude or Grok sign-in (OAuth), or an API key.
+4. **Step 2: Embedding (memory)** — a local Ollama model (free; Ollama is installed for you). Your CPU and RAM decide which sizes are offered and which is recommended. Pick for the long term: a model with another vector size cannot be used once memories exist.
+5. **Step 3: Telegram bot** — paste the token; the wizard checks it with Telegram and shows the bot's @username.
+6. **Step 3b: Web search** (optional) — Tavily, Brave, or skip.
+7. **Step 3c: Evaluator model** — a small local model for the rule checker.
+8. **Step 3d: Vision** — when your chat model reads images (ChatGPT, Claude, Grok, Gemini, OpenAI), the default is that it reads them itself. On servers with 8 GB RAM or more, a local Ollama model is offered too. Change it later with `/vision`.
+9. **Step 3e: Image generation** — set automatically: ChatGPT and Grok make images through your subscription; Claude draws SVG images that Syne renders to PNG (headless Chromium is installed for it). Other chat models cannot make images: add an image model in `/models` and pick it in `/imagegen` later. The wizard ends by showing what reads and what makes images.
+10. **Step 4: Database** — a private PostgreSQL + pgvector container with unique credentials (written to `.env`, mode 600).
+11. **Step 5: Agent identity** — name and motto.
+12. The systemd user service is set up and started, `syne` is linked into `~/.local/bin`, and a daily update check is scheduled.
+
+### Right after install: message your bot
+
+**The first person who sends a direct message to the bot becomes its owner** — full control over Syne, its memory and the server's shell. The wizard ends by showing the bot's link; open Telegram and message it right away, before anyone else finds it.
+
+If the wizard said your user was just added to the docker group, log out, log back in, and run `syne restart`.
+
+### Check the install
 
 ```bash
-# Start PostgreSQL with pgvector via Docker
-docker compose up -d db
-
-# Verify
-docker exec syne-db psql -U syne -d syne -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+syne status     # Quick status
+syne repair     # Diagnose: database, chat provider, Telegram, abilities
 ```
 
-Connection (auto-configured): `postgresql://syne:syne@localhost:5433/syne`
+If `syne` is not found, open a new terminal (the installer added `~/.local/bin` to your PATH).
 
-> ⚠️ **Security**: External/shared PostgreSQL is not supported. A misconfigured public database would expose your OAuth tokens, API keys, and personal memories.
+## Running syne init again
 
-### 2. Environment
+On an existing install, `syne init` first says what it changes and asks to continue:
 
-`syne init` generates `.env` automatically with unique database credentials:
+- Replaced: chat provider, embedding, Telegram bot token, web search key, vision setting, agent name and motto.
+- Kept: memories, chat history, users and all other settings. Models you added in `/models` stay; the new choice becomes the active one.
+- An embedding with another vector size than your stored memories is refused (the current one stays; see `/embedding`).
+- The service is restarted at the end so the new settings take effect.
 
-```env
-SYNE_DB_USER=syne_<random>
-SYNE_DB_PASSWORD=<random>
-SYNE_DB_NAME=mnemosyne
-SYNE_DATABASE_URL=postgresql://syne_<random>:<random>@localhost:5433/mnemosyne
-```
+To start over with an empty database instead, run `syne db reset` (deletes everything).
 
-That's it — only database credentials. All other config (provider, Telegram token, API keys) is stored securely in PostgreSQL.
+## Moving Syne to another server
 
-### 3. Chat Provider
+The database holds everything — chat provider and sign-ins, bot token, memories, users, rules, model choices — so a new server is rebuilt from one backup file, without answering the setup questions again.
+
+1. On the old server: `syne backup` (or `/backup` in Telegram). The file is in `~/syne/backup/`.
+2. Copy it to the new server, e.g. `scp old:~/syne/backup/syne-backup-*.sql.bz2 ~/`.
+3. **Stop Syne on the old server** (`syne stop`). If both run, Telegram keeps cutting one off, ChatGPT/Claude/Grok sign-ins log each other out, reminders run twice, and new memories split between two databases.
+4. On the new server: run the installer and choose **Install type → 2. Restore from backup**, then give the file's path.
+
+The wizard checks the file before anything changes, asks you to confirm the old server is stopped, restores the database, and downloads the local models the backup uses (embedding, evaluator, vision). The new server must be big enough for the backup's embedding model — it cannot be swapped, the memories were made with it; a smaller server is stopped with an explanation. It then checks the bot token with Telegram (asks for a new one if it no longer works) and sends one short message through each ChatGPT/Claude/Grok sign-in, offering to sign in again when one has expired. It ends with a summary: chat model, embedding, vision, image generation, owner.
+
+The WhatsApp pairing is stored in the database (`whatsmeow_*` tables) and moves with the backup. The `workspace` folder holds only temporary files (cleaned after 30 days) and starts empty on the new server.
+
+Backups made before v1.24.07 restore on another server too; their statements naming the old server's database user are skipped.
+
+## Day-to-day commands
 
 ```bash
-syne init  # Choose a provider: ChatGPT / Claude OAuth, or an API key
+syne status          # Status overview
+syne restart         # Restart the service
+syne stop            # Stop the service
+syne update          # git pull + install + restart (restart is included)
+syne repair --fix    # Diagnose and fix (pgvector, tables, seed data, Docker)
+syne backup          # Back up the database
 ```
 
-Google Gemini is available via API key or Vertex AI only — Google has closed all OAuth access paths for Gemini.
-
-Credentials are stored in your local PostgreSQL, in the `config` table (keys prefixed `credential.` — same DB as memory and other config). Encrypt at the disk level (e.g. LUKS) if your threat model requires at-rest encryption; see SECURITY.md. Nothing is written to disk under `~/.syne/`.
-
-### 4. Initialize Database Schema
+Logs:
 
 ```bash
-syne db init
+tail -f ~/.log-syne/syne.log
+journalctl --user -u syne -n 50 --no-pager
 ```
 
-This creates all tables and seed data (identity, rules, soul, config).
+The service is a systemd user service (`~/.config/systemd/user/syne.service`); `systemctl --user status syne` works too. Do not also run `syne start` in a terminal while the service runs: two copies on one bot make Telegram reject both.
 
-### 5. Start
+## Where things are stored
 
-```bash
-syne start          # Foreground (Ctrl+C to stop)
-syne start --debug  # With debug logging
-```
+- `.env` in the Syne directory: database credentials only (mode 600).
+- `backup/` in the Syne directory: database backups. They contain every token, API key and the WhatsApp session, unencrypted — the folder is 700 and each file 600; keep copies you take off the server somewhere private.
+- Everything else — provider settings, API keys and OAuth tokens (`credential.*` in the `config` table), memories, rules, identity — is in the local PostgreSQL container, reachable only from `127.0.0.1`. Encrypt the disk (e.g. LUKS) if you need encryption at rest; see SECURITY.md.
 
-## Running as a Service
+## Configuration via chat
 
-### Start / Stop / Restart
-
-```bash
-syne start     # Start in foreground
-syne stop      # Stop running Syne
-syne restart   # Stop + start (background)
-```
-
-### Enable Autostart (systemd)
-
-```bash
-syne autostart           # Enable autostart on boot
-syne autostart --disable # Disable autostart
-```
-
-This creates a systemd user service at `~/.config/systemd/user/syne.service`.
-
-After enabling:
-```bash
-systemctl --user start syne      # Start now
-systemctl --user stop syne       # Stop
-systemctl --user restart syne    # Restart
-systemctl --user status syne     # Check status
-journalctl --user -u syne -f     # Live logs
-```
-
-## Health Check & Repair
-
-```bash
-syne status          # Quick status overview
-syne repair          # Diagnose issues (check only)
-syne repair --fix    # Diagnose + auto-fix
-```
-
-`syne repair` checks:
-1. **Database** — Connection, pgvector, tables, seed data
-2. **Chat Provider** — Active model, API key present
-3. **Telegram Bot** — Token validity, bot info
-4. **Abilities** — All loaded, config status (ready vs needs API key)
-5. **Process** — Running? Autostart enabled?
-6. **Docker** — syne-db container status
-
-`syne repair --fix` will attempt to:
-- Install pgvector extension
-- Create missing tables
-- Seed empty config/identity/rules
-- Start stopped Docker containers
-
-## Other CLI Commands
-
-```bash
-syne identity                   # View agent identity
-syne identity name "MyAgent"    # Set agent name
-syne prompt                     # Show current system prompt
-syne memory stats               # Memory statistics
-syne memory search "query"      # Search memories
-syne memory add "info" -c fact  # Add a memory manually
-syne db init                    # Initialize schema
-syne db reset                   # ⚠️ DROP ALL + re-init
-```
-
-## Docker Compose (Full Stack)
-
-Run everything in Docker:
-
-```bash
-docker compose up -d     # Start DB + Syne
-docker compose logs -f   # Follow logs
-docker compose down      # Stop all
-```
-
-## Configuration via Chat
-
-After Syne is running, configure it by chatting on Telegram:
+After install, change Syne by talking to it on Telegram, or with commands such as `/models`, `/embedding`, `/vision`, `/imagegen`, `/search` and `/evaluator`:
 
 ```
-You: "Here's my Brave API key: your_api_key_here"
-Syne: [stores it → web_search ability ready]
-
 You: "Change your name to Atlas"
-Syne: [updates identity in DB]
-
 You: "Add a rule: always respond in Indonesian"
-Syne: [adds rule to DB]
 ```
-
-No config files to edit. Just talk.
 
 ## Troubleshooting
 
-| Issue | Fix |
-|-------|-----|
-| `syne: command not found` | Run `pip install -e .` in the project dir |
-| DB connection refused | `docker compose up -d db` |
-| OAuth token expired | `syne repair --fix` or `syne init` |
-| 429 rate limit | Wait 30s, Syne has auto-retry (2s → 4s → 8s) |
-| Bot not responding | Check `syne status` and `tail -f ~/.log-syne/syne.log` |
-| Ability not working | Chat: "list my abilities" — check config status |
-
-## Architecture
-
-```
-syne/
-├── agent.py          # Main agent (ties everything together)
-├── boot.py           # System prompt builder
-├── conversation.py   # Session & context management
-├── main.py           # Entry point
-├── cli.py            # CLI commands
-├── config.py         # Settings loader
-├── context.py        # Context window management
-├── subagent.py       # Sub-agent manager
-├── auth/
-│   ├── codex_oauth.py   # ChatGPT/Codex OAuth
-│   └── claude_oauth.py  # Claude OAuth
-├── db/
-│   ├── connection.py    # DB pool
-│   ├── models.py        # Data access
-│   └── schema.sql       # Table definitions
-├── llm/
-│   ├── provider.py      # Base provider
-│   ├── google.py        # Gemini (API key)
-│   ├── openai.py        # OpenAI
-│   ├── together.py      # Together AI
-│   └── hybrid.py        # Chat + Embed split
-├── memory/
-│   ├── engine.py        # Store, recall, conflict resolution
-│   └── evaluator.py     # LLM-based memory evaluation
-├── tools/
-│   └── registry.py      # Built-in tool registry
-├── abilities/
-│   ├── base.py          # Ability base class
-│   ├── registry.py      # Ability management
-│   ├── loader.py        # Auto-discovery & DB sync
-│   ├── image_gen.py     # Image generation (Vertex / Together / OpenAI)
-│   ├── image_analysis.py # Gemini vision
-│   └── maps.py          # Google Maps
-└── channels/
-    └── telegram.py      # Telegram adapter
-```
+- `syne: command not found` — open a new terminal, or run `~/syne/.venv/bin/syne`.
+- Service does not start — `journalctl --user -u syne -n 30 --no-pager`; a Docker permission error means log out and back in, then `syne restart`.
+- Database not running — `syne repair --fix`.
+- Bot does not answer — `syne status`, then the log above. A wrong bot token shows there as an Unauthorized error.
+- OAuth sign-in expired — `syne reauth`.

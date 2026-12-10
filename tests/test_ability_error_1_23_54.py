@@ -99,6 +99,9 @@ class _Conv:
         self._cached_input_data = {}
         self._message_metadata = None
 
+    def _vision_is_chat_model(self):
+        return False
+
 
 def test_preprocess_wraps_any_ability_exception():
     conv = _Conv(ValueError("bad pixels"))

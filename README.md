@@ -64,26 +64,23 @@ cd syne
 bash install.sh
 ```
 
-**That's it.** `install.sh` is fully automated:
+**That's it.** `install.sh` installs what is missing (Python 3.11+, Docker, Ollama) and runs the setup wizard:
 
-| Step | What happens |
-|------|---|
-| ① | Choose chat provider |
-| ② | Auto-detect hardware → recommend models |
-| ③ | Enter Telegram bot token |
-| ④ | Docker + PostgreSQL + pgvector |
-| ⑤ | Ollama + embedding + evaluator models |
-| ⑥ | Database schema + systemd service |
+1. Choose the chat provider (ChatGPT/Claude/Grok sign-in or an API key)
+2. Local embedding model (Ollama), recommended from your CPU and RAM
+3. Telegram bot token (checked with Telegram), optional web search
+4. Vision and image generation: the chat model handles them itself when it can
+5. Database (PostgreSQL + pgvector in Docker) and agent name
+6. Systemd service started
 
-> When install finishes, Syne is running.
+> When install finishes, Syne is running. **Message your bot on Telegram right away: the first person to DM it becomes its owner.** Step-by-step details: [INSTALL.md](INSTALL.md).
 
 ### Server Tiers
 
-During `syne init`, the installer detects your server's CPU and RAM to recommend the best embedding and evaluator models. Higher-tier models produce better memory recall quality.
+During `syne init`, the installer detects your server's CPU and RAM to recommend the best embedding and evaluator models (always local, via Ollama). Higher-tier models produce better memory recall quality. Servers below 2 CPU cores or 2 GB RAM are refused.
 
 | Server | CPU | RAM | Embedding | Evaluator |
 |--------|-----|-----|-----------|-----------|
-| No Ollama | <2 core | <2 GB | Together AI (cloud) | - (rule checker: main LLM) |
 | Minimal | 2+ core | 2-4 GB | qwen3-embedding:0.6b (1024d) | qwen3:0.6b |
 | Moderate | 2+ core | 4-8 GB | qwen3-embedding:0.6b (1024d) | qwen3:1.7b |
 | Strong | 4+ core | 8-16 GB | qwen3-embedding:4b (2560d) | qwen3:1.7b |

@@ -718,7 +718,9 @@ WantedBy=default.target
 
     # Start the service
     console.print("  Starting Syne...")
-    result = subprocess.run(["systemctl", "--user", "start", "syne"], capture_output=True, text=True)
+    # restart, not start: on a re-run of init the service is already
+    # running and must load the new config.
+    result = subprocess.run(["systemctl", "--user", "restart", "syne"], capture_output=True, text=True)
     if result.returncode == 0:
         import time
         time.sleep(2)
