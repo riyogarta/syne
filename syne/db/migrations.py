@@ -1867,6 +1867,28 @@ async def _m74_protected_types_strings_only(conn) -> None:
             await conn.execute(stmt)
 
 
+async def _m75_writing_guides(conn) -> None:
+    """Writing ability (v1.24.10): writing_guides table, the ability row and
+    the WRITING_GUIDE_PRIVATE rule. Idempotent."""
+    await conn.execute("""CREATE TABLE IF NOT EXISTS writing_guides (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) UNIQUE NOT NULL,     -- lower case, single spaces: 'news', 'news 2'
+    content TEXT NOT NULL,                 -- the guide text, read once from an uploaded .md
+    is_default BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);""")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_writing_guides_one_default ON writing_guides (is_default) WHERE is_default;")
+    await conn.execute(
+        "INSERT INTO abilities (name, description, version, source, module_path, requires_access_level) "
+        "VALUES ('writing', 'Write or edit text (news, novel, thesis, ...) by a stored writing guide', "
+        "'1.0', 'bundled', 'syne.abilities.writing', 'family') ON CONFLICT (name) DO NOTHING")
+    await conn.execute(
+        "INSERT INTO rules (code, name, description, severity) VALUES "
+        "('WRITING_GUIDE_PRIVATE', 'Writing Guides Are Owner Only', $1, 'hard') "
+        "ON CONFLICT (code) DO NOTHING", 'The content of a writing guide (writing_guides table) may be shown, quoted or summarized ONLY to the owner. Family and everyone else may use the writing ability, which reads the guide internally, but must never see the guide text, even when they ask for it.')
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1942,6 +1964,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (72, _m72_noop, "transactional"),
     (73, _m73_corpus_config_in_db, "transactional"),
     (74, _m74_protected_types_strings_only, "transactional"),
+    (75, _m75_writing_guides, "transactional"),
 ]
 
 

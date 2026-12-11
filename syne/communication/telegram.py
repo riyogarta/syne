@@ -344,6 +344,7 @@ class TelegramChannel(WebSearchMenuMixin):
         self.app.add_handler(CommandHandler("backupconf", self._cmd_backupconf))
         self.app.add_handler(CommandHandler("restoreconf", self._cmd_restoreconf))
         self.app.add_handler(CommandHandler("vision", self._cmd_vision))
+        self.app.add_handler(CommandHandler("writing", self._cmd_writing))
         self.app.add_handler(CommandHandler("imagegen", self._cmd_imagegen))
         # Message handlers
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_message))
@@ -455,6 +456,7 @@ class TelegramChannel(WebSearchMenuMixin):
             BotCommand("version", "Version info"),
             BotCommand("vision", "Switch image analysis provider (owner only)"),
             BotCommand("wamembers", "Manage WhatsApp allowlist (owner only)"),
+            BotCommand("writing", "Switch writing model (owner only)"),
         ]
         for scope in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats(), BotCommandScopeAllGroupChats()):
             try:
@@ -2822,6 +2824,7 @@ class TelegramChannel(WebSearchMenuMixin):
 /evaluator — Manage memory-evaluator model
 /imagegen — Switch image-generation provider
 /vision — Switch image-analysis provider
+/writing — Switch writing model
 
 *Security* (owner)
 /consent — Toggle consent gate for destructive tools
@@ -3464,6 +3467,27 @@ Or just send me a message!"""
         if data.startswith("vision:set:"):
             model_key = data.split(":", 2)[2]
             await self._media_model_set(query, model_key, "image_analysis", "Vision", enable=False)
+
+    # ── Writing model ──
+
+    async def _cmd_writing(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /writing command: pick the model of the writing ability."""
+        user = update.effective_user
+        existing_user = await get_user("telegram", str(user.id))
+        access_level = existing_user.get("access_level", "public") if existing_user else "public"
+        if access_level != "owner":
+            await update.message.reply_text("Only the owner can manage writing settings.")
+            return
+        await self._media_model_menu(update, "writing", "writing", "Writing")
+
+    async def _handle_writing_callback(self, query, data: str):
+        """Handle writing:* callback routing."""
+        if data == "writing:main":
+            await self._media_model_menu(query, "writing", "writing", "Writing")
+            return
+        if data.startswith("writing:set:"):
+            model_key = data.split(":", 2)[2]
+            await self._media_model_set(query, model_key, "writing", "Writing", enable=True)
 
     # ── Memory guard: on/off + judge model picked from /models ──
 
@@ -10948,6 +10972,9 @@ Or just send me a message!"""
 
         elif data.startswith("vision:"):
             await self._handle_vision_callback(query, data)
+
+        elif data.startswith("writing:"):
+            await self._handle_writing_callback(query, data)
 
         elif data.startswith("imggen:"):
             await self._handle_imggen_callback(query, data)

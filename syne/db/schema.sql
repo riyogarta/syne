@@ -410,6 +410,25 @@ UPDATE abilities
 SET config = '{"max_pdf_mb": 25, "max_text_chars": 50000, "vision_min_text_chars": 30, "drawing_min_vectors": 20, "drawing_max_text_chars": 800, "mixed_min_image_cover": 0.25, "vision_max_pages": 10, "vision_dpi": 150, "vision_concurrency": 5, "vision_page_timeout": 400, "vision_total_timeout": 600, "vision_retries": 3, "vision_retry_delay": 2.0}'::jsonb || COALESCE(config, '{}'::jsonb)
 WHERE name = 'pdf';
 
+-- Writing ability (v1.24.10): guides live in the database, one may be the default.
+CREATE TABLE IF NOT EXISTS writing_guides (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) UNIQUE NOT NULL,     -- lower case, single spaces: 'news', 'news 2'
+    content TEXT NOT NULL,                 -- the guide text, read once from an uploaded .md
+    is_default BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_writing_guides_one_default ON writing_guides (is_default) WHERE is_default;
+
+INSERT INTO abilities (name, description, version, source, module_path, requires_access_level) VALUES
+    ('writing', 'Write or edit text (news, novel, thesis, ...) by a stored writing guide', '1.0', 'bundled', 'syne.abilities.writing', 'family')
+ON CONFLICT (name) DO NOTHING;
+
+INSERT INTO rules (code, name, description, severity) VALUES
+    ('WRITING_GUIDE_PRIVATE', 'Writing Guides Are Owner Only', 'The content of a writing guide (writing_guides table) may be shown, quoted or summarized ONLY to the owner. Family and everyone else may use the writing ability, which reads the guide internally, but must never see the guide text, even when they ask for it.', 'hard')
+ON CONFLICT (code) DO NOTHING;
+
 -- ============================================================
 -- GROUPS: Registered chat groups/channels
 -- ============================================================
