@@ -7,7 +7,7 @@ sounds normal but ignores stored decisions. Owner decision (Riyo, 17 Nov
 2026): while embedding is down NO turn is processed.
 
 - The recall embed is one bounded attempt (embedding.recall_timeout,
-  default 10s, no retry).
+  default 90s, no retry).
 - A refused connection or an HTTP error means down at once. A timeout or a
   429 refuses only that turn (no owner DM, no 60s window); a second
   consecutive one means down. Success resets the count.
@@ -32,7 +32,7 @@ from .llm.provider import EmbeddingUnavailableError
 logger = logging.getLogger("syne.embed_health")
 
 DOWN_TTL = 60.0
-DEFAULT_RECALL_TIMEOUT = 10.0
+DEFAULT_RECALL_TIMEOUT = 90.0
 SYSTEMCTL = "/usr/bin/systemctl"
 SOFT_FAILS_TO_DOWN = 2
 # Two soft failures count as consecutive only when the second embed

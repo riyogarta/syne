@@ -539,6 +539,7 @@ INSERT INTO config (key, value, description) VALUES
     -- Evaluator model registry (CRUD via /evaluator)
     ('memory.evaluator_models', '[{"key":"qwen3-0-6b","label":"qwen3:0.6b (Ollama)","driver":"ollama","model_id":"qwen3:0.6b","base_url":"http://localhost:11434"}, {"key":"qwen3-1-7b","label":"qwen3:1.7b (Ollama)","driver":"ollama","model_id":"qwen3:1.7b","base_url":"http://localhost:11434"}, {"key":"qwen3-4b","label":"qwen3:4b (Ollama)","driver":"ollama","model_id":"qwen3:4b","base_url":"http://localhost:11434"}]', 'Evaluator model registry'),
     ('memory.active_evaluator', '"qwen3-0-6b"', 'Active evaluator model key'),
+    ('embedding.recall_timeout', '90', 'Seconds the recall embed waits for the embedding service before the turn is refused. A cold Ollama model load (for example after an OS update restarted Ollama) took about 12s on CPU; a shorter wait cancels the load so the model never becomes ready.'),
     -- System timezone
     ('system.timezone', '"UTC"', 'System timezone (IANA format, e.g. Asia/Jakarta, America/New_York)')
 ON CONFLICT (key) DO NOTHING;
