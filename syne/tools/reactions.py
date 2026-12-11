@@ -105,6 +105,8 @@ async def send_reaction_handler(
 
 
 # Tool metadata for registration
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 SEND_REACTION_TOOL = {
     "name": "send_reaction",
     "description": "Send an emoji reaction to a message. Use to acknowledge, express sentiment, or provide feedback on messages without typing a full response.",
@@ -128,5 +130,5 @@ SEND_REACTION_TOOL = {
         "required": ["message_id"],
     },
     "handler": send_reaction_handler,
-    "permission": 0o771,  # Family+ can trigger; bot also uses [[react:]] tags proactively
+    "permission": TOOL_PERMISSIONS["send_reaction"],
 }

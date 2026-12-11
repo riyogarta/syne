@@ -101,7 +101,7 @@ class OfficeAbility(Ability):
     version = "2.0"
     # 0o660 — owner + family rw. No x bit → no consent gate (additive:
     # creates new docx/xlsx/pptx, never overwrites existing files).
-    permission = 0o660
+    permission = 0o440
     # Priority pre-processing: auto-extract content from uploaded .docx/.xlsx/.pptx
     priority = True
 

@@ -89,6 +89,9 @@ class ToolRegistry:
                 source of truth for both access class AND op semantics.
         """
         del operation  # explicit no-op
+        # security.TOOL_PERMISSIONS is the single source of truth for core
+        # tools; the value passed here counts only for tools not listed there.
+        permission = TOOL_PERMISSIONS.get(name, permission)
         self._tools[name] = Tool(
             name=name,
             description=description,
@@ -168,7 +171,9 @@ class ToolRegistry:
             return ToolResult(f"Error: Tool '{name}' is disabled.", ok=False, error_type="permission")
 
         # Permission check — caller's own class digit must be non-zero.
-        allowed, reason = check_tool_access(name, access_level, tool.permission)
+        allowed, reason = check_tool_access(
+            name, access_level, tool.permission, args=arguments or {},
+        )
         if not allowed:
             logger.warning(f"Permission denied: tool={name}, access_level={access_level}, perm={oct(tool.permission)}")
             return ToolResult(f"Error: {reason}", ok=False, error_type="permission")

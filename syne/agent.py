@@ -662,6 +662,7 @@ class SyneAgent:
 
     def _register_default_tools(self):
         """Register built-in tools."""
+        from .security import TOOL_PERMISSIONS
         # ── Web Search (Core) ──
         from .tools.web_search import WEB_SEARCH_TOOL
         self.tools.register(
@@ -855,7 +856,7 @@ class SyneAgent:
             ),
             parameters=_shell_params,
             handler=self._tool_exec,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["shell"],
             scrub_level="none",  # dedicated redact_exec_output()
         )
         # Deprecated alias — hidden from schema, still dispatchable.
@@ -864,7 +865,7 @@ class SyneAgent:
             description="[deprecated alias of 'shell'] Run a shell command.",
             parameters=_shell_params,
             handler=self._tool_exec,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["exec"],
             scrub_level="none",
             hidden=True,
         )
@@ -894,7 +895,7 @@ class SyneAgent:
                 "required": ["query"],
             },
             handler=self._tool_memory_search,
-            permission=0o555,  # public can search allowed categories (Rule 765)
+            permission=TOOL_PERMISSIONS["memory_search"],
         )
 
         # Memory store tool
@@ -916,7 +917,7 @@ class SyneAgent:
                 "required": ["content", "category"],
             },
             handler=self._tool_memory_store,
-            permission=0o770,
+            permission=TOOL_PERMISSIONS["memory_store"],
         )
         # Memory update tool — overwrite an existing memory in place.
         # Unlike memory_store (append-only), this REPLACES memory content.
@@ -955,7 +956,7 @@ class SyneAgent:
                 "required": ["memory_id", "content"],
             },
             handler=self._tool_memory_update,
-            permission=0o660,  # owner + family (rw), NOT public
+            permission=TOOL_PERMISSIONS["memory_update"],
         )
         # Memory delete tool
         self.tools.register(
@@ -972,7 +973,7 @@ class SyneAgent:
                 "required": ["memory_ids"],
             },
             handler=self._tool_memory_delete,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["memory_delete"],
         )
 
         # Memory store WITH FILE — text memory + binary attachment in one go.
@@ -1027,7 +1028,7 @@ class SyneAgent:
                 "required": ["content", "category"],
             },
             handler=self._tool_memory_store_file,
-            permission=0o770,
+            permission=TOOL_PERMISSIONS["memory_store_file"],
         )
 
         # Memory get file — retrieve an attached blob and deliver it.
@@ -1050,7 +1051,7 @@ class SyneAgent:
                 "required": ["memory_id"],
             },
             handler=self._tool_memory_get_file,
-            permission=0o555,  # public can request if memory's category is Rule-765-allowed
+            permission=TOOL_PERMISSIONS["memory_get_file"],
         )
 
         # Memory analyze file — re-extract / re-vision the stored blob and
@@ -1085,7 +1086,7 @@ class SyneAgent:
                 "required": ["memory_id"],
             },
             handler=self._tool_memory_analyze_file,
-            permission=0o555,  # same gate as get_file — Rule 760/765 controls actual access
+            permission=TOOL_PERMISSIONS["memory_analyze_file"],
         )
 
 
@@ -1123,7 +1124,7 @@ class SyneAgent:
                 "required": ["task", "planned_commands"],
             },
             handler=self._tool_spawn_subagent,
-            permission=0o700,  # owner only, hence DM only (Riyo, 7 Nov 2026)
+            permission=TOOL_PERMISSIONS["spawn_subagent"],
         )
 
         # Sub-agent status tool
@@ -1141,7 +1142,7 @@ class SyneAgent:
                 "required": [],
             },
             handler=self._tool_subagent_status,
-            permission=0o550,
+            permission=TOOL_PERMISSIONS["subagent_status"],
         )
 
         # ── Group Management (owner only) ──
@@ -1181,7 +1182,7 @@ class SyneAgent:
                 "required": ["action"],
             },
             handler=self._tool_manage_group,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["manage_group"],
             hidden=True,
         )
 
@@ -1223,7 +1224,7 @@ class SyneAgent:
                 "required": ["action"],
             },
             handler=self._tool_manage_user,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["manage_user"],
             hidden=True,
         )
 
@@ -1253,7 +1254,7 @@ class SyneAgent:
                 "required": ["action"],
             },
             handler=self._tool_update_config,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["update_config"],
         )
 
         # Update ability config
@@ -1288,7 +1289,7 @@ class SyneAgent:
                 "required": ["action"],
             },
             handler=self._tool_update_ability,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["update_ability"],
         )
 
         # Update identity/soul/rules
@@ -1325,7 +1326,7 @@ class SyneAgent:
                 "required": ["target", "action"],
             },
             handler=self._tool_update_soul,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["update_soul"],
         )
 
         # ── Auth Status Check ──
@@ -1337,7 +1338,7 @@ class SyneAgent:
                 "properties": {},
             },
             handler=self._tool_check_auth,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["check_auth"],
         )
 
         # ── Node Status (Gateway) ──
@@ -1349,7 +1350,7 @@ class SyneAgent:
                 "properties": {},
             },
             handler=self._tool_node_status,
-            permission=0o700,
+            permission=TOOL_PERMISSIONS["node_status"],
         )
 
     async def _tool_node_status(self) -> str:

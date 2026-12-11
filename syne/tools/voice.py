@@ -206,6 +206,8 @@ async def send_voice_handler(
 
 
 # Tool metadata for registration
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 SEND_VOICE_TOOL = {
     "name": "send_voice",
     "description": "Send a voice message (text-to-speech) using edge-tts. Converts text to speech and sends as a Telegram voice message. Voice configurable via voice.tts_voice config (default: id-ID-GadisNeural).",
@@ -224,5 +226,5 @@ SEND_VOICE_TOOL = {
         "required": ["text"],
     },
     "handler": send_voice_handler,
-    "permission": 0o770,
+    "permission": TOOL_PERMISSIONS["send_voice"],
 }

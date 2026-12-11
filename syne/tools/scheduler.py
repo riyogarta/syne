@@ -382,6 +382,8 @@ async def manage_schedule_handler(
 
 # ── Tool Registration Dict ──
 
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 MANAGE_SCHEDULE_TOOL = {
     "name": "manage_schedule",
     "description": "Manage scheduled tasks (create/list/delete/enable/disable). Types: once, interval, cron.",
@@ -455,5 +457,5 @@ MANAGE_SCHEDULE_TOOL = {
         "required": ["action"],
     },
     "handler": manage_schedule_handler,
-    "permission": 0o770,
+    "permission": TOOL_PERMISSIONS["manage_schedule"],
 }

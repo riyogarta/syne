@@ -229,6 +229,8 @@ async def db_query_handler(sql: str) -> str:
             await conn.close()
 
 
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 DB_QUERY_TOOL = {
     "name": "db_query",
     "description": "Execute a read-only SQL SELECT query on the database.",
@@ -243,5 +245,5 @@ DB_QUERY_TOOL = {
         "required": ["sql"],
     },
     "handler": db_query_handler,
-    "permission": 0o700,
+    "permission": TOOL_PERMISSIONS["db_query"],
 }

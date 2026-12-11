@@ -320,6 +320,8 @@ async def send_message_handler(
 
 
 # Tool metadata for registration
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 SEND_MESSAGE_TOOL = {
     "name": "send_message",
     "description": (
@@ -388,5 +390,5 @@ SEND_MESSAGE_TOOL = {
         "required": ["chat_id", "message"],
     },
     "handler": send_message_handler,
-    "permission": 0o770,
+    "permission": TOOL_PERMISSIONS["send_message"],
 }

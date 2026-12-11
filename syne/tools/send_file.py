@@ -79,6 +79,8 @@ def _format_size(size_bytes: int) -> str:
 
 # ── Tool Registration Dict ──
 
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 SEND_FILE_TOOL = {
     "name": "send_file",
     "description": (
@@ -101,5 +103,5 @@ SEND_FILE_TOOL = {
         "required": ["path"],
     },
     "handler": send_file_handler,
-    "permission": 0o770,
+    "permission": TOOL_PERMISSIONS["send_file"],
 }

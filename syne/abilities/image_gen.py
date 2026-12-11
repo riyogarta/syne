@@ -134,9 +134,8 @@ class ImageGenAbility(Ability):
     name = "image_gen"
     description = "Generate images from text descriptions using AI"
     version = "2.2"
-    # 0o770 — owner + family rwx. Digits contain x → consent gate fires
-    # (calls external API + spends money + writes new image file).
-    permission = 0o770
+    # 0o440: owner + family may use it; public may not (paid API).
+    permission = 0o440
     # v1.24.03: Claude writing a detailed SVG (and ChatGPT image_generation)
     # can take longer than the registry default of 120s.
     execute_timeout = 300

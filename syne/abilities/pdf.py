@@ -725,7 +725,7 @@ class PdfAbility(Ability):
     version = "1.7"
     # 0o660 — owner + family rw. No x bit → no consent gate (additive:
     # creates new PDF, never overwrites existing user files).
-    permission = 0o660
+    permission = 0o440
 
     # Priority pre-processing: when user uploads a PDF, extract text automatically
     # so the LLM gets the content as text in the message context.

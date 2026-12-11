@@ -513,6 +513,8 @@ async def history_search_handler(
     return json.dumps(payload, ensure_ascii=False)
 
 
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 HISTORY_SEARCH_TOOL = {
     "name": "history_search",
     "description": (
@@ -611,7 +613,7 @@ HISTORY_SEARCH_TOOL = {
         "required": ["query"],
     },
     "handler": history_search_handler,
-    "permission": 0o444,  # everyone; rows scoped per requester (scope_sql)
+    "permission": TOOL_PERMISSIONS["history_search"],
 }
 
 
@@ -1132,7 +1134,7 @@ HISTORY_EXPAND_TOOL = {
         "required": ["anchor_ids"],
     },
     "handler": history_expand_handler,
-    "permission": 0o444,  # everyone; anchors outside the scope are withheld
+    "permission": TOOL_PERMISSIONS["history_expand"],
 }
 
 
@@ -1246,5 +1248,5 @@ HISTORY_JUDGE_TOOL = {
         "required": ["log_id", "found"],
     },
     "handler": history_judge_handler,
-    "permission": 0o666,  # everyone, no gate; only rows of the asker's own session
+    "permission": TOOL_PERMISSIONS["history_judge"],
 }

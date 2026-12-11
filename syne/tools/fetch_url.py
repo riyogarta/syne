@@ -451,6 +451,8 @@ async def fetch_url_handler(
 
 
 # Tool metadata for registration
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 FETCH_URL_TOOL = {
     "name": "fetch_url",
     "description": (
@@ -484,5 +486,5 @@ FETCH_URL_TOOL = {
         "required": ["url"],
     },
     "handler": fetch_url_handler,
-    "permission": 0o444,
+    "permission": TOOL_PERMISSIONS["fetch_url"],
 }

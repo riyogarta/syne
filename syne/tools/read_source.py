@@ -277,6 +277,8 @@ def _action_search(path: str, pattern: str) -> str:
 
 # ── Tool Registration Dict ──
 
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 READ_SOURCE_TOOL = {
     "name": "read_source",
     "description": "Read Syne source code (tree/read/search). READ-ONLY.",
@@ -308,5 +310,5 @@ READ_SOURCE_TOOL = {
         "required": ["action"],
     },
     "handler": _handle_read_source,
-    "permission": 0o500,
+    "permission": TOOL_PERMISSIONS["read_source"],
 }

@@ -74,11 +74,14 @@ class Ability(ABC):
     name: str
     description: str
     version: str = "1.0"
-    # Linux-style 3-digit octal (owner/family/public). Each digit's rwx bits
-    # declare BOTH what a class can invoke AND how (read / additive-write /
-    # destructive action). The x bit is what triggers the consent gate.
-    # Default 0o100 = owner-only destructive (strictest); override in subclass.
-    permission: int = 0o100
+    # Linux-style 3-digit octal (owner/family/public), read like Linux:
+    # r=4 use / read memory, w=2 write memory, x=1 execute (consent gate).
+    # Default 0o700 = owner only; override in subclass.
+    permission: int = 0o700
+    # Bit each action needs, keyed by the call's "action" argument
+    # ("*" = every call). Unlisted actions need r.
+    # Example: {"guide_save": "w", "guide_delete": "w"}
+    action_bits: Optional[dict] = None
 
     # Set to False to opt-out of ability-first pre-processing.
     # Default True = this ability is always tried first before LLM native.

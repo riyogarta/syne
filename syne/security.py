@@ -14,99 +14,153 @@ from typing import Optional
 logger = logging.getLogger("syne.security")
 
 # ============================================================
-# LINUX-STYLE TOOL PERMISSIONS
+# LINUX-STYLE TOOL PERMISSIONS (Riyo, 11 Dec 2026)
 # ============================================================
-# Each tool has a 3-digit octal permission: owner/family/public.
-# Each digit encodes rwx bits:
-#   r (4) = read data (query, fetch, view)
-#   w (2) = write/modify data (store, update, delete)
-#   x (1) = action (execute command, send, spawn)
+# Each tool has a 3-digit octal permission: owner / family / public.
+# Each digit is the sum of its bits and reads exactly like Linux:
+#   r (4) = may use the tool; reads memory / database data
+#   w (2) = writes, changes or deletes memory / database data
+#   x (1) = executes: shell commands, Python, a process the model drives.
+#           Only an action that needs x goes through the Yes/No consent gate.
+#   0     = no access at all.
+# Examples: 6 = rw, 5 = rx, 4 = r, 7 = rwx.
 #
-# Access is checked by sender identity mapped to one of 3 tiers:
-#   owner  → digit 1
-#   family → digit 2
-#   public → digit 3
+# A tool that touches neither memory nor execution (web search, sending a
+# message, making a PDF) needs only r: digit 4 = "may use it".
+#
+# NOT governed by the octal:
+#   * Storage (files on disk): Linux file permissions plus the sandbox in
+#     tools/file_ops.py decide.
+#   * Who may SEE some data (e.g. a writing guide shown only to the owner):
+#     that is a rule, not a bit.
+#
+# The bit each call needs lives in TOOL_ACTION_BITS (default r); abilities
+# declare theirs with an ``action_bits`` class attribute.
+# TOOL_PERMISSIONS is the single source of truth for core tools:
+# ToolRegistry.register() takes the value from here.
 # "blocked" users are denied before any permission check.
 
 TOOL_PERMISSIONS: dict[str, int] = {
-    # Convention: each granted class gets a Linux-idiomatic digit — 4 (r--),
-    # 6 (rw-), 7 (rwx) — not a minimal-bit digit. The x bit's PRESENCE in a
-    # digit is what triggers the consent gate; the r/w bits alongside it
-    # simply follow the standard Linux pattern for "class has full access
-    # to what this tool offers". This reads more naturally: 0o700 = "owner
-    # only, full access, destructive"; 0o660 = "owner + family, safe write".
+    # ─── Use only (r): no memory write, no execution ───────────────────
+    "web_search":          0o444,
+    "fetch_url":           0o444,
+    "read_source":         0o400,
+    "file_read":           0o400,   # storage: Linux perms + file_ops sandbox
+    "file_write":          0o400,   # storage: Linux perms + file_ops sandbox; taint-gated
+    "send_message":        0o440,   # taint-gated (consent.TAINT_GATE_TOOLS)
+    "send_file":           0o440,
+    "send_voice":          0o440,
+    "send_reaction":       0o444,
+    "check_auth":          0o400,
+    "node_status":         0o400,
 
-    # ─── Read-only (r bit = 4) ─────────────────────────────────────────
-    "web_search":         0o444,  # public via Rule 765; r-only, no side effect
-    "fetch_url":          0o444,  # public via Rule 765; r-only, SSRF-hardened
-    "db_query":           0o400,  # owner only
-    "file_read":          0o400,
-    "read_source":        0o400,
-    "history_search":     0o444,  # everyone; rows scoped per requester (tools/history.py)
-    "history_expand":     0o444,  # everyone; anchors outside the scope withheld
-    "history_judge":      0o666,  # everyone; writes a verdict on its own session's search log only
-    "subagent_status":    0o440,  # owner + family
-    "memory_search":      0o444,  # public via Rule 765
-    "memory_get_file":    0o444,
+    # ─── Read memory / database (r) ────────────────────────────────────
+    "db_query":            0o400,   # SELECT only; owner only (whole DB, every chat)
+    "memory_search":       0o444,   # Rule 760/765 decide which categories
+    "memory_get_file":     0o444,
     "memory_analyze_file": 0o444,
-    "check_auth":         0o400,
+    "history_search":      0o444,   # rows scoped per requester (tools/history.py)
+    "history_expand":      0o444,   # anchors outside the scope withheld
+    "subagent_status":     0o440,
 
-    # ─── Additive write (rw bits = 6) ──────────────────────────────────
-    # These insert new rows / blobs only — no update-if-exists, no delete.
-    # If any ever gains destructive branching it MUST bump to include the
-    # x bit (see the destructive block below).
-    "memory_store":       0o660,  # owner + family
-    "memory_store_file":  0o660,
+    # ─── Write memory / database (w) ───────────────────────────────────
+    "memory_store":        0o660,
+    "memory_store_file":   0o660,
+    "memory_update":       0o660,   # always-gated (consent.ALWAYS_GATE_TOOLS)
+    "memory_delete":       0o600,   # always-gated
+    "history_judge":       0o666,   # writes a verdict on the asker's own search log only
+    "manage_schedule":     0o660,
+    "update_config":       0o600,   # taint-gated
+    "update_soul":         0o600,   # taint-gated
+    "update_ability":      0o600,
+    "manage_group":        0o600,   # taint-gated
+    "manage_user":         0o600,   # delete is always-gated
 
-    # Communication + orchestration — additive by nature (create new
-    # message / new schedule item / new sub-agent run). No gate: these
-    # are Syne's own response mechanisms, not user-visible actions the
-    # owner needs to re-approve. Cross-chat injection risk is handled by
-    # channel-level policy, not the consent gate.
-    "send_message":       0o660,  # owner + family
-    "send_file":          0o660,
-    "send_voice":         0o660,
-    "send_reaction":      0o666,  # public too — for group reactions
-    "spawn_subagent":     0o700,  # owner only — and so DM only (owner tools are stripped in groups)
-    "manage_schedule":    0o660,  # add/update/delete schedule entry — additive-ish
-
-    # ─── Action / destructive (rwx = 7, includes x bit → gate fires) ──
-    "shell":              0o700,  # owner only (primary name)
-    "exec":               0o700,  # owner only (deprecated alias of shell)
-    "file_write":         0o700,  # owner only — can overwrite anywhere
-    "memory_delete":      0o700,  # owner only
-    "memory_update":      0o770,  # owner + family
-    "manage_group":       0o700,
-    "manage_user":        0o700,
-    "update_config":      0o700,
-    "update_ability":     0o700,
-    "update_soul":        0o700,
+    # ─── Execute (x): consent gate ─────────────────────────────────────
+    "shell":               0o700,
+    "exec":                0o700,   # deprecated alias of shell
+    "spawn_subagent":      0o700,   # owner only, hence DM only
 }
 
+# Bit each call needs. "*" = every call of the tool; other keys match the
+# call's "action" argument. Anything not listed needs r.
+TOOL_ACTION_BITS: dict[str, dict[str, str]] = {
+    "shell":             {"*": "x"},
+    "exec":              {"*": "x"},
+    "spawn_subagent":    {"*": "x"},
+    "memory_store":      {"*": "w"},
+    "memory_store_file": {"*": "w"},
+    "memory_update":     {"*": "w"},
+    "memory_delete":     {"*": "w"},
+    "history_judge":     {"*": "w"},
+    "manage_schedule":   {a: "w" for a in (
+        "create", "delete", "enable", "disable", "bulk_create", "bulk_delete")},
+    "update_config":     {"set": "w"},
+    "update_soul":       {"set": "w", "add": "w", "remove": "w"},
+    "update_ability":    {"create": "w", "enable": "w", "disable": "w", "config": "w"},
+    "manage_group":      {"add": "w", "update": "w", "remove": "w"},
+    "manage_user":       {"update": "w", "delete": "w"},
+}
 
-def needs_consent(access_level: str, permission: int) -> bool:
-    """Return True if a tool call must go through the ya/yes consent gate.
+# Action bits declared by abilities (``action_bits`` class attribute),
+# filled by AbilityRegistry.register().
+_EXTRA_ACTION_BITS: dict[str, dict[str, str]] = {}
 
-    Single rule: does the CALLER's own class digit include the x bit?
-    A digit of 1, 3, 5, or 7 (any odd digit) has the x bit set — that
-    means the caller is invoking an action that can execute / mutate /
-    destroy state, and the gate must fire. Digits 0, 2, 4, 6 have no x
-    bit, so the caller can either not invoke (0) or is limited to read
-    (4) / additive-write (2) which don't need consent.
 
-    No auxiliary TOOL_OPERATIONS mapping is needed: the octal itself
-    encodes both the class matrix AND the op semantics. If a tool should
-    be gated for a class, set that class's x bit in its permission.
+def register_action_bits(name: str, bits: Optional[dict]) -> None:
+    """Record the bit each action of an ability needs. None/empty clears it.
+
+    Raises ValueError for a value other than "r", "w" or "x".
+    """
+    if not bits:
+        _EXTRA_ACTION_BITS.pop(name, None)
+        return
+    clean: dict[str, str] = {}
+    for action, flag in dict(bits).items():
+        if flag not in ("r", "w", "x"):
+            raise ValueError(f"action_bits[{action!r}] = {flag!r}; use 'r', 'w' or 'x'")
+        clean[str(action)] = flag
+    _EXTRA_ACTION_BITS[name] = clean
+
+
+def required_flag(tool_name: str, args: Optional[dict] = None) -> str:
+    """The bit ("r", "w" or "x") this call of the tool needs."""
+    spec = TOOL_ACTION_BITS.get(tool_name)
+    if spec is None:
+        spec = _EXTRA_ACTION_BITS.get(tool_name, {})
+    if "*" in spec:
+        return spec["*"]
+    action = args.get("action") if isinstance(args, dict) else None
+    if isinstance(action, str) and action in spec:
+        return spec[action]
+    return "r"
+
+
+def needs_consent(
+    access_level: str,
+    permission: int,
+    tool_name: Optional[str] = None,
+    args: Optional[dict] = None,
+) -> bool:
+    """True if this call must go through the Yes/No consent gate.
+
+    The gate fires for an action that needs x, when the caller's digit
+    has x. Without a tool name (legacy callers) the caller's digit alone
+    decides: any odd digit.
     """
     digit = get_permission_digit(permission, access_level)
-    return bool(digit & 1)
+    if not digit & 1:
+        return False
+    if tool_name is None:
+        return True
+    return required_flag(tool_name, args) == "x"
 
 
 def get_permission_digit(permission: int, access_level: str) -> int:
     """Extract the relevant octal digit for an access level.
 
     Args:
-        permission: 3-digit octal (e.g. 0o750)
+        permission: 3-digit octal (e.g. 0o640)
         access_level: "owner", "family", or "public"
 
     Returns:
@@ -121,15 +175,7 @@ def get_permission_digit(permission: int, access_level: str) -> int:
 
 
 def has_permission(digit: int, flag: str) -> bool:
-    """Check if a permission digit has a specific flag.
-
-    Args:
-        digit: Single digit 0-7
-        flag: "r", "w", or "x"
-
-    Returns:
-        True if the flag is set
-    """
+    """Check if a permission digit has a specific flag ("r", "w" or "x")."""
     if flag == "r":
         return bool(digit & 4)
     elif flag == "w":
@@ -143,24 +189,15 @@ def check_tool_access(
     tool_name: str,
     access_level: str,
     permission: int = None,
-    operation: str = None,  # kept for backward-compat; ignored (see docstring)
+    operation: str = None,  # kept for backward-compat; ignored
+    args: Optional[dict] = None,
 ) -> tuple[bool, str]:
     """Check if a user can invoke a tool.
 
-    Simplified: the caller's own class digit must be non-zero. That's the
-    whole access decision. The specific r/w/x bit that's set decides what
-    the caller is allowed to do WITH the tool (read, write, or the
-    destructive x action) — which is later consumed by needs_consent() to
-    decide whether the ya/yes gate must fire. There's no separate
-    TOOL_OPERATIONS mapping anymore; the octal is the single source of
-    truth.
-
-    Args:
-        tool_name: Name of the tool (used only for error/logging text)
-        access_level: "owner", "family", "public", or "blocked"
-        permission: Override permission (if None, look up from TOOL_PERMISSIONS)
-        operation: DEPRECATED and ignored. Kept to keep old callers passing
-                   TOOL_OPERATIONS.get(...) working during the transition.
+    A digit of 0 = no access. When ``args`` is given (a real call, not a
+    schema listing), the caller's digit must also hold the bit this call
+    needs (see required_flag): family with 4 (r) is refused an action that
+    needs w.
 
     Returns:
         Tuple of (allowed, reason)
@@ -179,6 +216,20 @@ def check_tool_access(
             f"Permission denied: {tool_name} (perm={oct(permission)}) for {access_level}"
         )
         return False, f"Permission denied: '{tool_name}' is not available for {access_level} users."
+
+    if args is not None:
+        flag = required_flag(tool_name, args)
+        if not has_permission(digit, flag):
+            action = args.get("action") if isinstance(args, dict) else None
+            what = f"'{tool_name}' action '{action}'" if action else f"'{tool_name}'"
+            logger.warning(
+                f"Permission denied: {what} needs {flag} "
+                f"(perm={oct(permission)}) for {access_level}"
+            )
+            return False, (
+                f"Permission denied: {what} needs the '{flag}' permission, "
+                f"which {access_level} users do not have."
+            )
     return True, ""
 
 

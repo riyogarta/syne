@@ -79,45 +79,44 @@ that controls who can use it. Format: `0oOFP` (Owner / Family / Public).
 #### What each bit means
 | Bit | Value | Meaning |
 |-----|-------|---------|
-| r | 4 | **read** — query, fetch, view data |
-| w | 2 | **write** — store, update, modify data |
-| x | 1 | **execute** — perform action, send, generate |
+| r | 4 | **read**: may use the ability; reads memory / database data |
+| w | 2 | **write**: stores, changes or deletes memory / database data |
+| x | 1 | **execute**: runs commands (shell, Python, a process the model drives). Only actions that need x go through the Yes/No consent gate |
 
-Combine bits by adding: `r+w+x = 7`, `r+x = 5`, `r = 4`, none = `0`.
+Add the bits: `rw = 6`, `rx = 5`, `r = 4`, `0` = no access.
+
+Not governed by the octal:
+- Storage (files on disk): Linux file permissions plus the file_ops sandbox decide.
+- Who may SEE some data (e.g. a guide shown only to the owner): write a rule for it.
+
+#### Bits per action
+Every call needs `r` unless the ability declares otherwise in `action_bits`,
+keyed by the value of its `action` parameter (`"*"` = every call):
+
+```python
+permission = 0o640
+action_bits = {"guide_save": "w", "guide_delete": "w"}
+```
+
+With `0o640` the owner (6 = rw) may call every action; family (4 = r) may call
+the others but is refused `guide_save` / `guide_delete`; public (0) gets nothing.
+Allowed values: `"r"`, `"w"`, `"x"`.
 
 #### Common permission patterns
-| Permission | Meaning | Use when |
-|------------|---------|----------|
-| `0o700` | owner-only | Sensitive ops: system config, admin, private data |
-| `0o770` | owner + family | Family features: messaging, scheduling, personal tools |
-| `0o750` | owner full + family read/exec | Family can use but not modify |
-| `0o550` | owner + family read/exec | Read-only tools for trusted users |
-| `0o555` | everyone read/exec | Safe public tools: search, lookup, info |
-| `0o777` | everyone full access | Safe stateless tools with NO side effects (see warning below) |
-
-**WARNING about `0o777`**: This grants access to ALL users including anonymous/public
-users — anyone who can message the bot. Only use for abilities that are:
-- Completely stateless (no data modification)
-- Free or negligible cost per call
-- Cannot be abused for spam or resource exhaustion
-- Do not expose private information
-Example: image generation (creative, no side effects, output goes only to requester)
+| Permission | Meaning |
+|------------|---------|
+| `0o400` | owner only, use |
+| `0o440` | owner + family, use |
+| `0o444` | everyone, use |
+| `0o640` | owner reads + writes data, family reads |
+| `0o660` | owner + family read + write data |
+| `0o700` | owner only, may execute (consent gate) |
 
 #### How to choose the right permission
-Ask these questions **in order** — stop at the first YES:
-
-1. **Does it access private/sensitive data?** (health, finances, personal notes, credentials)
-   → `0o700` — owner-only, non-negotiable
-2. **Can it modify system state?** (write files, change config, manage users, delete data)
-   → `0o700` — owner-only
-3. **Does it send messages to external services?** (email, WhatsApp, SMS, webhooks)
-   → max `0o770` — never give public send access
-4. **Does it cost significant money per call?** (paid APIs, token-heavy operations)
-   → `0o700` unless owner explicitly requests otherwise
-5. **Is it useful for family members?** (scheduling, personal tools, family-shared features)
-   → `0o770` (read+write) or `0o550` (read-only)
-6. **Is it safe for literally anyone?** (lookup, search, display public info, creative generation)
-   → `0o555` (read/exec) or `0o777` (full access if truly harmless)
+1. **Runs commands chosen at call time?** Owner only with x: `0o700` and `action_bits = {"*": "x"}`
+2. **Writes memory / database data?** Mark those actions `"w"`; give w only to classes that may write
+3. **Private data, paid API, or sends messages?** No public digit (`0o440` or `0o400`)
+4. **Harmless for anyone?** `0o444`
 
 #### Security rules — MANDATORY
 These rules are non-negotiable. Always follow them, even if the owner asks otherwise.

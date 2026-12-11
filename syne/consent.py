@@ -240,7 +240,7 @@ def _send_family_should_skip(
 # required the owner to TYPE "ya" — no buttons, and a payload edited between
 # prompt and approval silently opened a SECOND prompt for the same intent,
 # making the owner approve one logical change twice.
-ALWAYS_GATE_TOOLS = {"memory_update"}
+ALWAYS_GATE_TOOLS = {"memory_update", "memory_delete"}
 
 # Same, for one action of a multi-action tool: deleting a user removes
 # their DM history, schedules and group entries for good.
@@ -253,6 +253,22 @@ def is_always_gate(tool_name: str, args: Optional[dict] = None) -> bool:
         return True
     action = (args or {}).get("action") if isinstance(args, dict) else None
     return (tool_name, action) in ALWAYS_GATE_ACTIONS
+
+# ── Tools that ask only on a TAINTED turn ───────────────────────────────────
+# They have no x bit, so the octal never gates them. A direct owner/family
+# command (clean turn) runs without a prompt; a turn that carried an image,
+# file, URL or web result asks Yes/No, so text injected from that content
+# cannot write files, message other chats or change config on its own.
+# (Riyo, 11 Dec 2026)
+TAINT_GATE_TOOLS = {
+    "file_write", "send_message", "update_config", "update_soul", "manage_group",
+}
+
+
+def is_taint_gate(tool_name: str, args: Optional[dict] = None) -> bool:
+    """True when this call asks Yes/No on a tainted turn despite no x bit."""
+    return tool_name in TAINT_GATE_TOOLS
+
 
 # How long a completed consent-bypass dispatch stays replayable, in seconds.
 # Covers the LLM continuation that runs immediately after the user pressed
@@ -373,7 +389,10 @@ async def check_and_hold(
         # disables the clean-turn provenance skip below.
         if is_always_gate(tool_name, args):
             pre_decided = True
-        if not pre_decided and not needs_consent(access_level, permission):
+        # Taint-gated tools have no x bit but still reach the clean-turn
+        # skip below: a clean owner/family turn runs, a tainted one asks.
+        if not pre_decided and not is_taint_gate(tool_name, args) \
+                and not needs_consent(access_level, permission, tool_name, args):
             return ("allow", None)
 
         # ── Provenance skip (owner/family, clean turn) ───────────────────────

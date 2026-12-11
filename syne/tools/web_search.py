@@ -29,6 +29,8 @@ async def web_search_handler(query: str, count: int = 5) -> str:
 
 
 # Tool metadata for registration
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 WEB_SEARCH_TOOL = {
     "name": "web_search",
     "description": "Search the web for information",
@@ -48,5 +50,5 @@ WEB_SEARCH_TOOL = {
         "required": ["query"],
     },
     "handler": web_search_handler,
-    "permission": 0o555,
+    "permission": TOOL_PERMISSIONS["web_search"],
 }

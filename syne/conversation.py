@@ -3422,6 +3422,7 @@ class Conversation:
             # gate-triggering calls (read-only) still run in parallel — no
             # reason to serialize them.
             from .security import needs_consent as _needs_consent
+            from .consent import is_taint_gate as _is_taint_gate
             _first_gate_seen = False
             _queued_indices: set = set()
             # Provenance skip mirrors consent.check_and_hold: on a CLEAN turn
@@ -3449,7 +3450,9 @@ class Conversation:
                     if _ptool is None:
                         continue  # abilities routed elsewhere; skip for this check
                     if not _is_always_gate(_pname, _pargs) \
-                            and not _needs_consent(access_level, _ptool.permission):
+                            and not _is_taint_gate(_pname, _pargs) \
+                            and not _needs_consent(
+                                access_level, _ptool.permission, _pname, _pargs):
                         continue  # read-only — no serialization needed
                     if not _first_gate_seen:
                         _first_gate_seen = True  # this one goes through as usual

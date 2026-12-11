@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from .base import Ability
 from ..db.connection import get_connection
-from ..security import check_tool_access
+from ..security import check_tool_access, register_action_bits
 
 logger = logging.getLogger("syne.abilities.registry")
 
@@ -92,6 +92,11 @@ class AbilityRegistry:
             permission=permission,
             db_id=db_id,
         )
+        try:
+            register_action_bits(ability.name, getattr(ability, "action_bits", None))
+        except ValueError as e:
+            logger.error(f"Ability '{ability.name}' has invalid action_bits ({e}); disabled")
+            registered.enabled = False
         self._abilities[ability.name] = registered
         logger.debug(f"Registered ability: {ability.name} (source={source}, enabled={enabled}, perm={oct(permission)})")
 
@@ -178,7 +183,9 @@ class AbilityRegistry:
 
         # Permission check — caller's own class digit must be non-zero.
         access_level = context.get("access_level", "public")
-        allowed, reason = check_tool_access(name, access_level, ability.permission)
+        allowed, reason = check_tool_access(
+            name, access_level, ability.permission, args=params or {},
+        )
         if not allowed:
             logger.warning(f"Permission denied: ability={name}, access_level={access_level}, perm={oct(ability.permission)}")
             return {"success": False, "error": reason}

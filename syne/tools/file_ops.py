@@ -348,6 +348,8 @@ async def file_write_handler(
 
 # ── Tool Registration Dicts ──
 
+from ..security import TOOL_PERMISSIONS  # single source of truth
+
 FILE_READ_TOOL = {
     "name": "file_read",
     "description": (
@@ -374,7 +376,7 @@ FILE_READ_TOOL = {
         "required": ["path"],
     },
     "handler": file_read_handler,
-    "permission": 0o500,
+    "permission": TOOL_PERMISSIONS["file_read"],
 }
 
 FILE_WRITE_TOOL = {
@@ -404,5 +406,5 @@ FILE_WRITE_TOOL = {
         "required": ["path", "content"],
     },
     "handler": file_write_handler,
-    "permission": 0o700,
+    "permission": TOOL_PERMISSIONS["file_write"],
 }
