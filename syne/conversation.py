@@ -4350,6 +4350,7 @@ class ConversationManager:
             if inbound:
                 existing.inbound = inbound
                 existing.is_group = inbound.is_group
+            await self._follow_access_change(existing, user, extra_context)
             return existing
 
         async with get_connection() as conn:
@@ -4467,6 +4468,41 @@ class ConversationManager:
 
         self._active[key] = conv
         return conv
+
+    async def _follow_access_change(self, conv: "Conversation", user: Optional[dict],
+                                    extra_context: Optional[str] = None) -> bool:
+        """Apply an access-level change of the session's own user to a cached session.
+
+        The cached Conversation kept the user dict (and the tool list in its
+        system prompt) from when it was created, so raising someone from
+        public to family in /members had no effect until a restart. Channels
+        pass a fresh users row on every message; when it is the same user
+        with a different access level, take it and rebuild the prompt.
+        Group sessions are left alone: their session user is not the sender
+        (sender access there comes from the group member registry).
+        """
+        if conv.is_group or not user or not conv.user:
+            return False
+        if user.get("id") is None or user.get("id") != conv.user.get("id"):
+            return False
+        new_level = user.get("access_level", "public")
+        old_level = conv.user.get("access_level", "public")
+        if new_level == old_level:
+            return False
+        from .boot import get_full_prompt
+        conv.user = user
+        tool_schemas = self.tools.to_openai_schema(new_level)
+        ability_schemas = self.abilities.to_openai_schema(new_level) if self.abilities else []
+        conv.system_prompt = await get_full_prompt(
+            user=user,
+            tools=tool_schemas,
+            abilities=ability_schemas,
+            extra_context=extra_context,
+            inbound=conv.inbound,
+        )
+        conv._sys_epoch += 1
+        logger.info(f"Session {conv.session_id}: access {old_level} -> {new_level}, prompt rebuilt")
+        return True
 
     async def refresh_system_prompts(self):
         """Rebuild system prompts for all active conversations.
