@@ -15,6 +15,7 @@ guide's content is owner-only (rule WRITING_GUIDE_PRIVATE, and guide_show
 checks it too).
 """
 
+import json
 import logging
 import os
 import re
@@ -33,6 +34,8 @@ MAX_GUIDE_NAME = 100
 MAX_TEXT_FILE_BYTES = 5 * 1024 * 1024
 TEXT_EXTS = (".md", ".markdown", ".txt")
 FORMATS = ("md", "docx", "pdf")
+LAST_RUN_FILE = ".writing_last.json"  # per chat, in outputs/session_<id>/
+MAX_TURNS = 4                         # earlier results carried into a follow-up
 
 CONTINUE_PROMPT = (
     "Continue exactly where the text above stops. Do not repeat anything "
@@ -138,6 +141,50 @@ async def generate(provider, model, system: str, user: str, max_tokens: int,
     return "".join(parts).strip(), complete
 
 
+def load_last(d: Optional[str]) -> Optional[dict]:
+    """The last writing run of a chat: guide, instruction, material, turns."""
+    if not d:
+        return None
+    try:
+        with open(os.path.join(d, LAST_RUN_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("turns") else None
+
+
+def save_last(d: str, data: dict) -> None:
+    path = os.path.join(d, LAST_RUN_FILE)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def next_last(last: Optional[dict], guide: str, instruction: str, material: str, text: str) -> dict:
+    """A new run starts a fresh record; a follow-up adds a turn (last MAX_TURNS kept)."""
+    if last:
+        request = "\n\n".join(x for x in (instruction, material) if x)
+        turns = list(last.get("turns") or []) + [{"request": request, "output": text}]
+        return {**last, "turns": turns[-MAX_TURNS:]}
+    return {"guide": guide, "instruction": instruction, "material": material,
+            "turns": [{"request": instruction, "output": text}]}
+
+
+def followup_prompt(last: dict, request: str) -> str:
+    """Original task and material, every kept result, then the user's reply."""
+    parts = [f"Original task: {last.get('instruction') or 'process the material by the guide'}"]
+    if last.get("material"):
+        parts.append(f"Original material from the user:\n<<<\n{last['material']}\n>>>")
+    for i, t in enumerate(last.get("turns") or [], 1):
+        if i > 1 and t.get("request"):
+            parts.append(f"User request: {t['request']}")
+        parts.append(f"Your result:\n<<<\n{t.get('output', '')}\n>>>")
+    parts.append(f"The user's reply to your last result: {request or 'continue'}\n\n"
+                 "Answer that reply by the guide.")
+    return "\n\n".join(parts)
+
+
 class WritingAbility(Ability):
     """Write or edit text with a guide from the database and its own model."""
 
@@ -202,6 +249,15 @@ class WritingAbility(Ability):
                             "description": "Output file. Default md; docx or pdf only when the user asks.",
                         },
                         "title": {"type": "string", "description": "Title, also used for the file name."},
+                        "followup": {
+                            "type": "boolean",
+                            "description": (
+                                "write: true when the user answers or reacts to the previous writing "
+                                "result in this chat (e.g. 'ya' to the full-analysis offer, or a revision "
+                                "request). The earlier material and result are sent to the model "
+                                "automatically; pass only what the user asked."
+                            ),
+                        },
                         "set_default": {
                             "type": "boolean",
                             "description": "guide_save: make this guide the default.",
@@ -223,6 +279,8 @@ class WritingAbility(Ability):
             "- The ability reads the draft from the user's message itself: never copy it into the call. "
             "Material in an earlier message: `message_offset=1` (2, ...). Uploaded .md/.txt draft: `file_path`.\n"
             "- Novel, thesis, anything long: `length='long'`.\n"
+            "- User answers the last result (e.g. 'ya' to the full-analysis offer) or asks to revise it: "
+            "`writing(action='write', followup=true)`. The earlier material and result go along by themselves.\n"
             "- Output is a .md file; `format='docx'` or `'pdf'` only when the user asks.\n"
             "- The file reaches the chat by itself: reply with one short line, never repeat the text.\n"
             "- Owner: `guide_save` (guide name + the uploaded .md; `set_default=true` makes it default), "
@@ -411,8 +469,15 @@ class WritingAbility(Ability):
             return {"success": False,
                     "error": f"Writing model '{model_key}' not found in /models. The owner picks one with /writing."}
 
+        session_id = context.get("session_id")
+        last_dir = self.get_output_dir(session_id=str(session_id)) if session_id else None
+        followup = bool(params.get("followup"))
+        last = load_last(last_dir) if followup else None
+        if followup and not last:
+            return {"success": False, "error": "No earlier writing result in this chat to follow up."}
+
         from ..db.connection import get_connection
-        name = normalize_name(params.get("guide"))
+        name = normalize_name(params.get("guide")) or normalize_name((last or {}).get("guide"))
         async with get_connection() as conn:
             if name:
                 guide = await conn.fetchrow(
@@ -444,12 +509,15 @@ class WritingAbility(Ability):
         max_sections = int(cfg.get("max_sections") or DEFAULT_MAX_SECTIONS)
 
         system = guide["content"] + OUTPUT_RULE
-        user = f"Task: {instruction or 'process the material by the guide'}"
-        if material:
-            user += f"\n\nMaterial from the user:\n<<<\n{material}\n>>>"
+        if last:
+            user = followup_prompt(last, "\n\n".join(x for x in (instruction, material) if x))
+        else:
+            user = f"Task: {instruction or 'process the material by the guide'}"
+            if material:
+                user += f"\n\nMaterial from the user:\n<<<\n{material}\n>>>"
 
         n_sections = 1
-        if length == "long":
+        if length == "long" and not last:
             text, complete, n_sections = await self._write_long(
                 provider, model, system, user, max_tokens, max_parts, max_sections, thinking_budget)
         else:
@@ -464,6 +532,8 @@ class WritingAbility(Ability):
         md_path = os.path.join(outdir, stem + ".md")
         with open(md_path, "w", encoding="utf-8") as f:
             f.write(text + "\n")
+        if last_dir:
+            save_last(last_dir, next_last(last, guide["name"], instruction, material, text))
 
         media, note = md_path, ""
         if fmt in ("docx", "pdf"):
@@ -484,7 +554,8 @@ class WritingAbility(Ability):
         return {
             "success": True,
             "result": (f"Done with guide '{guide['name']}': {words} words{parts}. "
-                       f"The file is sent to the chat; do not repeat its text.{note}{warn}"),
+                       f"The file is sent to the chat; do not repeat its text. If the user answers it "
+                       f"or asks for changes, call writing again with followup=true.{note}{warn}"),
             "media": media,
         }
 
