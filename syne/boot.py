@@ -178,7 +178,6 @@ def _get_communication_behavior_section() -> str:
 
 ## Reading Reactions on Your Messages
 - 👎 😕 ❌ → Ask what's wrong
-- 👍 ❤️ ✅ → Silent acknowledgment
 - ❓ 🤔 → Offer to clarify
 """
 
