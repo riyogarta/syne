@@ -2578,6 +2578,16 @@ class TelegramChannel(WebSearchMenuMixin):
             event_text = f"[Reaction: {emoji_str} from {user_name} on your message #{message_id}: '{msg_preview}']"
             logger.info(f"Reaction received: {emoji_str} from {user_id} on msg {message_id}")
 
+            # v1.24.16: positive/negative reactions get a fixed reaction
+            # back on the same message, without an agent turn.
+            if user is not None and getattr(user, "is_bot", False):
+                return
+            from .reaction_reply import reaction_reply
+            fixed = reaction_reply(added_emojis)
+            if fixed:
+                await self.send_reaction(chat.id, message_id, fixed)
+                return
+
             # Route reaction to agent so it can decide to respond
             try:
                 from .inbound import InboundContext

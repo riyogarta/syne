@@ -506,6 +506,21 @@ class DiscordChannel:
             return
 
         logger.info("[discord] reaction %s from %s on %s", emoji, uid, payload.message_id)
+
+        # v1.24.16: positive/negative reactions get a fixed reaction back on
+        # the same message, without an agent turn. Our own reactions are
+        # dropped at the top of this method (payload.user_id == me.id).
+        from .reaction_reply import reaction_reply
+        fixed = reaction_reply([emoji])
+        if fixed:
+            try:
+                channel = self.client.get_channel(payload.channel_id)
+                if channel is None:
+                    channel = await self.client.fetch_channel(payload.channel_id)
+                await channel.get_partial_message(payload.message_id).add_reaction(fixed)
+            except Exception as e:
+                logger.debug("Discord reaction reply %r failed: %s", fixed, e)
+            return
         snippet = preview[:100].replace("\n", " ")
         event_text = (
             f"[Reaction: {emoji} from {display} ({uid}) on your message "

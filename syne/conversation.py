@@ -88,43 +88,6 @@ from .security import (
 
 logger = logging.getLogger("syne.conversation")
 
-# v1.24.15: a positive reaction on one of Syne's replies is an
-# acknowledgement. Every channel routes reactions through handle_message with
-# is_reaction/reaction_emojis; a positive one ends the turn here, before any
-# LLM call, so nothing is sent and nothing is stored (Riyo, 13 Dec 2026).
-# Other reactions (e.g. a thumbs down or a thinking face) still reach the
-# model. U+FE0F is dropped on both sides, so a heart with or without the
-# variation selector matches.
-def _norm_reaction(emoji) -> str:
-    return str(emoji or "").replace("\ufe0f", "").strip()
-
-
-_POSITIVE_REACTIONS = frozenset(_norm_reaction(e) for e in (
-    "\U0001F44D",                    # thumbs up
-    "\u2764\ufe0f",                 # red heart
-    "\u2705",                        # check mark button
-    "\U0001F44C",                    # OK hand
-    "\U0001F64F",                    # folded hands
-    "\U0001F525",                    # fire
-    "\U0001F44F",                    # clapping hands
-    "\U0001F4AF",                    # hundred points
-    "\U0001F970",                    # smiling face with hearts
-    "\U0001F60D",                    # heart eyes
-    "\U0001F601",                    # beaming face
-    "\U0001F929",                    # star-struck
-    "\U0001F389",                    # party popper
-    "\U0001FAE1",                    # saluting face
-    "\U0001F91D",                    # handshake
-    "\u2764\ufe0f\u200d\U0001F525",  # heart on fire
-))
-
-
-def is_positive_reaction(emojis) -> bool:
-    """True when every added emoji is a positive acknowledgement."""
-    cleaned = [_norm_reaction(e) for e in (emojis or [])]
-    cleaned = [e for e in cleaned if e]
-    return bool(cleaned) and all(e in _POSITIVE_REACTIONS for e in cleaned)
-
 # Session lock (v1.23.47). A turn that finds the lock held keeps waiting while
 # the turn holding it shows activity: an LLM call or tool still running, or one
 # that finished less than _LOCK_IDLE_S ago. Only a holder idle for _LOCK_IDLE_S,
@@ -4621,13 +4584,6 @@ class ConversationManager:
     ) -> str:
         """Body of handle_message; the whole turn is tracked by the
         maintenance gate."""
-
-        # v1.24.15: positive reaction -> silent acknowledgement, no LLM call.
-        if (message_metadata and message_metadata.get("is_reaction")
-                and is_positive_reaction(message_metadata.get("reaction_emojis"))):
-            logger.info("Positive reaction %s in %s:%s acknowledged without a reply",
-                        message_metadata.get("reaction_emojis"), platform, chat_id)
-            return "NO_REPLY"
 
         # Extract extra context from metadata (e.g., CLI working directory)
         extra_context = None

@@ -1026,6 +1026,20 @@ class WhatsAppChannel:
             return
 
         logger.info("[whatsapp] reaction %s from %s on %s", emoji, sender_pn, target_id)
+
+        # v1.24.16: positive/negative reactions get a fixed reaction back on
+        # the same message, without an agent turn. The target is our own
+        # message, so the key's sender is our own number. _react records
+        # the sent id, so the echo of this reaction is dropped as a duplicate.
+        from .reaction_reply import reaction_reply
+        fixed = reaction_reply([emoji])
+        if fixed:
+            if self._own_pn:
+                await self._react(chat_jid, f"{self._own_pn}@{_SERVER_DM}",
+                                  target_id, fixed)
+            else:
+                logger.warning("[whatsapp] own number unknown, reaction reply skipped")
+            return
         snippet = preview[:100].replace("\n", " ")
         event_text = f"[Reaction: {emoji} from {who} on your message #{target_id}: '{snippet}']"
 

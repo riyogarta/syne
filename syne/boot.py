@@ -177,7 +177,6 @@ def _get_communication_behavior_section() -> str:
 - At most 1 reaction per message. Don't react AND reply with the same sentiment.
 
 ## Reading Reactions on Your Messages
-- 👎 😕 ❌ → Ask what's wrong
 - ❓ 🤔 → Offer to clarify
 """
 
