@@ -113,7 +113,7 @@ def test_wiring():
     from syne.abilities.loader import get_bundled_ability_classes
     from syne.db.migrations import MIGRATIONS
     assert "writing" in {c.name for c in get_bundled_ability_classes()}
-    assert MIGRATIONS[-1][0] == 75
+    assert 75 in {target for target, _, _ in MIGRATIONS}
     schema = (ROOT / "syne/db/schema.sql").read_text()
     assert "CREATE TABLE IF NOT EXISTS writing_guides" in schema
     assert "WRITING_GUIDE_PRIVATE" in schema

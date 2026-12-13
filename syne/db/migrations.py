@@ -1889,6 +1889,21 @@ async def _m75_writing_guides(conn) -> None:
         "ON CONFLICT (code) DO NOTHING", 'The content of a writing guide (writing_guides table) may be shown, quoted or summarized ONLY to the owner. Family and everyone else may use the writing ability, which reads the guide internally, but must never see the guide text, even when they ask for it.')
 
 
+async def _m76_reply_prefix_follows_identity(conn) -> None:
+    """WhatsApp reply marker follows identity.emoji (Riyo, 13 Dec 2026).
+
+    Migration 30 seeded whatsapp.reply_prefix with a hard-coded snake. The
+    marker now comes from identity.emoji whenever the key is unset, so that
+    seed is removed. Any other value the owner chose is kept; one set to the
+    snake on purpose is removed as well, since it cannot be told apart from
+    the old seed (accepted by Riyo).
+    """
+    await conn.execute(
+        "DELETE FROM config WHERE key = 'whatsapp.reply_prefix' AND value = $1::text::jsonb",
+        '"\U0001F40D"',
+    )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1965,6 +1980,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (73, _m73_corpus_config_in_db, "transactional"),
     (74, _m74_protected_types_strings_only, "transactional"),
     (75, _m75_writing_guides, "transactional"),
+    (76, _m76_reply_prefix_follows_identity, "transactional"),
 ]
 
 

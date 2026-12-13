@@ -270,9 +270,6 @@ _FROM_ME_WINDOW = 60.0
 # ever messages us, so a couple of thousand is already generous.
 _LID_CACHE_MAX = 2000
 
-# Default marker for outgoing messages; see _reply_prefix.
-_DEFAULT_REPLY_PREFIX = "\U0001F40D"  # 🐍
-
 # [[react:<emoji>]] tag, same pattern as tags.parse_react_tags.
 _REACT_TAG = re.compile(r"\[\[\s*react:\s*(.+?)\s*\]\]")
 
@@ -1842,17 +1839,25 @@ class WhatsAppChannel:
             await record_sent_ids("whatsapp", chat_jid, _sent)
 
     async def _reply_prefix(self) -> str:
-        """Marker for outgoing messages (config whatsapp.reply_prefix).
+        """Marker for outgoing messages.
 
-        Missing key = the default 🐍; an explicit empty string turns it off.
+        whatsapp.reply_prefix when it is set; an explicit empty string turns
+        the marker off. Unset (missing key or null) = the bot's own emoji
+        from identity.emoji, so the marker follows the identity the owner
+        set and no emoji is hard-coded; nothing when that is empty too.
         """
         try:
             raw = await get_config("whatsapp.reply_prefix", None)
         except Exception:
             raw = None
-        if raw is None:
-            return _DEFAULT_REPLY_PREFIX
-        return str(raw).strip()
+        if raw is not None:
+            return str(raw).strip()
+        try:
+            from ..db.models import get_identity
+            identity = await get_identity()
+        except Exception:
+            return ""
+        return str(identity.get("emoji") or "").strip()
 
     async def _send_file(self, target: Any, path: str, caption: Optional[str]) -> str:
         """Send one attachment, routed by extension."""
