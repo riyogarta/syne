@@ -1904,6 +1904,15 @@ async def _m76_reply_prefix_follows_identity(conn) -> None:
     )
 
 
+async def _m77_drop_whatsapp_reply_prefix(conn) -> None:
+    """Drop whatsapp.reply_prefix (Riyo, 13 Dec 2026).
+
+    The WhatsApp reply marker is always identity.emoji now; the config key
+    is gone, whatever value it held.
+    """
+    await conn.execute("DELETE FROM config WHERE key = 'whatsapp.reply_prefix'")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1981,6 +1990,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (74, _m74_protected_types_strings_only, "transactional"),
     (75, _m75_writing_guides, "transactional"),
     (76, _m76_reply_prefix_follows_identity, "transactional"),
+    (77, _m77_drop_whatsapp_reply_prefix, "transactional"),
 ]
 
 
