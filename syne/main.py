@@ -128,6 +128,15 @@ async def _scheduler_callback(
             return
     
     logger.info(f"Scheduler: Executing task {task_id} for user {chat_id}")
+
+    # v1.24.17: a task without a target chat is a reminder for its creator.
+    # scheduler.echo_response_to_creator is false by default, so its reply
+    # used to be generated and then dropped: task 522 (13 Dec 2026) never
+    # reached Riyo. Route it through send_message to the creator's DM, the
+    # same path that already delivers every task with a direct target.
+    if not target_chat_id:
+        target_chat_id = str(chat_id)
+        target_chat_type = "direct"
     
     # Process the payload as if the user sent it
     try:

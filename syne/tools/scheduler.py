@@ -450,7 +450,8 @@ MANAGE_SCHEDULE_TOOL = {
                 "description": (
                     "Optional chat ID where the task should deliver output. "
                     "Use group chat ID (starts with '-') to make a reminder fire into a group. "
-                    "If omitted and you're in a group, the current group is auto-used."
+                    "If omitted and you're in a group, the current group is auto-used; "
+                    "if omitted in a DM, the task is delivered to the creator's DM."
                 ),
             },
         },
