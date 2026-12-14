@@ -29,16 +29,17 @@ Run it as your normal user, not as root.
 
 ### What install.sh does
 
-1. Asks for your sudo password once.
+1. Asks how this machine is used: `1` Server or `2` Remote node (see [Remote node](#remote-node)).
+   For a server it asks for your sudo password once; a node skips that and the server-only packages.
 2. Installs git if missing and clones Syne into `~/syne` (or uses the directory you run it from).
 3. Picks Python: the system `python3` when it is 3.11+, otherwise the newest `python3.N` installed.
 4. Installs missing system packages (python venv/pip, libmagic for WhatsApp).
-5. Creates `~/syne/.venv` and installs Syne and the PDF/Office libraries into it.
+5. Creates `~/syne/.venv` and installs Syne into it (a server also gets the PDF/Office libraries).
 6. Starts the setup wizard, `syne init`.
 
 ### The setup wizard (syne init)
 
-1. **Mode** — `1` Server (a full Syne) or `2` Remote Node (a machine that connects to an existing server).
+1. **Mode** — `1` Server (a full Syne) or `2` Remote Node. Already answered when you came from the installer.
 2. **Docker** — installed and started if missing. When your user is added to the docker group, the wizard restarts itself once.
    Then **Install type**: `1` New installation (the steps below) or `2` Restore from backup (see [Moving Syne to another server](#moving-syne-to-another-server)).
 3. **Step 1: Chat provider** — ChatGPT, Claude or Grok sign-in (OAuth), or an API key.
@@ -92,6 +93,32 @@ The wizard checks the file before anything changes, asks you to confirm the old 
 The WhatsApp pairing is stored in the database (`whatsmeow_*` tables) and moves with the backup. The `workspace` folder holds only temporary files (cleaned after 30 days) and starts empty on the new server.
 
 Backups made before v1.24.07 restore on another server too; their statements naming the old server's database user are skipped.
+
+## Remote node
+
+A remote node is another machine (your laptop, a second server) that Syne can run shell commands and read or write files on. The node does not think; the server does. You chat with it through `syne node cli` on the node, or ask Syne in Telegram to do something on that node.
+
+**On the server**, nothing to install: the gateway starts with Syne and listens on `gateway.port` (default **8765**). The node needs to reach that port. Pick one way to connect — a domain is not required, but without one the connection is not encrypted:
+
+- **Private network or VPN** (same LAN, Tailscale, WireGuard): `ws://<server-ip>:8765`. Not encrypted, which is fine when nobody else is on that network.
+- **Domain through Cloudflare** (encrypted): point a proxied (orange-cloud) DNS name at the server, put a Cloudflare Origin Certificate at `/etc/ssl/cf-origin.pem` + `/etc/ssl/cf-origin-key.pem`, and set `gateway.port` to a port Cloudflare forwards, such as **8443** (8765 is not one of them). The node uses `wss://syne.example.com:8443`.
+- **Domain with its own certificate** (encrypted, no Cloudflare): a certificate the node trusts, e.g. from Let's Encrypt for your domain, copied to `~/.syne/gateway-cert.pem` + `~/.syne/gateway-key.pem` (full chain + key, readable by Syne's user; copy it again after each renewal). The node uses `wss://syne.example.com:8765`.
+- **Plain IP over the internet**: `ws://<server-ip>:8765` works, but the token, the commands and the files the node handles travel unencrypted. Avoid it.
+
+The node checks the server's certificate like a browser does, so a self-signed certificate is refused. The gateway reads the certificate when Syne starts (`syne restart` after changing it). Open the chosen port on the server's firewall / cloud security group.
+
+**Get a pairing token** (valid 5 minutes): in Telegram `/nodes` → Generate token, or on the server `syne gateway token <name>`.
+
+**On the node**:
+1. Run the installer and choose `2. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing.
+2. Enter the gateway address (`wss://syne.example.com:8443` through Cloudflare, or `ws://<server-ip>:8765` on a private network) and the token.
+3. The node pairs, the `syne-node` background service is installed and started (systemd user service, starts on boot), and the `syne` command is put in `~/.local/bin`.
+
+**Access**: a new node starts as **public**. To let it use your memories and owner tools, open `/nodes` → the node → `owner` (or `family`). Running tools on *another* node is owner-only.
+
+Node commands: `syne node cli` (chat), `syne node status`, `syne node restart`, `syne node init` (pair again). Updating a node: run the installer again; it updates and restarts the node service without questions.
+
+Linux with systemd only (the installer uses apt).
 
 ## Day-to-day commands
 

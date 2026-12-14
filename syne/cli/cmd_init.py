@@ -532,11 +532,16 @@ def init():
     console.print("  2. Remote Node [dim](connect to an existing Syne server via CLI)[/dim]")
     console.print()
 
+    _preset = os.environ.get("_SYNE_INSTALL_MODE", "")
     if os.environ.get("_SYNE_DOCKER_GROUP_ADDED") == "1":
         # Re-run after Docker was installed / the docker group added:
         # the user already chose Server mode.
         console.print("Select mode: 1 [dim](chosen before Docker was set up)[/dim]")
         mode = 1
+    elif _preset in ("server", "node"):
+        # install.sh already asked (v1.24.24).
+        mode = 1 if _preset == "server" else 2
+        console.print(f"Select mode: {mode} [dim](chosen in the installer)[/dim]")
     else:
         mode = click.prompt("Select mode", type=click.IntRange(1, 2), default=1)
 
@@ -1301,46 +1306,9 @@ def init():
 
 
 def _init_node():
-    """Initialize Syne as a remote node — pair with a server."""
-    console.print("\n[bold]Remote Node Setup[/bold]")
-    console.print("  Connect this machine to your Syne server.")
-    console.print("  You need a pairing token from the server (run [bold]syne gateway token[/bold] there).")
-    console.print()
-
-    from ..node.client import load_node_config, pair_with_server
-
-    existing = load_node_config()
-    if existing:
-        console.print(f"[yellow]Already paired as '{existing.get('display_name', '?')}'[/yellow]")
-        console.print(f"  Gateway: {existing.get('gateway', '?')}")
-        if not click.confirm("Re-pair with a different server?", default=False):
-            console.print()
-            console.print("[dim]Run [bold]syne node cli[/bold] to start chatting.[/dim]")
-            return
-
-    gateway_url = click.prompt("Gateway URL (e.g. wss://syne.example.com:8443)")
-    pairing_token = click.prompt("Pairing token")
-
-    # Normalize URL
-    if not gateway_url.startswith("ws"):
-        gateway_url = f"wss://{gateway_url}"
-
-    console.print(f"\n[dim]Connecting to {gateway_url}...[/dim]")
-
-    try:
-        config = asyncio.run(pair_with_server(gateway_url, pairing_token))
-        console.print(f"\n[green]Paired successfully![/green]")
-        console.print(f"  Node ID: {config['node_id']}")
-        console.print(f"  Name: {config['display_name']}")
-        console.print("  Access: public — the owner sets owner / family in Telegram: /nodes → this node")
-        console.print()
-        console.print(Panel(
-            "Run [bold]syne node cli[/bold] to start chatting with your Syne server.",
-            style="green",
-        ))
-    except ConnectionError as e:
-        console.print(f"\n[red]Pairing failed: {e}[/red]")
-        console.print("[dim]Check that the gateway is running and the token hasn't expired.[/dim]")
-    except Exception as e:
-        console.print(f"\n[red]Pairing failed: {e}[/red]")
-        console.print("[dim]Check that the gateway is running and the token hasn't expired.[/dim]")
+    """Initialize Syne as a remote node: the same flow as `syne node init`
+    (pairing, ws:// warning, background service), plus the `syne` command
+    on PATH (v1.24.24)."""
+    from .cmd_node import _node_init_async
+    _create_symlink()
+    asyncio.run(_node_init_async())

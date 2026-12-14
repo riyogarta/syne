@@ -787,7 +787,8 @@ WantedBy=default.target
     # Start the service
     console.print("  Starting node daemon...")
     result = subprocess.run(
-        ["systemctl", "--user", "start", "syne-node"],
+        # restart: after a re-pair a running daemon must load the new config
+        ["systemctl", "--user", "restart", "syne-node"],
         capture_output=True, text=True,
     )
     if result.returncode == 0:

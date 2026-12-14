@@ -395,20 +395,14 @@ Syne can run on multiple machines. A **remote node** connects to a Syne server v
 
 ### Setup
 
-On the server (one-time):
-```bash
-# Gateway is built into Syne — no extra setup needed
-# It starts automatically with the main service
-```
+On the server: nothing to install. The gateway starts with Syne on port 8765 (`gateway.port`). No domain is required: on a private network or VPN the node uses `ws://<server-ip>:8765` (not encrypted). For an encrypted `wss://` connection over the internet, use a domain through Cloudflare with an Origin Certificate and `gateway.port` 8443 — see [INSTALL.md](INSTALL.md#remote-node).
 
 On the remote machine:
 ```bash
-git clone https://github.com/riyogarta/syne.git
-cd syne
-bash install.sh          # Same installer — select option 2 (Remote Node) during syne init
+curl -fsSL https://syne.codes/install.sh | bash   # choose 2. Remote node
 ```
 
-Pairing is done via Telegram: use `/nodes` to generate a one-time token, then enter it on the remote machine. After pairing, the node daemon starts automatically and reconnects on reboot.
+Get a one-time token from `/nodes` in Telegram (or `syne gateway token <name>` on the server) and enter it with the gateway address. After pairing, the node daemon starts automatically and reconnects on reboot. A new node starts as **public**; set it to owner or family in `/nodes`. Details: [INSTALL.md](INSTALL.md#remote-node).
 
 ### How It Works
 

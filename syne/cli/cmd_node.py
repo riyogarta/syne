@@ -33,9 +33,13 @@ async def _node_init_async():
             return
 
     console.print("[bold]Remote Node Setup[/bold]")
-    console.print("[dim]Connect this machine to your Syne server.[/dim]")
-    console.print("[dim]You need a pairing token from the server (run syne gateway token there).[/dim]\n")
-    gateway_url = click.prompt("Gateway URL (e.g. wss://syne.example.com:8443)")
+    console.print("[dim]Connect this machine to your Syne server. You need:[/dim]")
+    console.print("[dim]  • a pairing token (5 min): Telegram /nodes → Generate token,[/dim]")
+    console.print("[dim]    or on the server: syne gateway token <name>[/dim]")
+    console.print("[dim]  • the gateway address, one of:[/dim]")
+    console.print("[dim]      wss://syne.example.com:8443   domain through Cloudflare (gateway.port 8443)[/dim]")
+    console.print("[dim]      ws://<server-ip>:8765         private network / VPN (not encrypted)[/dim]\n")
+    gateway_url = click.prompt("Gateway URL")
     pairing_token = click.prompt("Pairing token")
 
     # Normalize URL
@@ -43,8 +47,9 @@ async def _node_init_async():
         gateway_url = f"wss://{gateway_url}"
 
     if gateway_url.startswith("ws://"):
-        console.print("[yellow]WARNING: Using unencrypted ws://. Tokens will be sent in plain text.[/yellow]")
-        console.print("[yellow]Use wss:// in production for security.[/yellow]")
+        console.print("[yellow]WARNING: ws:// is not encrypted: the token, the commands and the files[/yellow]")
+        console.print("[yellow]this node handles can be read on the way. Fine on a private network or VPN;[/yellow]")
+        console.print("[yellow]over the internet use wss:// (a domain through Cloudflare).[/yellow]")
         if not click.confirm("Continue anyway?", default=False):
             return
 
@@ -67,8 +72,11 @@ async def _node_init_async():
     except ConnectionError as e:
         console.print(f"\n[red]Pairing failed: {e}[/red]")
         console.print("[dim]Check that the gateway is running and the token hasn't expired.[/dim]")
+        console.print("[dim]A server without a TLS certificate needs ws:// (not wss://); "
+                      "the port (default 8765) must be open on its firewall.[/dim]")
     except Exception as e:
         console.print(f"\n[red]Pairing failed: {e}[/red]")
+        console.print("[dim]A server without a TLS certificate needs ws:// (not wss://).[/dim]")
 
 
 @node.command(name="cli")

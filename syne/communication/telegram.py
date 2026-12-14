@@ -6391,7 +6391,7 @@ Or just send me a message!"""
                 await update.message.reply_text(
                     f"<b>Pairing token for '{name}'</b> (5 min)\n\n"
                     f"<code>{token}</code>\n\n"
-                    f"Use with <code>syne node init</code> on the remote machine.",
+                    f"On the remote machine: run the installer and choose Remote node, or <code>syne node init</code> if Syne is already installed there.",
                     parse_mode="HTML",
                 )
             except ValueError as e:
@@ -6702,7 +6702,7 @@ Or just send me a message!"""
                     text=(
                         f"<b>Pairing token for '{text}'</b> (5 min)\n\n"
                         f"<code>{token}</code>\n\n"
-                        f"Use with <code>syne node init</code> on the remote machine."
+                        f"On the remote machine: run the installer and choose Remote node, or <code>syne node init</code> if Syne is already installed there."
                     ),
                     parse_mode="HTML",
                 )

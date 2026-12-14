@@ -67,7 +67,7 @@ def test_node_id_short_enough_for_buttons():
     assert '[:24] or "node"' in src
     longest = "nodes:revoke_confirm:" + "x" * 24 + "-" + "a" * 8
     assert len(longest.encode()) <= 64
-    for p in ("syne/cli/cmd_node.py", "syne/cli/cmd_init.py"):
+    for p in ("syne/cli/cmd_node.py",):
         assert "Access: public" in (ROOT / p).read_text()
 
 

@@ -13,11 +13,32 @@ echo ""
 # If ~/.syne/node.json exists, we're updating an existing node.
 # Otherwise ask the user (syne init will ask again for detailed setup).
 INSTALL_MODE="server"
+NODE_UPDATE=""
 if [ -f "$HOME/.syne/node.json" ]; then
     INSTALL_MODE="node"
+    NODE_UPDATE=1
     echo "Detected existing node configuration — installing in node mode."
     echo ""
+else
+    # Asked here (not only in syne init) so a node skips sudo and the
+    # server-only packages. Piped install: read the answer from the terminal.
+    echo "How do you want to use Syne on this machine?"
+    echo "  1. Server       (full install — LLM, memory, Telegram, everything)"
+    echo "  2. Remote node  (connect this machine to an existing Syne server)"
+    _ans=""
+    if [ -t 0 ]; then
+        read -r -p "Select [1]: " _ans
+    elif (exec </dev/tty) 2>/dev/null; then
+        read -r -p "Select [1]: " _ans </dev/tty
+    fi
+    case "$_ans" in
+        2) INSTALL_MODE="node" ;;
+        ""|1) INSTALL_MODE="server" ;;
+        *) echo "Unknown choice '$_ans' — use 1 or 2."; exit 1 ;;
+    esac
+    echo ""
 fi
+export _SYNE_INSTALL_MODE="$INSTALL_MODE"
 
 # ── 0. Pre-cache sudo credentials (server only) ───────────
 # Node mode doesn't need Docker, Ollama, or system packages.
@@ -123,11 +144,14 @@ echo "Installing Syne..."
 .venv/bin/pip install -e . -q
 
 # ── 6b. Install bundled ability deps (PDF, Office) ───────
-echo "Installing ability dependencies (PDF, Office)..."
-.venv/bin/pip install -q \
-    PyMuPDF reportlab readability-lxml beautifulsoup4 \
-    python-docx openpyxl python-pptx || \
-    echo "⚠ Some ability deps failed — will retry lazily on first use"
+# Abilities run on the server; a node only runs shell / file tools.
+if [ "$INSTALL_MODE" = "server" ]; then
+    echo "Installing ability dependencies (PDF, Office)..."
+    .venv/bin/pip install -q \
+        PyMuPDF reportlab readability-lxml beautifulsoup4 \
+        python-docx openpyxl python-pptx || \
+        echo "⚠ Some ability deps failed — will retry lazily on first use"
+fi
 
 echo ""
 echo "✓ Syne installed successfully!"
@@ -142,8 +166,13 @@ if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
 fi
 
 # Existing node: just update, no need for syne init
-if [ "$INSTALL_MODE" = "node" ]; then
-    echo "Node updated. Run: source .venv/bin/activate && syne node cli"
+if [ -n "$NODE_UPDATE" ]; then
+    mkdir -p "$HOME/.local/bin"
+    ln -sf "$(pwd)/.venv/bin/syne" "$HOME/.local/bin/syne"
+    if systemctl --user is-enabled syne-node &>/dev/null; then
+        systemctl --user restart syne-node && echo "✓ Node daemon restarted"
+    fi
+    echo "Node updated. Chat with: syne node cli"
 elif [ -t 0 ]; then
     source .venv/bin/activate
     exec syne init
