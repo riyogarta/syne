@@ -927,48 +927,10 @@ class TelegramChannel(WebSearchMenuMixin):
 
         # Handle DMs - auto-create user
         else:
-            # Check if user exists BEFORE creating — new users need approval
-            _existing = await get_user("telegram", str(user.id))
-            db_user = await self._ensure_user(user, is_dm=True)
-            # Block rejected/blocked users silently
-            if db_user.get("access_level") == "blocked":
-                logger.debug(f"Ignoring message from blocked user {user.id}")
+            # Approval gate (shared by every DM path, see _dm_admission).
+            db_user = await self._dm_admission(update, user)
+            if db_user is None:
                 return
-            # New user (didn't exist before) and not auto-promoted to owner.
-            # telegram.dm_policy decides what happens next. It is documented
-            # in README and listed in SECURITY.md's hardening checklist, but
-            # until now nothing read it: the gate below was unconditional, so
-            # setting "open" had no effect at all.
-            #
-            # Only the exact string "open" opens the door. Any other value,
-            # including a typo or an unparseable one, falls through to
-            # approval - an unreadable policy must never be the thing that
-            # admits a stranger.
-            # Pending is marked in preferences.pending_approval, NOT by the
-            # absence of the row: _ensure_user above has already created it,
-            # so `not _existing` is only ever true for the FIRST message and
-            # message #2 used to walk straight through as public while the
-            # owner was still deciding. The flag persists, so every message
-            # before approval is held.
-            _prefs = db_user.get("preferences") or {}
-            _pending = (
-                bool(_prefs.get("pending_approval"))
-                and db_user.get("access_level") == "public"
-            )
-            if (not _existing or _pending) and db_user.get("access_level") != "owner":
-                dm_policy = await get_config("telegram.dm_policy", "approval")
-                if str(dm_policy) != "open":
-                    await self._handle_pending_user(update, db_user)
-                    return
-                # Policy was switched to open while this user sat pending —
-                # clear the flag, otherwise the gate above keeps holding them
-                # forever on a policy that no longer asks for approval.
-                if _pending:
-                    await self._clear_pending_flag(str(user.id), _prefs)
-                logger.info(
-                    f"dm_policy=open: admitting new user {user.id} as "
-                    f"{db_user.get('access_level')} without owner approval"
-                )
             # DM received — send 👀 read receipt
             try:
                 await self.send_reaction(chat.id, update.message.message_id, "👀")
@@ -1261,6 +1223,53 @@ class TelegramChannel(WebSearchMenuMixin):
             return processed_text
         
         return text
+
+    async def _dm_admission(self, update: Update, tg_user) -> dict | None:
+        """Register a DM sender and apply the approval gate.
+
+        Returns the users row when the message may be processed, or None when
+        it must be dropped (blocked, or held for owner approval).
+
+        Every DM handler calls this: text, photo, album, voice, document and
+        location. v1.24.18: before, only the text path had the gate, so a
+        stranger whose FIRST message was a file was registered as public and
+        answered with no approval request (Pujiono, 10 Dec 2026, journalis.md).
+
+        telegram.dm_policy decides what happens to a new user. Only the exact
+        string "open" opens the door; any other value, including a typo or an
+        unparseable one, falls through to approval: an unreadable policy must
+        never be the thing that admits a stranger.
+
+        Pending is marked in preferences.pending_approval, NOT by the absence
+        of the row: _ensure_user has already created it, so `not _existing` is
+        only true for the FIRST message. The flag persists, so every message
+        before approval is held.
+        """
+        _existing = await get_user("telegram", str(tg_user.id))
+        db_user = await self._ensure_user(tg_user, is_dm=True)
+        if db_user.get("access_level") == "blocked":
+            logger.debug(f"Ignoring message from blocked user {tg_user.id}")
+            return None
+        _prefs = db_user.get("preferences") or {}
+        _pending = (
+            bool(_prefs.get("pending_approval"))
+            and db_user.get("access_level") == "public"
+        )
+        if (not _existing or _pending) and db_user.get("access_level") != "owner":
+            dm_policy = await get_config("telegram.dm_policy", "approval")
+            if str(dm_policy) != "open":
+                await self._handle_pending_user(update, db_user)
+                return None
+            # Policy was switched to open while this user sat pending: clear
+            # the flag, otherwise the gate keeps holding them forever on a
+            # policy that no longer asks for approval.
+            if _pending:
+                await self._clear_pending_flag(str(tg_user.id), _prefs)
+            logger.info(
+                f"dm_policy=open: admitting new user {tg_user.id} as "
+                f"{db_user.get('access_level')} without owner approval"
+            )
+        return db_user
 
     async def _ensure_user(self, tg_user, is_dm: bool = False) -> dict:
         """Ensure user exists in database, creating if needed.
@@ -1635,7 +1644,9 @@ class TelegramChannel(WebSearchMenuMixin):
 
         # Only register DM users; group users stay in group_members only
         if not is_group:
-            db_user = await self._ensure_user(user, is_dm=True)
+            db_user = await self._dm_admission(update, user)
+            if db_user is None:
+                return
         else:
             db_user = {"access_level": "public"}
 
@@ -1953,7 +1964,8 @@ class TelegramChannel(WebSearchMenuMixin):
                 return
 
         if not is_group:
-            await self._ensure_user(user, is_dm=True)
+            if await self._dm_admission(update, user) is None:
+                return
 
         total_bytes = sum(p["size"] for p in photos)
         logger.info(
@@ -2046,7 +2058,9 @@ class TelegramChannel(WebSearchMenuMixin):
 
         # Only register DM users; group users stay in group_members only
         if not is_group:
-            db_user = await self._ensure_user(user, is_dm=True)
+            db_user = await self._dm_admission(update, user)
+            if db_user is None:
+                return
         else:
             db_user = {"access_level": "public"}
 
@@ -2201,7 +2215,12 @@ class TelegramChannel(WebSearchMenuMixin):
             elif not self._is_reply_to_bot(update):
                 return
 
-        db_user = await self._ensure_user(user, is_dm=not is_group)
+        if is_group:
+            db_user = await self._ensure_user(user, is_dm=False)
+        else:
+            db_user = await self._dm_admission(update, user)
+            if db_user is None:
+                return
 
         doc = update.message.document
         filename = doc.file_name or "unknown_file"
@@ -2360,7 +2379,12 @@ class TelegramChannel(WebSearchMenuMixin):
         if is_group and not self._is_reply_to_bot(update):
             return  # Ignore location in groups without reply to bot
 
-        db_user = await self._ensure_user(user, is_dm=not is_group)
+        if is_group:
+            db_user = await self._ensure_user(user, is_dm=False)
+        else:
+            db_user = await self._dm_admission(update, user)
+            if db_user is None:
+                return
 
         location = update.message.location
         lat = location.latitude
