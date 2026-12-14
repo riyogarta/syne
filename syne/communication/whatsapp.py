@@ -120,6 +120,8 @@ from .registry import (
     unregister_channel,
 )
 
+_MARKER_REPEAT = 3  # identity emoji repeated on the reply-marker line
+
 logger = logging.getLogger("syne.whatsapp")
 
 
@@ -1231,18 +1233,49 @@ class WhatsAppChannel:
             "from_reply": True,
         }
 
-    async def _is_reply_to_bot(self, quoted_id: str, quoted_text: str) -> bool:
+    async def _is_reply_to_bot(self, quoted_id: str, quoted_text: str,
+                               chat_jid: str = "") -> bool:
         """True if the quoted message is one Syne sent.
 
-        The sent-id set is in memory, so it is empty after a restart; the
-        reply marker every Syne message starts with covers that case.
+        Checked in order:
+          1. the in-memory sent-id set (empty after a restart);
+          2. the reply marker, matched as a whole first line followed by a
+             blank line (or nothing). v1.24.19 (Riyo, 14 Dec 2026): a plain
+             startswith() also matched people who merely began a message
+             with the same emoji;
+          3. the delivered ids stored on the assistant rows (sent_ids), which
+             survive a restart and also cover messages sent before the
+             marker changed.
         """
         if not quoted_id:
             return False
         if quoted_id in self._sent_ids:
             return True
-        prefix = await self._reply_prefix()
-        return bool(prefix) and quoted_text.startswith(prefix)
+        marker = await self._reply_marker()
+        if marker and self._starts_with_marker(quoted_text, marker):
+            return True
+        if chat_jid:
+            from ..sent_ids import lookup_sent_preview
+            if await lookup_sent_preview("whatsapp", chat_jid, quoted_id) is not None:
+                return True
+        return False
+
+    @staticmethod
+    def _starts_with_marker(text: str, marker: str) -> bool:
+        """First line is exactly the marker, then a blank line or the end."""
+        lines = (text or "").split("\n")
+        if lines[0].strip() != marker:
+            return False
+        return len(lines) == 1 or lines[1].strip() == ""
+
+    @staticmethod
+    def _strip_marker_line(text: str, emoji: str) -> str:
+        """Drop a leading marker line (current or the older single emoji)."""
+        lines = (text or "").split("\n")
+        first = lines[0].strip()
+        if emoji and first and first.replace(emoji, "") == "":
+            return "\n".join(lines[1:]).lstrip()
+        return text
 
     async def _handle_message(self, ev: MessageEv) -> None:
         """Process one inbound WhatsApp message."""
@@ -1355,7 +1388,7 @@ class WhatsAppChannel:
         # deliberately does NOT relax the trigger requirement.
         trigger = await self._get_trigger_name()
         quoted_id, quoted_text = self._extract_quote(ev)
-        reply_to_bot = await self._is_reply_to_bot(quoted_id, quoted_text)
+        reply_to_bot = await self._is_reply_to_bot(quoted_id, quoted_text, chat_jid)
         group_row = None
         if is_group:
             group_row = await get_group("whatsapp", chat_jid)
@@ -1644,9 +1677,7 @@ class WhatsAppChannel:
         if quoted_text:
             body = quoted_text
             if reply_to_bot:
-                prefix = await self._reply_prefix()
-                if prefix and body.startswith(prefix):
-                    body = body[len(prefix):].lstrip()
+                body = self._strip_marker_line(body, await self._reply_prefix())
             inbound.has_reply_context = True
             inbound.reply_to_body = body[:2000]
             inbound.reply_to_sender = "you (your own earlier message)" if reply_to_bot else None
@@ -1815,7 +1846,7 @@ class WhatsAppChannel:
         # it, and before splitting so only the first chunk (or the caption of
         # the first file) carries it. The echo hash is recorded on the final
         # text, marker included, which is exactly what comes back.
-        prefix = await self._reply_prefix()
+        prefix = await self._reply_marker()
         if prefix:
             text = f"{prefix}\n\n{text}" if text else prefix
 
@@ -1864,6 +1895,13 @@ class WhatsAppChannel:
         except Exception:
             return ""
         return str(identity.get("emoji") or "").strip()
+
+    async def _reply_marker(self) -> str:
+        """The marker line itself: the identity emoji repeated _MARKER_REPEAT
+        times (Riyo, 14 Dec 2026), so it is far less likely to be typed by a
+        person by accident. Empty when identity.emoji is empty."""
+        emoji = await self._reply_prefix()
+        return emoji * _MARKER_REPEAT if emoji else ""
 
     async def _send_file(self, target: Any, path: str, caption: Optional[str]) -> str:
         """Send one attachment, routed by extension."""

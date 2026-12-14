@@ -561,7 +561,7 @@ no `wacli` any more. Pairing is a one-time QR scan; the QR is written to
   triggered message; access level is NOT stored here (a DM takes it from
   `users.access_level`, a group member from `groups.settings['members']`,
   absent meaning "public").
-- Reply marker (not a config key): `identity.emoji` on its own line, then a
+- Reply marker (not a config key): `identity.emoji` three times on its own line, then a
   blank line, at the top of every WhatsApp message Syne sends (replies,
   errors, sub-agent results, send_message), because Syne runs on the owner's
   own number and its replies would otherwise look like the owner typing.

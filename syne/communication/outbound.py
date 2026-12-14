@@ -264,6 +264,18 @@ def split_message(text: str, max_length: int = 4096) -> list[str]:
 # COMBINED POST-PROCESSING PIPELINE
 # ============================================================
 
+def strip_trailing_emoji(text: str, emoji: str) -> str:
+    """Remove the identity emoji used as a sign-off at the end of an answer
+    (Riyo, 14 Dec 2026: it is not needed). An answer that is nothing but the
+    emoji is left alone, so a deliberate one-emoji reply still goes out."""
+    if not text or not emoji:
+        return text
+    body = text.rstrip()
+    while body.endswith(emoji):
+        body = body[: -len(emoji)].rstrip()
+    return body if body else text
+
+
 def process_outbound(text: str, strip_paths: bool = True) -> str:
     """Apply all outbound post-processing in the correct order.
 

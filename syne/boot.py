@@ -557,7 +557,10 @@ async def build_system_prompt(
     if personality := identity.get("personality"):
         parts.append(f"Personality: {personality}")
     if emoji := identity.get("emoji"):
-        parts.append(f"Emoji: {emoji}")
+        parts.append(
+            f"Emoji: {emoji} (your symbol. Do NOT end or sign off messages with it; "
+            f"channels that need a marker add it themselves.)"
+        )
     parts.append("")
 
     # [2] SOUL — Behavior

@@ -2533,6 +2533,18 @@ class Conversation:
         from .communication.outbound import strip_media_lines
         final_response = strip_media_lines(final_response)
 
+        # No identity emoji as a sign-off (Riyo, 14 Dec 2026). Done here, before
+        # the answer is stored, so the history the model reads stays clean too.
+        if final_response:
+            try:
+                from .db.models import get_identity as _get_identity
+                _emj = str((await _get_identity()).get("emoji") or "").strip()
+            except Exception:
+                _emj = ""
+            if _emj:
+                from .communication.outbound import strip_trailing_emoji
+                final_response = strip_trailing_emoji(final_response, _emj)
+
         if self._pending_media:
             final_response = (final_response or "").rstrip()
             # Attach EVERY file collected this turn, in tool-call order.
