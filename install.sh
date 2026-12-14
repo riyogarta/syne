@@ -10,34 +10,26 @@ echo "🧠 Syne Installer"
 echo ""
 
 # ── Mode detection ─────────────────────────────────────────
-# If ~/.syne/node.json exists, we're updating an existing node.
-# Otherwise ask the user (syne init will ask again for detailed setup).
+# Always asked, also on a machine paired before: installing a node is a
+# new pairing (v1.24.26). Updating a node is `syne update`.
 INSTALL_MODE="server"
-NODE_UPDATE=""
-if [ -f "$HOME/.syne/node.json" ]; then
-    INSTALL_MODE="node"
-    NODE_UPDATE=1
-    echo "Detected existing node configuration — installing in node mode."
-    echo ""
-else
-    # Asked here (not only in syne init) so a node skips sudo and the
-    # server-only packages. Piped install: read the answer from the terminal.
-    echo "How do you want to use Syne on this machine?"
-    echo "  1. Server       (full install — LLM, memory, Telegram, everything)"
-    echo "  2. Remote node  (connect this machine to an existing Syne server)"
-    _ans=""
-    if [ -t 0 ]; then
-        read -r -p "Select [1]: " _ans
-    elif (exec </dev/tty) 2>/dev/null; then
-        read -r -p "Select [1]: " _ans </dev/tty
-    fi
-    case "$_ans" in
-        2) INSTALL_MODE="node" ;;
-        ""|1) INSTALL_MODE="server" ;;
-        *) echo "Unknown choice '$_ans' — use 1 or 2."; exit 1 ;;
-    esac
-    echo ""
+# Asked here (not only in syne init) so a node skips sudo and the
+# server-only packages. Piped install: read the answer from the terminal.
+echo "How do you want to use Syne on this machine?"
+echo "  1. Server       (full install — LLM, memory, Telegram, everything)"
+echo "  2. Remote node  (connect this machine to an existing Syne server)"
+_ans=""
+if [ -t 0 ]; then
+    read -r -p "Select [1]: " _ans
+elif (exec </dev/tty) 2>/dev/null; then
+    read -r -p "Select [1]: " _ans </dev/tty
 fi
+case "$_ans" in
+    2) INSTALL_MODE="node" ;;
+    ""|1) INSTALL_MODE="server" ;;
+    *) echo "Unknown choice '$_ans' — use 1 or 2."; exit 1 ;;
+esac
+echo ""
 export _SYNE_INSTALL_MODE="$INSTALL_MODE"
 
 # ── 0. Pre-cache sudo credentials (server only) ───────────
@@ -165,15 +157,7 @@ if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
     trap - EXIT
 fi
 
-# Existing node: just update, no need for syne init
-if [ -n "$NODE_UPDATE" ]; then
-    mkdir -p "$HOME/.local/bin"
-    ln -sf "$(pwd)/.venv/bin/syne" "$HOME/.local/bin/syne"
-    if systemctl --user is-enabled syne-node &>/dev/null; then
-        systemctl --user restart syne-node && echo "✓ Node daemon restarted"
-    fi
-    echo "Node updated. Chat with: syne node cli"
-elif [ -t 0 ]; then
+if [ -t 0 ]; then
     source .venv/bin/activate
     exec syne init
 elif (exec </dev/tty) 2>/dev/null; then

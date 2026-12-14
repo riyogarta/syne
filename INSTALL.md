@@ -117,7 +117,9 @@ The node checks the server's certificate like a browser does, so a self-signed c
 
 **Access**: a new node starts as **public**. To let it use your memories and owner tools, open `/nodes` → the node → `owner` (or `family`). Running tools on *another* node is owner-only.
 
-Node commands: `syne node cli` (chat), `syne node status`, `syne node restart`, `syne node init` (pair again). Updating a node: run the installer again; it updates and restarts the node service without questions.
+Node commands: `syne node cli` (chat), `syne node status`, `syne node restart`, `syne node init` (pair again), `syne node unpair` (remove the pairing and stop the service).
+
+Updating a node: `syne update` (pulls, installs and restarts the node service). Running the installer again always means a **new** pairing, also on a machine paired before: the old pairing is shown and replaced only after the new one succeeds.
 
 Linux with systemd only (the installer uses apt).
 

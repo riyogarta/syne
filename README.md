@@ -431,6 +431,8 @@ syne node start          # Start node daemon
 syne node stop           # Stop node daemon
 syne node restart        # Restart node daemon
 syne node status         # Show connection status
+syne node unpair         # Remove the pairing, stop the node service
+syne update              # Update the node (restarts the node service)
 ```
 
 ---

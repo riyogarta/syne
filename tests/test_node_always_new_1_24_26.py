@@ -1,0 +1,48 @@
+"""v1.24.26: node install is always a new pairing; syne node unpair; syne update restarts syne-node."""
+import json
+from pathlib import Path
+
+from click.testing import CliRunner
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_existing_pairing_kept_when_new_one_fails(monkeypatch, tmp_path):
+    import syne.node.client as C
+    cfg = tmp_path / "node.json"
+    cfg.write_text(json.dumps({"node_id": "gcp-1", "token": "t", "gateway": "wss://old:8443",
+                               "display_name": "gcp"}))
+    monkeypatch.setattr(C, "NODE_CONFIG_PATH", str(cfg))
+
+    async def fail(url, tok, display_name=""):
+        raise ConnectionError("Invalid or expired pairing token")
+    monkeypatch.setattr(C, "pair_with_server", fail)
+    from syne.cli import cli
+    r = CliRunner().invoke(cli, ["node", "init"], input="wss://new.example.com\nbadtoken\n")
+    assert "paired as 'gcp' with wss://old:8443" in r.output
+    assert "replaced when the new one succeeds" in r.output
+    assert "Re-pair with a different server?" not in r.output
+    assert "Pairing failed" in r.output
+    assert json.loads(cfg.read_text())["gateway"] == "wss://old:8443"
+
+
+def test_unpair(monkeypatch, tmp_path):
+    import syne.node.client as C
+    import subprocess
+    cfg = tmp_path / "node.json"
+    cfg.write_text(json.dumps({"node_id": "gcp-1", "token": "t", "gateway": "wss://old", "display_name": "gcp"}))
+    monkeypatch.setattr(C, "NODE_CONFIG_PATH", str(cfg))
+    ran = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0))
+    from syne.cli import cli
+    r = CliRunner().invoke(cli, ["node", "unpair"], input="n\n")
+    assert cfg.exists() and not ran
+    r = CliRunner().invoke(cli, ["node", "unpair", "--yes"])
+    assert not cfg.exists()
+    assert ["systemctl", "--user", "disable", "syne-node"] in ran
+    assert "revoke 'gcp-1'" in r.output
+
+
+def test_update_restarts_node_service():
+    src = (ROOT / "syne/cli/cmd_update.py").read_text()
+    assert '["systemctl", "--user", "restart", "syne-node"]' in src

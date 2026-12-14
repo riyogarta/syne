@@ -1,6 +1,7 @@
 """CLI commands for Syne remote node and gateway management."""
 
 import asyncio
+import os
 import click
 
 from . import cli
@@ -24,13 +25,15 @@ def node_init():
 async def _node_init_async():
     from ..node.client import load_node_config, pair_with_server
 
+    # Always a new pairing (v1.24.26). An old one is replaced only once the
+    # new pairing succeeds (pair_with_server saves the config on success),
+    # so a wrong token or an unreachable server leaves it working.
     existing = load_node_config()
     if existing:
-        console.print(f"[yellow]Already paired as '{existing.get('display_name', '?')}'[/yellow]")
-        console.print(f"  Gateway: {existing.get('gateway', '?')}")
-        console.print(f"  Node ID: {existing.get('node_id', '?')}")
-        if not click.confirm("Re-pair with a different server?", default=False):
-            return
+        console.print(f"[yellow]This machine is paired as '{existing.get('display_name', '?')}' "
+                      f"with {existing.get('gateway', '?')}.[/yellow]")
+        console.print("[yellow]That pairing is replaced when the new one succeeds.[/yellow]")
+        console.print("[dim]Updating this node instead? Cancel (Ctrl+C) and run: syne update[/dim]\n")
 
     console.print("[bold]Remote Node Setup[/bold]")
     console.print("[dim]Connect this machine to your Syne server. You need:[/dim]")
@@ -220,6 +223,29 @@ def node_status():
         console.print(f"  Service: [yellow]stopped[/yellow]")
     else:
         console.print(f"  Service: [dim]{service_status or 'not installed'}[/dim]")
+
+
+@node.command(name="unpair")
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+def node_unpair(yes):
+    """Remove this machine's pairing: stop and disable the node service and
+    delete ~/.syne/node.json. Revoke the node on the server too (/nodes)."""
+    import subprocess as sp
+    from ..node.client import load_node_config, NODE_CONFIG_PATH
+
+    cfg = load_node_config()
+    if not cfg:
+        console.print("[dim]This machine is not paired.[/dim]")
+        return
+    console.print(f"Paired as '{cfg.get('display_name', '?')}' with {cfg.get('gateway', '?')}.")
+    if not yes and not click.confirm("Remove this pairing?", default=False):
+        return
+    sp.run(["systemctl", "--user", "stop", "syne-node"], capture_output=True)
+    sp.run(["systemctl", "--user", "disable", "syne-node"], capture_output=True)
+    os.remove(NODE_CONFIG_PATH)
+    console.print("[green]Pairing removed; node service stopped and disabled.[/green]")
+    console.print(f"[dim]On the server, revoke '{cfg.get('node_id', '?')}' in /nodes "
+                  "(or syne gateway revoke) if it still lists it.[/dim]")
 
 
 @node.command(name="stop")

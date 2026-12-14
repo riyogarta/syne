@@ -52,7 +52,8 @@ def test_install_sh_node_mode():
     assert 'read -r -p "Select [1]: " _ans </dev/tty' in sh
     # sudo pre-cache and ability deps are server-only
     assert 'if [ "$INSTALL_MODE" = "server" ]; then\n    echo "Installing ability dependencies' in sh
-    assert 'systemctl --user restart syne-node' in sh
+    # v1.24.26: always asked, no silent node update path
+    assert 'NODE_UPDATE' not in sh and 'node.json' not in sh
 
 
 def test_gateway_host_setting():

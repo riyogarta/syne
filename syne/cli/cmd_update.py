@@ -72,7 +72,18 @@ def _do_update(syne_dir: str):
 
     # Node-only mode: skip evaluator check and service restart
     if _is_node_mode() and not os.path.exists(env_path):
-        console.print("[dim]Node mode — skipping service restart.[/dim]")
+        # The node daemon must load the new code too (v1.24.26).
+        _en = subprocess.run(["systemctl", "--user", "is-enabled", "syne-node"],
+                             capture_output=True, text=True)
+        if _en.returncode == 0:
+            _r = subprocess.run(["systemctl", "--user", "restart", "syne-node"],
+                                capture_output=True, text=True)
+            if _r.returncode == 0:
+                console.print("[green]✓ Node daemon restarted[/green]")
+            else:
+                console.print(f"[yellow]⚠️ Node daemon restart failed: {_r.stderr.strip()}[/yellow]")
+        else:
+            console.print("[dim]Node mode — no node service to restart.[/dim]")
         return True
 
     # Ensure Ollama + evaluator model if the rule checker is enabled (non-fatal).
