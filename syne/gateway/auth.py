@@ -202,13 +202,25 @@ async def delete_node(node_id: str) -> bool:
 
 
 async def update_node_display_name(node_id: str, new_name: str) -> bool:
-    """Update a node's display name (alias)."""
+    """Update a node's display name (alias).
+
+    The node's own users row (platform "node", v1.24.21) is renamed in the
+    same transaction (v1.24.23), so the conversation shows the new name.
+    """
     async with get_connection() as conn:
-        result = await conn.execute(
-            "UPDATE paired_nodes SET display_name = $1, updated_at = NOW() WHERE node_id = $2",
-            new_name, node_id,
-        )
-        return result != "UPDATE 0"
+        async with conn.transaction():
+            result = await conn.execute(
+                "UPDATE paired_nodes SET display_name = $1, updated_at = NOW() WHERE node_id = $2",
+                new_name, node_id,
+            )
+            if result == "UPDATE 0":
+                return False
+            await conn.execute(
+                "UPDATE users SET name = $1, display_name = $1 "
+                "WHERE platform = 'node' AND platform_id = $2",
+                new_name, f"node:{node_id}",
+            )
+        return True
 
 
 async def get_node(node_id: str) -> Optional[dict]:
