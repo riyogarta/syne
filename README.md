@@ -399,7 +399,7 @@ On the server: nothing to install. The gateway starts with Syne on port 8765 (`g
 
 On the remote machine:
 ```bash
-curl -fsSL https://syne.codes/install.sh | bash   # choose 2. Remote node
+curl -fsSL https://syne.codes/install.sh | bash   # choose 3. Remote node
 ```
 
 Get a one-time token from `/nodes` in Telegram (or `syne gateway token <name>` on the server) and enter it with the gateway address. After pairing, the node daemon starts automatically and reconnects on reboot. A new node starts as **public**; set it to owner or family in `/nodes`. Details: [INSTALL.md](INSTALL.md#remote-node).

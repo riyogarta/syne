@@ -46,3 +46,24 @@ def test_unpair(monkeypatch, tmp_path):
 def test_update_restarts_node_service():
     src = (ROOT / "syne/cli/cmd_update.py").read_text()
     assert '["systemctl", "--user", "restart", "syne-node"]' in src
+
+
+def test_three_choices_installer_and_wizard(monkeypatch):
+    import syne.cli.cmd_init as I
+    from syne.cli import helpers as H
+    sh = (ROOT / "install.sh").read_text()
+    assert '2)    INSTALL_MODE="server";  _SYNE_INSTALL_MODE="restore"' in sh
+    assert '3)    INSTALL_MODE="node"' in sh
+    called = []
+    monkeypatch.setattr(I, "_init_restore", lambda *a: called.append("restore"))
+    monkeypatch.setattr(I, "_ensure_system_deps", lambda: None)
+    monkeypatch.setattr(I, "_ensure_docker", lambda: "")
+    monkeypatch.setattr(I, "_fits", lambda *a: True)
+    monkeypatch.setenv("_SYNE_INSTALL_MODE", "restore")
+    monkeypatch.delenv("_SYNE_DOCKER_GROUP_ADDED", raising=False)
+    from syne.cli import cli
+    r = CliRunner().invoke(cli, ["init"])
+    assert called == ["restore"], r.output
+    assert "Install type" not in r.output
+    # the docker-group re-run keeps the choice
+    assert "_SYNE_INSTALL_MODE=restore" in H._docker_rerun_cmd()

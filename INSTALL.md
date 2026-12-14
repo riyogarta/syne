@@ -29,8 +29,8 @@ Run it as your normal user, not as root.
 
 ### What install.sh does
 
-1. Asks how this machine is used: `1` Server or `2` Remote node (see [Remote node](#remote-node)).
-   For a server it asks for your sudo password once; a node skips that and the server-only packages.
+1. Asks how this machine is used: `1` New server, `2` Restore a server from backup (see [Moving Syne to another server](#moving-syne-to-another-server)) or `3` Remote node (see [Remote node](#remote-node)).
+   For a server (new or restored) it asks for your sudo password once; a node skips that and the server-only packages.
 2. Installs git if missing and clones Syne into `~/syne` (or uses the directory you run it from).
 3. Picks Python: the system `python3` when it is 3.11+, otherwise the newest `python3.N` installed.
 4. Installs missing system packages (python venv/pip, libmagic for WhatsApp).
@@ -39,9 +39,9 @@ Run it as your normal user, not as root.
 
 ### The setup wizard (syne init)
 
-1. **Mode** — `1` Server (a full Syne) or `2` Remote Node. Already answered when you came from the installer.
+1. **Mode** — `1` New server, `2` Restore a server from backup, `3` Remote node. Already answered when you came from the installer.
 2. **Docker** — installed and started if missing. When your user is added to the docker group, the wizard restarts itself once.
-   Then **Install type**: `1` New installation (the steps below) or `2` Restore from backup (see [Moving Syne to another server](#moving-syne-to-another-server)).
+   With `2` the wizard continues with the restore (see [Moving Syne to another server](#moving-syne-to-another-server)) instead of the steps below.
 3. **Step 1: Chat provider** — ChatGPT, Claude or Grok sign-in (OAuth), or an API key.
 4. **Step 2: Embedding (memory)** — a local Ollama model (free; Ollama is installed for you). Your CPU and RAM decide which sizes are offered and which is recommended. Pick for the long term: a model with another vector size cannot be used once memories exist.
 5. **Step 3: Telegram bot** — paste the token; the wizard checks it with Telegram and shows the bot's @username.
@@ -86,7 +86,7 @@ The database holds everything — chat provider and sign-ins, bot token, memorie
 1. On the old server: `syne backup` (or `/backup` in Telegram). The file is in `~/syne/backup/`.
 2. Copy it to the new server, e.g. `scp old:~/syne/backup/syne-backup-*.sql.bz2 ~/`.
 3. **Stop Syne on the old server** (`syne stop`). If both run, Telegram keeps cutting one off, ChatGPT/Claude/Grok sign-ins log each other out, reminders run twice, and new memories split between two databases.
-4. On the new server: run the installer and choose **Install type → 2. Restore from backup**, then give the file's path.
+4. On the new server: run the installer, choose **2. Restore a server from backup**, then give the file's path.
 
 The wizard checks the file before anything changes, asks you to confirm the old server is stopped, restores the database, and downloads the local models the backup uses (embedding, evaluator, vision). The new server must be big enough for the backup's embedding model — it cannot be swapped, the memories were made with it; a smaller server is stopped with an explanation. It then checks the bot token with Telegram (asks for a new one if it no longer works) and sends one short message through each ChatGPT/Claude/Grok sign-in, offering to sign in again when one has expired. It ends with a summary: chat model, embedding, vision, image generation, owner.
 
@@ -111,7 +111,7 @@ The node checks the server's certificate like a browser does, so a self-signed c
 **Get a pairing token** (valid 5 minutes): in Telegram `/nodes` → Generate token, or on the server `syne gateway token <name>`.
 
 **On the node**:
-1. Run the installer and choose `2. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing.
+1. Run the installer and choose `3. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing.
 2. Enter the gateway address (`wss://syne.example.com` through a Cloudflare Tunnel, `wss://syne.example.com:8443` through a proxied domain, or `ws://<server-ip>:8765` on a private network) and the token.
 3. The node pairs, the `syne-node` background service is installed and started (systemd user service, starts on boot), and the `syne` command is put in `~/.local/bin`.
 

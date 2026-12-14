@@ -107,7 +107,7 @@ def test_backup_has_no_owner_and_restore_ignores_old_roles():
 
 def test_restore_offered_and_old_server_confirmed():
     src = (ROOT / "syne/cli/cmd_init.py").read_text()
-    assert "2. Restore from backup" in src
+    assert "2. Restore a server from backup" in src
     assert 'click.confirm("Is Syne on the old server stopped?", default=False)' in src
     assert "WhatsApp pairing included" in src
 

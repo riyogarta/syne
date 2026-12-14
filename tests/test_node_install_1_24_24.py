@@ -28,13 +28,13 @@ def _run(monkeypatch, env_mode, answers=""):
 
 def test_preset_node_skips_question_and_uses_shared_flow(monkeypatch):
     r, calls = _run(monkeypatch, "node")
-    assert "chosen in the installer" in r.output
+    assert "chosen before" in r.output
     assert "Select mode [1]" not in r.output
     assert calls == ["symlink", "pair"]
 
 
 def test_manual_init_still_asks(monkeypatch):
-    r, calls = _run(monkeypatch, "", "2\n")
+    r, calls = _run(monkeypatch, "", "3\n")
     assert "Select mode [1]" in r.output
     assert calls == ["symlink", "pair"]
 
@@ -48,7 +48,7 @@ def test_pairing_text_and_service_restart():
 
 def test_install_sh_node_mode():
     sh = (ROOT / "install.sh").read_text()
-    assert 'export _SYNE_INSTALL_MODE="$INSTALL_MODE"' in sh
+    assert 'export _SYNE_INSTALL_MODE\n' in sh
     assert 'read -r -p "Select [1]: " _ans </dev/tty' in sh
     # sudo pre-cache and ability deps are server-only
     assert 'if [ "$INSTALL_MODE" = "server" ]; then\n    echo "Installing ability dependencies' in sh

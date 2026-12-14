@@ -497,7 +497,7 @@ def _ensure_docker() -> str:
         # Re-exec syne init with docker group active
         console.print("[dim]Activating docker group and restarting init...[/dim]\n")
         os.environ["_SYNE_DOCKER_GROUP_ADDED"] = "1"
-        os.execvp("sg", ["sg", "docker", "-c", "_SYNE_DOCKER_GROUP_ADDED=1 syne init"])
+        os.execvp("sg", ["sg", "docker", "-c", _docker_rerun_cmd()])
         # execvp replaces current process — code below won't run
 
     # 1b. Docker exists but user not in docker group
@@ -512,7 +512,7 @@ def _ensure_docker() -> str:
         subprocess.run(["sudo", "usermod", "-aG", "docker", current_user])
         console.print("[dim]Activating docker group...[/dim]\n")
         os.environ["_SYNE_DOCKER_GROUP_ADDED"] = "1"
-        os.execvp("sg", ["sg", "docker", "-c", "_SYNE_DOCKER_GROUP_ADDED=1 syne init"])
+        os.execvp("sg", ["sg", "docker", "-c", _docker_rerun_cmd()])
 
     # 2. Start daemon if not running
     if not _docker_ok() and not _docker_ok(use_sudo=True):
@@ -543,6 +543,15 @@ def _ensure_docker() -> str:
         console.print("[dim]  (using sudo — after reboot 'sudo' won't be needed)[/dim]")
     console.print()
     return prefix
+
+
+def _docker_rerun_cmd() -> str:
+    """Command that re-runs syne init in the docker group, carrying the
+    mode already chosen (server / restore) so it is not asked again."""
+    mode = os.environ.get("_SYNE_INSTALL_MODE", "")
+    if mode not in ("server", "restore"):
+        mode = "server"
+    return f"_SYNE_DOCKER_GROUP_ADDED=1 _SYNE_INSTALL_MODE={mode} syne init"
 
 
 def _create_symlink():

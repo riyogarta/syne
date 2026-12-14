@@ -16,8 +16,9 @@ INSTALL_MODE="server"
 # Asked here (not only in syne init) so a node skips sudo and the
 # server-only packages. Piped install: read the answer from the terminal.
 echo "How do you want to use Syne on this machine?"
-echo "  1. Server       (full install — LLM, memory, Telegram, everything)"
-echo "  2. Remote node  (connect this machine to an existing Syne server)"
+echo "  1. New server                     (full install — LLM, memory, Telegram, everything)"
+echo "  2. Restore a server from backup   (move Syne from another server)"
+echo "  3. Remote node                    (connect this machine to an existing Syne server)"
 _ans=""
 if [ -t 0 ]; then
     read -r -p "Select [1]: " _ans
@@ -25,12 +26,14 @@ elif (exec </dev/tty) 2>/dev/null; then
     read -r -p "Select [1]: " _ans </dev/tty
 fi
 case "$_ans" in
-    2) INSTALL_MODE="node" ;;
-    ""|1) INSTALL_MODE="server" ;;
-    *) echo "Unknown choice '$_ans' — use 1 or 2."; exit 1 ;;
+    ""|1) INSTALL_MODE="server";  _SYNE_INSTALL_MODE="server" ;;
+    2)    INSTALL_MODE="server";  _SYNE_INSTALL_MODE="restore" ;;
+    3)    INSTALL_MODE="node";    _SYNE_INSTALL_MODE="node" ;;
+    *) echo "Unknown choice '$_ans' — use 1, 2 or 3."; exit 1 ;;
 esac
 echo ""
-export _SYNE_INSTALL_MODE="$INSTALL_MODE"
+# INSTALL_MODE (server/node) drives this script; the wizard gets the full choice.
+export _SYNE_INSTALL_MODE
 
 # ── 0. Pre-cache sudo credentials (server only) ───────────
 # Node mode doesn't need Docker, Ollama, or system packages.

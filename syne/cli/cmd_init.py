@@ -528,24 +528,27 @@ def init():
     # Mode selection: Server or Remote Node
     console.print("[bold]How do you want to use Syne on this machine?[/bold]")
     console.print()
-    console.print("  1. Server [green](full install — LLM, memory, Telegram, everything)[/green]")
-    console.print("  2. Remote Node [dim](connect to an existing Syne server via CLI)[/dim]")
+    console.print("  1. New server [green](full install — LLM, memory, Telegram, everything)[/green]")
+    console.print("  2. Restore a server from backup [dim](move Syne from another server)[/dim]")
+    console.print("  3. Remote node [dim](connect this machine to an existing Syne server)[/dim]")
     console.print()
 
+    # v1.24.27: one question for all three. install.sh asks the same and
+    # passes the answer; it is kept in the environment so the re-run after
+    # the docker group is added does not ask again.
+    _modes = {"server": 1, "restore": 2, "node": 3}
     _preset = os.environ.get("_SYNE_INSTALL_MODE", "")
-    if os.environ.get("_SYNE_DOCKER_GROUP_ADDED") == "1":
-        # Re-run after Docker was installed / the docker group added:
-        # the user already chose Server mode.
+    if _preset in _modes:
+        mode = _modes[_preset]
+        console.print(f"Select mode: {mode} [dim](chosen before)[/dim]")
+    elif os.environ.get("_SYNE_DOCKER_GROUP_ADDED") == "1":
         console.print("Select mode: 1 [dim](chosen before Docker was set up)[/dim]")
         mode = 1
-    elif _preset in ("server", "node"):
-        # install.sh already asked (v1.24.24).
-        mode = 1 if _preset == "server" else 2
-        console.print(f"Select mode: {mode} [dim](chosen in the installer)[/dim]")
     else:
-        mode = click.prompt("Select mode", type=click.IntRange(1, 2), default=1)
+        mode = click.prompt("Select mode", type=click.IntRange(1, 3), default=1)
+    os.environ["_SYNE_INSTALL_MODE"] = {1: "server", 2: "restore", 3: "node"}[mode]
 
-    if mode == 2:
+    if mode == 3:
         _init_node()
         return
 
@@ -587,13 +590,9 @@ def init():
     # Pre-check: Docker (install + start + determine sudo prefix)
     docker_prefix = _ensure_docker()
 
-    # v1.24.07: a new Syne, or one moved from another server (its backup
-    # holds every setting, so the questions below are skipped).
-    console.print("[bold]Install type[/bold]")
-    console.print("  1. New installation")
-    console.print("  2. Restore from backup [dim](move Syne from another server)[/dim]")
-    console.print()
-    if click.prompt("Select", type=click.IntRange(1, 2), default=1) == 2:
+    # v1.24.07: a Syne moved from another server (its backup holds every
+    # setting, so the questions below are skipped).
+    if mode == 2:
         _init_restore(docker_prefix, sys_cpu, sys_ram_gb)
         return
 
