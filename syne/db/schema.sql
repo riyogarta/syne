@@ -476,6 +476,8 @@ END $$;
 -- target_chat_id set = inject "send to chat X" instruction into payload at fire time.
 ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS target_chat_id TEXT;
 ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS target_chat_type VARCHAR(20);
+-- v1.24.22: platform of the creator (created_by is that platform's id).
+ALTER TABLE scheduled_tasks ADD COLUMN IF NOT EXISTS platform VARCHAR(20) DEFAULT 'telegram';
 
 -- ============================================================
 -- SEED DATA

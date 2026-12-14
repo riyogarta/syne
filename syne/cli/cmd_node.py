@@ -55,6 +55,7 @@ async def _node_init_async():
         console.print(f"\n[green]Paired successfully![/green]")
         console.print(f"  Node ID: {config['node_id']}")
         console.print(f"  Name: {config['display_name']}")
+        console.print("  Access: public — the owner sets owner / family in Telegram: /nodes → this node")
 
         # Set up and start the background daemon service
         console.print("\n[bold]Setting up background service...[/bold]")

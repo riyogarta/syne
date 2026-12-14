@@ -37,12 +37,18 @@ _current_chat_type: contextvars.ContextVar[Optional[str]] = contextvars.ContextV
 )
 
 
-def set_current_user(platform_id: Optional[int]) -> None:
-    """Set the current user's platform ID for task creation.
+_current_platform: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "current_platform", default="telegram"
+)
+
+
+def set_current_user(platform_id: Optional[int], platform: str = "telegram") -> None:
+    """Set the current user's platform ID (and platform) for task creation.
 
     Uses contextvars — safe for concurrent async contexts.
     """
     _current_user_platform_id.set(platform_id)
+    _current_platform.set(platform or "telegram")
 
 
 def set_current_chat(chat_id: Optional[str], chat_type: Optional[str] = None) -> None:
@@ -129,8 +135,13 @@ async def manage_schedule_handler(
             if ctx_chat and ctx_type == "group":
                 _target = ctx_chat
                 _target_type = "group"
+            elif ctx_chat and _current_platform.get() != "telegram":
+                # v1.24.22: a WhatsApp/Discord DM reminder goes back to that
+                # DM (a Telegram DM is the creator's id, filled at run time).
+                _target = ctx_chat
+                _target_type = "direct"
         elif _target:
-            _target_type = "group" if _target.startswith("-") else "direct"
+            _target_type = "group" if _target.startswith("-") or _target.endswith("@g.us") else "direct"
 
         result = await create_task(
             name=name,
@@ -138,6 +149,7 @@ async def manage_schedule_handler(
             schedule_value=schedule_value,
             payload=payload,
             created_by=_current_user_platform_id.get(),
+            platform=_current_platform.get(),
             end_date=parsed_end_date,
             target_chat_id=_target or None,
             target_chat_type=_target_type,
@@ -325,6 +337,7 @@ async def manage_schedule_handler(
                 schedule_value=t_value,
                 payload=t_payload,
                 created_by=_current_user_platform_id.get(),
+            platform=_current_platform.get(),
                 end_date=parsed_end,
                 target_chat_id=t_target or None,
                 target_chat_type=t_target_type,

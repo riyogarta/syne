@@ -406,7 +406,7 @@ class Scheduler:
             due_tasks = await conn.fetch(
                 """
                 SELECT id, name, schedule_type, schedule_value, payload, created_by, end_date, next_run,
-                       target_chat_id, target_chat_type
+                       target_chat_id, target_chat_type, platform
                 FROM scheduled_tasks
                 WHERE enabled = true
                   AND next_run <= $1
@@ -470,7 +470,8 @@ class Scheduler:
                     # runs in for /restore. Inline that was this loop, and
                     # maintenance.begin() cancelled the whole scheduler.
                     if not await self._execute_isolated(
-                            task_id, payload, created_by, target_chat_id, target_chat_type):
+                            task_id, payload, created_by, target_chat_id, target_chat_type,
+                            task.get("platform") or "telegram"):
                         logger.warning(f"Scheduled task {task_id} ({task_name}) cancelled; "
                                        "run again on a later tick")
                         continue
@@ -501,6 +502,7 @@ async def create_task(
     end_date: Optional[datetime] = None,
     target_chat_id: Optional[str] = None,
     target_chat_type: Optional[str] = None,
+    platform: str = "telegram",
 ) -> dict:
     """Create a new scheduled task.
 
@@ -539,13 +541,13 @@ async def create_task(
             """
             INSERT INTO scheduled_tasks
                 (name, schedule_type, schedule_value, payload, created_by, next_run, end_date,
-                 target_chat_id, target_chat_type)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 target_chat_id, target_chat_type, platform)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING id, name, schedule_type, schedule_value, payload, enabled, next_run, end_date,
                       target_chat_id, target_chat_type, created_at
             """,
             name, schedule_type, schedule_value, payload, created_by, next_run, end_date,
-            target_chat_id, target_chat_type,
+            target_chat_id, target_chat_type, platform or "telegram",
         )
 
     return {

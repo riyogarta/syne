@@ -286,7 +286,11 @@ class Gateway:
         # node_name from token takes priority (set by admin via `syne gateway token <name>`)
         # Falls back to client-provided display_name or "node"
         display_name = node_name or msg.get("display_name", "node")
-        node_id = f"{display_name}-{uuid.uuid4().hex[:8]}"
+        # Short id (v1.24.22): it goes into Telegram button data, which is
+        # limited to 64 bytes ("nodes:revoke_confirm:<id>" and the like).
+        import re as _re
+        _base = _re.sub(r"[^A-Za-z0-9_.-]+", "-", str(display_name)).strip("-")[:24] or "node"
+        node_id = f"{_base}-{uuid.uuid4().hex[:8]}"
         platform = msg.get("platform", "linux")
 
         permanent_token = await auth.register_node(node_id, display_name, platform)
@@ -297,6 +301,7 @@ class Gateway:
             "node_id": node_id,
             "token": permanent_token,
             "display_name": display_name,
+            "access_level": "public",
         }))
         logger.info(f"Node paired: {node_id} ({display_name})")
 

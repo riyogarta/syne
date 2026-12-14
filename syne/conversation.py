@@ -3315,7 +3315,7 @@ class Conversation:
         from .tools.scheduler import set_current_user, set_current_chat
         user_platform_id = self.user.get("platform_id")
         try:
-            set_current_user(int(user_platform_id))
+            set_current_user(int(user_platform_id), self.user.get("platform") or "telegram")
         except (TypeError, ValueError):
             set_current_user(None)
         # Set current chat context — so manage_schedule can auto-target the

@@ -787,8 +787,13 @@ class TelegramChannel(WebSearchMenuMixin):
         task_id: int | None = None,
         *,
         echo_response: bool = True,
+        platform: str = "telegram",
     ):
         """Process a scheduled task payload as if the user sent it.
+
+        platform (v1.24.22): the creator's platform. A WhatsApp/Discord
+        creator is looked up on that platform and delivered by send_message
+        there; nothing is sent through the Telegram bot for them.
         
         This is called by the scheduler when a task executes.
         
@@ -805,7 +810,8 @@ class TelegramChannel(WebSearchMenuMixin):
             return
         
         # Get user info
-        user = await get_user("telegram", str(chat_id))
+        tg = platform == "telegram"
+        user = await get_user(platform, str(chat_id))
         if not user:
             logger.warning(f"Scheduled message: user {chat_id} not found")
             return
@@ -820,24 +826,25 @@ class TelegramChannel(WebSearchMenuMixin):
         logger.info(f"[scheduled] {user_name} ({chat_id}): {payload[:100]}")
         
         # Send typing indicator
-        try:
-            await self.app.bot.send_chat_action(chat_id, "typing")
-        except Exception:
-            pass  # Best-effort
+        if tg:
+            try:
+                await self.app.bot.send_chat_action(chat_id, "typing")
+            except Exception:
+                pass  # Best-effort
         
         try:
             # Build InboundContext for scheduled messages (DM context)
             from .inbound import InboundContext
             sched_inbound = InboundContext(
-                channel="telegram",
-                platform="telegram",
+                channel=platform,
+                platform=platform,
                 chat_type="direct",
                 conversation_label=user_name,
                 chat_id=session_chat_id,
             )
             # Process the message via agent (DM context, not group)
             response = await self.agent.handle_message(
-                platform="telegram",
+                platform=platform,
                 chat_id=session_chat_id,
                 user_name=user_name,
                 user_platform_id=str(chat_id),
@@ -846,13 +853,15 @@ class TelegramChannel(WebSearchMenuMixin):
                 message_metadata={"scheduled": True, "task_id": task_id, "inbound": sched_inbound},
             )
             
-            if response and echo_response:
+            if response and echo_response and tg:
                 # Parse reply tags (no incoming message for cron)
                 response, reply_to = parse_reply_tag(response)
                 await self._send_response_with_media(chat_id, response, None, reply_to_message_id=reply_to)
         
         except Exception as e:
             logger.error(f"Error processing scheduled message: {e}", exc_info=True)
+            if not tg:
+                return
             try:
                 _model = ""
                 try:
@@ -2608,7 +2617,9 @@ class TelegramChannel(WebSearchMenuMixin):
                 return
             from .reaction_reply import reaction_reply
             fixed = reaction_reply(added_emojis)
-            if fixed:
+            # Only on a message the bot sent (v1.24.22): a bot that is admin
+            # of a group also gets reactions on members' messages.
+            if fixed and await self._is_own_message(chat.id, message_id):
                 await self.send_reaction(chat.id, message_id, fixed)
                 return
 
@@ -2729,6 +2740,16 @@ class TelegramChannel(WebSearchMenuMixin):
             if mid == message_id:
                 return preview
         return f"(msg #{message_id})"
+
+    async def _is_own_message(self, chat_id, message_id) -> bool:
+        """True when message_id is one the bot sent in this chat (delivered
+        ids stored on the assistant rows; they survive a restart)."""
+        try:
+            from ..sent_ids import lookup_sent_preview
+            return await lookup_sent_preview("telegram", str(chat_id), message_id) is not None
+        except Exception as e:
+            logger.debug(f"own-message lookup failed: {e}")
+            return False
 
     async def send_reaction(self, chat_id: int, message_id: int, emoji: str) -> bool:
         """Send a reaction to a message.

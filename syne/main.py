@@ -77,6 +77,7 @@ async def _scheduler_callback(
     created_by: int,
     target_chat_id: str | None = None,
     target_chat_type: str | None = None,
+    platform: str = "telegram",
 ):
     """Callback for scheduler — injects payload as message via Telegram.
 
@@ -114,7 +115,9 @@ async def _scheduler_callback(
     # Get the user's DM chat ID (same as user ID for DMs)
     # Fall back to owner if created_by is NULL (e.g., system-generated tasks)
     chat_id = created_by
+    deliver_platform = platform or "telegram"   # where the target chat lives
     if not chat_id:
+        platform = "telegram"   # the fallback runs as the Telegram owner
         from .db.connection import get_connection
         async with get_connection() as conn:
             owner_row = await conn.fetchrow(
@@ -147,10 +150,12 @@ async def _scheduler_callback(
         # If task has a target chat (e.g. group), wrap payload with delivery instruction
         # so the LLM knows where to send via send_message tool.
         effective_payload = payload
+        plat_arg = "" if deliver_platform == "telegram" else f'platform="{deliver_platform}", '
         if target_chat_id:
             type_hint = f" ({target_chat_type})" if target_chat_type else ""
             effective_payload = (
-                f"Deliver the following message by calling send_message(chat_id=\"{target_chat_id}\", message=...).\n"
+                f"Deliver the following message by calling send_message(chat_id=\"{target_chat_id}\", "
+                f"{plat_arg}message=...).\n"
                 f"Target chat: {target_chat_id}{type_hint}.\n"
                 f"Do NOT reply with text — use the send_message tool.\n"
                 f"To include a file or image, pass it in send_message's attachments "
@@ -160,7 +165,8 @@ async def _scheduler_callback(
                 f"--- PAYLOAD ---\n{payload}"
             )
         await _telegram_channel.process_scheduled_message(
-            chat_id, effective_payload, task_id=task_id, echo_response=bool(echo)
+            chat_id, effective_payload, task_id=task_id, echo_response=bool(echo),
+            platform=platform,
         )
     except Exception as e:
         logger.error(f"Scheduler: Error executing task {task_id}: {e}", exc_info=True)

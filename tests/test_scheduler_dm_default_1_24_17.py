@@ -9,7 +9,7 @@ class _FakeChannel:
     def __init__(self):
         self.calls = []
 
-    async def process_scheduled_message(self, chat_id, payload, task_id=None, *, echo_response=True):
+    async def process_scheduled_message(self, chat_id, payload, task_id=None, *, echo_response=True, platform="telegram"):
         self.calls.append((chat_id, payload, task_id, echo_response))
 
 

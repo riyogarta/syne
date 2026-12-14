@@ -1332,6 +1332,7 @@ def _init_node():
         console.print(f"\n[green]Paired successfully![/green]")
         console.print(f"  Node ID: {config['node_id']}")
         console.print(f"  Name: {config['display_name']}")
+        console.print("  Access: public — the owner sets owner / family in Telegram: /nodes → this node")
         console.print()
         console.print(Panel(
             "Run [bold]syne node cli[/bold] to start chatting with your Syne server.",
