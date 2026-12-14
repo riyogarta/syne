@@ -159,6 +159,14 @@ async def _resolve_attachments(items: list[str], access_level: str) -> tuple[lis
     return paths, ""
 
 
+_WA_SERVERS = ("@s.whatsapp.net", "@g.us", "@lid")
+
+
+def _is_whatsapp_jid(dest: str) -> bool:
+    """True for a WhatsApp chat id: 628...@s.whatsapp.net, ...@g.us, ...@lid."""
+    return dest.lower().endswith(_WA_SERVERS)
+
+
 async def send_message_handler(
     chat_id: str,
     message: str,
@@ -205,7 +213,12 @@ async def send_message_handler(
         message = f"Pesan dari {relay_from.strip()}:\n\n{message}"
 
     plat = (platform or "telegram").strip().lower() or "telegram"
-    dest = str(chat_id)
+    dest = str(chat_id).strip()
+    # v1.24.31: a WhatsApp JID names its own platform. A task scheduled from
+    # Telegram to a WhatsApp chat ran without platform="whatsapp" and the
+    # send went to Telegram, which cannot reach a JID.
+    if _is_whatsapp_jid(dest):
+        plat = "whatsapp"
 
     # Guard: sending to groups requires scheduled context. Same rule on every
     # platform, only the id shape differs — Telegram group ids start with '-',
@@ -329,8 +342,9 @@ SEND_MESSAGE_TOOL = {
         "(Telegram, WhatsApp, or Discord). "
         "Use for proactive messaging (reminders, alerts, notifications) "
         "and cross-session relay (forwarding info between chats). "
-        "Requires chat_id in the target platform's own format, plus "
-        "platform='whatsapp'/'discord' when it is not Telegram. "
+        "Requires chat_id in the target platform's own format. A WhatsApp "
+        "JID (...@s.whatsapp.net / ...@g.us) is always sent via WhatsApp; "
+        "set platform='discord' for Discord. "
         "Can carry files/images via attachments."
     ),
     "parameters": {
@@ -350,9 +364,9 @@ SEND_MESSAGE_TOOL = {
                 "type": "string",
                 "enum": ["telegram", "whatsapp", "discord"],
                 "description": (
-                    "Which channel to send through. Defaults to 'telegram'. "
-                    "Set 'whatsapp' or 'discord' to reach those channels; the "
-                    "channel must be connected."
+                    "Which channel to send through. Defaults to 'telegram'; "
+                    "a WhatsApp JID chat_id always goes via WhatsApp. Set "
+                    "'discord' for Discord. The channel must be connected."
                 ),
             },
             "message": {
