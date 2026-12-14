@@ -10,8 +10,8 @@ echo "🧠 Syne Installer"
 echo ""
 
 # ── Mode detection ─────────────────────────────────────────
-# Always asked, also on a machine paired before: installing a node is a
-# new pairing (v1.24.26). Updating a node is `syne update`.
+# Always asked, also on a machine set up before: installing a node asks
+# for the node token again (v1.24.30). Updating a node is `syne update`.
 INSTALL_MODE="server"
 # Asked here (not only in syne init) so a node skips sudo and the
 # server-only packages. Piped install: read the answer from the terminal.

@@ -50,15 +50,15 @@ class TestProtocolConstants:
 
 class TestConnectMsg:
     def test_fields(self):
-        msg = ConnectMsg(token="abc", node_id="node-1", display_name="laptop")
+        msg = ConnectMsg(token="abc", display_name="laptop", host="e14")
         assert msg.type == "connect"
         assert msg.token == "abc"
-        assert msg.node_id == "node-1"
+        assert msg.host == "e14"
         assert msg.display_name == "laptop"
         assert msg.protocol_version == PROTOCOL_VERSION
 
     def test_defaults(self):
-        msg = ConnectMsg(token="x", node_id="n")
+        msg = ConnectMsg(token="x")
         assert msg.platform == "linux"
         assert msg.cwd == ""
 

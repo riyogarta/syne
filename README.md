@@ -402,7 +402,7 @@ On the remote machine:
 curl -fsSL https://syne.codes/install.sh | bash   # choose 3. Remote node
 ```
 
-Get a one-time token from `/nodes` in Telegram (or `syne gateway token <name>` on the server) and enter it with the gateway address. After pairing, the node daemon starts automatically and reconnects on reboot. A new node starts as **public**; set it to owner or family in `/nodes`. Details: [INSTALL.md](INSTALL.md#remote-node).
+Get the node token from `/nodes` in Telegram (or `syne gateway token <name>` on the server) and enter it with the gateway address. The token works like an API key: it can be shown again and one token can be used on several machines. After setup, the node daemon starts automatically and reconnects on reboot. A new node starts as **public**; set it to owner or family in `/nodes`. Details: [INSTALL.md](INSTALL.md#remote-node).
 
 ### How It Works
 
@@ -426,12 +426,12 @@ Get a one-time token from `/nodes` in Telegram (or `syne gateway token <name>` o
 ### Node CLI Commands
 
 ```bash
-syne node init           # Pair with server
+syne node init           # Connect with a node token
 syne node start          # Start node daemon
 syne node stop           # Stop node daemon
 syne node restart        # Restart node daemon
 syne node status         # Show connection status
-syne node unpair         # Remove the pairing, stop the node service
+syne node unpair         # Remove this machine's setup, stop the node service
 syne update              # Update the node (restarts the node service)
 ```
 
@@ -913,8 +913,7 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 |  |  memory · sessions · messages · config · abilities   |  |
 |  |  users · groups · identity · soul · capabilities     |  |
 |  |  rules · scheduled_tasks · subagent_runs             |  |
-|  |  kg_entities · kg_relations · gateway_nodes          |  |
-|  |  pairing_tokens                                      |  |
+|  |  kg_entities · kg_relations · paired_nodes           |  |
 |  +------------------------------------------------------+  |
 +------------------------------------------------------------+
 ```
@@ -941,8 +940,7 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 | `scheduled_tasks` | Cron jobs and scheduled task definitions |
 | `kg_entities` | Knowledge graph entities (name, type, aliases) |
 | `kg_relations` | Knowledge graph relationships (subject → predicate → object) |
-| `gateway_nodes` | Registered remote nodes |
-| `pairing_tokens` | One-time pairing tokens for remote nodes |
+| `paired_nodes` | Remote nodes and their tokens (API-key style) |
 
 ---
 

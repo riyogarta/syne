@@ -1,179 +1,144 @@
-"""Authentication and pairing for Syne Gateway remote nodes."""
+"""Authentication for Syne Gateway remote nodes.
+
+v1.24.30: a node token works like an API key. It is stored as is (no hash),
+can be shown again in /nodes, never expires and may be used on several
+machines at once. Revoking the node cuts every machine that uses it; a
+revoked node can be activated again with the same token. The one-time
+pairing step (pairing_tokens, 5 minutes) is gone.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import logging
+import re
 import secrets
-from datetime import datetime, timezone, timedelta
+import uuid
 from typing import Optional
 
 from syne.db.connection import get_connection
 
 logger = logging.getLogger("syne.gateway.auth")
 
-# Pairing token TTL
-PAIRING_TOKEN_TTL = timedelta(minutes=5)
-
 
 async def ensure_paired_nodes_table():
-    """Create the paired_nodes table if it doesn't exist."""
+    """Create / migrate the paired_nodes table."""
     async with get_connection() as conn:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS paired_nodes (
                 id SERIAL PRIMARY KEY,
                 node_id VARCHAR(100) UNIQUE NOT NULL,
                 display_name VARCHAR(100) NOT NULL,
-                token_hash VARCHAR(128) NOT NULL,
+                token TEXT,
                 platform VARCHAR(30) DEFAULT 'linux',
+                model VARCHAR(100) DEFAULT '',
                 active BOOLEAN DEFAULT true,
                 last_seen TIMESTAMPTZ,
                 created_at TIMESTAMPTZ DEFAULT NOW(),
                 updated_at TIMESTAMPTZ DEFAULT NOW()
             )
         """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS pairing_tokens (
-                id SERIAL PRIMARY KEY,
-                token_hash VARCHAR(128) UNIQUE NOT NULL,
-                node_name VARCHAR(100) NOT NULL DEFAULT '',
-                created_at TIMESTAMPTZ DEFAULT NOW(),
-                expires_at TIMESTAMPTZ NOT NULL,
-                used BOOLEAN DEFAULT false
-            )
-        """)
-        # Add node_name if upgrading from older schema
-        await conn.execute("""
-            DO $$ BEGIN
-                ALTER TABLE pairing_tokens ADD COLUMN node_name VARCHAR(100) NOT NULL DEFAULT '';
-            EXCEPTION WHEN duplicate_column THEN NULL;
-            END $$;
-        """)
-        # Add model column for per-node model override
+        for ddl in (
+            "ALTER TABLE paired_nodes ADD COLUMN model VARCHAR(100) DEFAULT ''",
+            "ALTER TABLE paired_nodes ADD COLUMN token TEXT",
+        ):
+            await conn.execute(f"""
+                DO $$ BEGIN
+                    {ddl};
+                EXCEPTION WHEN duplicate_column THEN NULL;
+                END $$;
+            """)
+        # v1.24.30: the hashed token is no longer written. A node paired
+        # before has no plain token and must get a new one in /nodes.
         await conn.execute("""
             DO $$ BEGIN
-                ALTER TABLE paired_nodes ADD COLUMN model VARCHAR(100) DEFAULT '';
-            EXCEPTION WHEN duplicate_column THEN NULL;
+                ALTER TABLE paired_nodes ALTER COLUMN token_hash DROP NOT NULL;
+            EXCEPTION WHEN undefined_column THEN NULL;
             END $$;
         """)
-
-
-def _hash_token(token: str) -> str:
-    """Hash a token for storage. Never store raw tokens."""
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-async def generate_pairing_token(node_name: str = "") -> str:
-    """Generate a one-time pairing token (5 min TTL, see PAIRING_TOKEN_TTL).
-
-    Args:
-        node_name: Human-friendly alias for the node (e.g. 'mypc', 'laptop').
-
-    Returns the raw token string (display to user).
-    Only the hash is stored in DB.
-    """
-    token = secrets.token_urlsafe(24)
-    token_hash = _hash_token(token)
-    expires_at = datetime.now(timezone.utc) + PAIRING_TOKEN_TTL
-
-    async with get_connection() as conn:
-        # Check if name is already taken by an active node
-        if node_name:
-            existing = await conn.fetchrow(
-                "SELECT id FROM paired_nodes WHERE display_name = $1 AND active = true",
-                node_name,
-            )
-            if existing:
-                raise ValueError(f"Node name '{node_name}' is already in use. Choose a different name.")
-
-        # Clean up expired tokens first
         await conn.execute(
-            "DELETE FROM pairing_tokens WHERE expires_at < NOW() OR used = true"
+            "CREATE UNIQUE INDEX IF NOT EXISTS paired_nodes_token_uniq "
+            "ON paired_nodes (token) WHERE token IS NOT NULL"
         )
-        await conn.execute(
-            "INSERT INTO pairing_tokens (token_hash, node_name, expires_at) VALUES ($1, $2, $3)",
-            token_hash, node_name, expires_at,
-        )
-
-    return token
+        await conn.execute("DROP TABLE IF EXISTS pairing_tokens")
 
 
-async def verify_pairing_token(token: str) -> tuple[bool, str]:
-    """Verify and consume a pairing token.
+def _make_node_id(display_name: str) -> str:
+    """Short id: it goes into Telegram button data (64 bytes max, v1.24.22)."""
+    base = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(display_name)).strip("-")[:24] or "node"
+    return f"{base}-{uuid.uuid4().hex[:8]}"
 
-    Returns:
-        (valid, node_name) — node_name is the alias set at token generation.
+
+async def create_node(display_name: str) -> dict:
+    """Create a node and its token. Returns {node_id, display_name, token}.
+
+    Raises ValueError when the name is empty or already used by a node
+    (active or revoked: revoked nodes stay listed and can be activated).
     """
-    token_hash = _hash_token(token)
-
-    async with get_connection() as conn:
-        row = await conn.fetchrow(
-            """
-            UPDATE pairing_tokens
-            SET used = true
-            WHERE token_hash = $1 AND expires_at > NOW() AND used = false
-            RETURNING id, node_name
-            """,
-            token_hash,
-        )
-        if not row:
-            return False, ""
-        return True, row["node_name"] or ""
-
-
-async def register_node(node_id: str, display_name: str, platform: str = "linux") -> str:
-    """Register a new paired node. Returns the permanent token (raw).
-
-    If node_id already exists, regenerates the token.
-    """
+    display_name = (display_name or "").strip()
+    if not display_name:
+        raise ValueError("Node name is required.")
     token = secrets.token_urlsafe(32)
-    token_hash = _hash_token(token)
-    now = datetime.now(timezone.utc)
-
+    node_id = _make_node_id(display_name)
     async with get_connection() as conn:
-        await conn.execute(
-            """
-            INSERT INTO paired_nodes (node_id, display_name, token_hash, platform, last_seen, updated_at)
-            VALUES ($1, $2, $3, $4, $5, $5)
-            ON CONFLICT (node_id) DO UPDATE SET
-                display_name = EXCLUDED.display_name,
-                token_hash = EXCLUDED.token_hash,
-                platform = EXCLUDED.platform,
-                active = true,
-                last_seen = EXCLUDED.last_seen,
-                updated_at = EXCLUDED.updated_at
-            """,
-            node_id, display_name, token_hash, platform, now,
+        taken = await conn.fetchrow(
+            "SELECT id FROM paired_nodes WHERE display_name = $1", display_name,
         )
+        if taken:
+            raise ValueError(f"Node name '{display_name}' is already in use. Choose a different name.")
+        await conn.execute(
+            "INSERT INTO paired_nodes (node_id, display_name, token, active) VALUES ($1, $2, $3, true)",
+            node_id, display_name, token,
+        )
+    logger.info(f"Node created: {node_id} ({display_name})")
+    return {"node_id": node_id, "display_name": display_name, "token": token}
 
-    logger.info(f"Node registered: {node_id} ({display_name})")
-    return token
 
+async def verify_node_token(token: str, platform: str = "") -> Optional[dict]:
+    """Find the active node that owns this token and mark it seen.
 
-async def verify_node_token(node_id: str, token: str) -> bool:
-    """Verify a node's permanent token. Updates last_seen on success."""
-    token_hash = _hash_token(token)
-
+    Returns {node_id, display_name} or None. The token alone identifies the
+    node, so the same token works on any number of machines.
+    """
+    if not token:
+        return None
     async with get_connection() as conn:
         row = await conn.fetchrow(
             """
             UPDATE paired_nodes
-            SET last_seen = NOW()
-            WHERE node_id = $1 AND token_hash = $2 AND active = true
-            RETURNING id
+            SET last_seen = NOW(),
+                platform = COALESCE(NULLIF($2, ''), platform)
+            WHERE token = $1 AND active = true
+            RETURNING node_id, display_name
             """,
-            node_id, token_hash,
+            token, platform,
         )
-        return row is not None
+        return dict(row) if row else None
+
+
+async def get_node_token(node_id: str) -> Optional[str]:
+    """The node's token, to show it again in /nodes."""
+    async with get_connection() as conn:
+        return await conn.fetchval("SELECT token FROM paired_nodes WHERE node_id = $1", node_id)
+
+
+async def regenerate_node_token(node_id: str) -> Optional[str]:
+    """Replace the token. Every machine using the old one stops connecting."""
+    token = secrets.token_urlsafe(32)
+    async with get_connection() as conn:
+        result = await conn.execute(
+            "UPDATE paired_nodes SET token = $1, updated_at = NOW() WHERE node_id = $2",
+            token, node_id,
+        )
+    return token if result != "UPDATE 0" else None
 
 
 async def list_nodes() -> list[dict]:
-    """List all paired nodes."""
+    """List all nodes, active and revoked."""
     async with get_connection() as conn:
         rows = await conn.fetch(
             """
             SELECT node_id, display_name, platform, active, last_seen, created_at,
-                   COALESCE(model, '') as model
+                   COALESCE(model, '') as model, (token IS NOT NULL) as has_token
             FROM paired_nodes
             ORDER BY created_at
             """
@@ -182,7 +147,7 @@ async def list_nodes() -> list[dict]:
 
 
 async def revoke_node(node_id: str) -> bool:
-    """Revoke a node's access (soft delete — set active=false)."""
+    """Revoke a node (active=false). It stays listed and can be activated again."""
     async with get_connection() as conn:
         result = await conn.execute(
             "UPDATE paired_nodes SET active = false, updated_at = NOW() WHERE node_id = $1",
@@ -191,13 +156,35 @@ async def revoke_node(node_id: str) -> bool:
         return result != "UPDATE 0"
 
 
-async def delete_node(node_id: str) -> bool:
-    """Permanently delete a paired node."""
+async def activate_node(node_id: str) -> bool:
+    """Activate a revoked node again; its token works again."""
     async with get_connection() as conn:
         result = await conn.execute(
-            "DELETE FROM paired_nodes WHERE node_id = $1",
+            "UPDATE paired_nodes SET active = true, updated_at = NOW() WHERE node_id = $1",
             node_id,
         )
+        return result != "UPDATE 0"
+
+
+async def delete_node(node_id: str) -> bool:
+    """Delete a node for good, with its user row, sessions, messages and memories."""
+    async with get_connection() as conn:
+        async with conn.transaction():
+            uid = await conn.fetchval(
+                "SELECT id FROM users WHERE platform = 'node' AND platform_id = $1",
+                f"node:{node_id}",
+            )
+            if uid is not None:
+                sids = [r["id"] for r in await conn.fetch(
+                    "SELECT id FROM sessions WHERE user_id = $1", uid)]
+                if sids:
+                    await conn.execute(
+                        "DELETE FROM subagent_runs WHERE parent_session_id = ANY($1::int[])", sids)
+                    # messages go with their session (ON DELETE CASCADE)
+                    await conn.execute("DELETE FROM sessions WHERE id = ANY($1::int[])", sids)
+                await conn.execute("DELETE FROM memory WHERE user_id = $1", uid)
+                await conn.execute("DELETE FROM users WHERE id = $1", uid)
+            result = await conn.execute("DELETE FROM paired_nodes WHERE node_id = $1", node_id)
         return result != "DELETE 0"
 
 
@@ -227,7 +214,9 @@ async def get_node(node_id: str) -> Optional[dict]:
     """Get a single node by node_id."""
     async with get_connection() as conn:
         row = await conn.fetchrow(
-            "SELECT node_id, display_name, platform, active, last_seen, created_at, COALESCE(model, '') as model FROM paired_nodes WHERE node_id = $1",
+            "SELECT node_id, display_name, platform, active, last_seen, created_at, "
+            "COALESCE(model, '') as model, (token IS NOT NULL) as has_token "
+            "FROM paired_nodes WHERE node_id = $1",
             node_id,
         )
         return dict(row) if row else None

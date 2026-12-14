@@ -2,6 +2,10 @@
 
 Embeds into the main Syne process as an asyncio task.
 Handles node authentication, message routing, and tool execution bridging.
+
+v1.24.30: a node authenticates with its token alone (API-key style). The
+same token may be used on several machines at once, so one node can have
+several live connections.
 """
 
 from __future__ import annotations
@@ -49,6 +53,7 @@ class NodeConnection:
     display_name: str
     platform: str = "linux"
     cwd: str = ""
+    host: str = ""  # machine hostname (several machines may share a node token)
     # Pending tool requests: request_id → Future
     _pending_tools: dict[str, asyncio.Future] = field(default_factory=dict)
 
@@ -104,7 +109,27 @@ class Gateway:
         self.host = host
         self.port = port
         self._server = None
-        self._nodes: dict[str, NodeConnection] = {}  # node_id → NodeConnection
+        # node_id → live connections, oldest first (one token, many machines)
+        self._conns: dict[str, list[NodeConnection]] = {}
+
+    @property
+    def _nodes(self) -> dict[str, NodeConnection]:
+        """node_id → most recent live connection (what callers target)."""
+        return {nid: lst[-1] for nid, lst in self._conns.items() if lst}
+
+    def connections(self, node_id: str) -> list[NodeConnection]:
+        """Every live connection of a node."""
+        return list(self._conns.get(node_id, []))
+
+    async def disconnect_node(self, node_id: str) -> int:
+        """Close every live connection of a node (revoke / new token)."""
+        conns = self.connections(node_id)
+        for c in conns:
+            try:
+                await c.ws.close()
+            except Exception:
+                pass
+        return len(conns)
 
     async def start(self) -> None:
         """Start the WebSocket server (with TLS if certs are available)."""
@@ -150,12 +175,13 @@ class Gateway:
 
     def get_node(self, name_or_id: str) -> Optional[NodeConnection]:
         """Get a connected node by ID or display_name alias."""
+        nodes = self._nodes
         # Try exact node_id first
-        node = self._nodes.get(name_or_id)
+        node = nodes.get(name_or_id)
         if node:
             return node
         # Try alias (display_name)
-        for conn in self._nodes.values():
+        for conn in nodes.values():
             if conn.display_name == name_or_id:
                 return conn
         return None
@@ -192,29 +218,33 @@ class Gateway:
         node: Optional[NodeConnection] = None
 
         try:
-            # First message must be 'connect' with auth
+            # First message must be 'connect' with the node token
             raw = await asyncio.wait_for(ws.recv(), timeout=30)
             msg = decode(raw)
 
             if msg.get("type") == "pair":
-                # Pairing flow
-                await self._handle_pairing(ws, msg)
+                # One-time pairing was removed in v1.24.30.
+                await ws.send(encode(ErrorMsg(
+                    message="Pairing tokens are no longer used: update Syne on this machine "
+                            "(syne update) and connect with the node token from /nodes",
+                    code="pair_removed",
+                )))
                 return
 
             if msg.get("type") != "connect":
                 await ws.send(encode(ErrorMsg(message="Expected 'connect' message", code="auth_required")))
                 return
 
-            # Verify permanent token
-            node_id = msg.get("node_id", "")
             token = msg.get("token", "")
-            if not node_id or not token:
-                await ws.send(encode(ErrorMsg(message="Missing node_id or token", code="auth_invalid")))
+            if not token:
+                await ws.send(encode(ErrorMsg(message="Missing token", code="auth_invalid")))
                 return
 
-            if not await auth.verify_node_token(node_id, token):
-                await ws.send(encode(ErrorMsg(message="Invalid credentials", code="auth_failed")))
+            rec = await auth.verify_node_token(token, msg.get("platform", ""))
+            if not rec:
+                await ws.send(encode(ErrorMsg(message="Invalid or revoked token", code="auth_failed")))
                 return
+            node_id = rec["node_id"]
 
             # Check protocol version
             client_version = msg.get("protocol_version", 0)
@@ -224,19 +254,21 @@ class Gateway:
                     f"node={client_version} ({node_id}). Node may need updating."
                 )
 
-            # Authenticated — register connection
+            # Authenticated — register connection. The name comes from the
+            # server record (renames in /nodes win over the machine's copy).
             node = NodeConnection(
                 ws=ws,
                 node_id=node_id,
-                display_name=msg.get("display_name", node_id),
+                display_name=rec["display_name"],
                 platform=msg.get("platform", "linux"),
                 cwd=msg.get("cwd", ""),
+                host=msg.get("host", ""),
             )
-            self._nodes[node_id] = node
-            logger.info(f"Node connected: {node_id} ({node.display_name})")
+            self._conns.setdefault(node_id, []).append(node)
+            logger.info(f"Node connected: {node_id} ({node.display_name}) host={node.host or '?'}")
 
             # Send connected acknowledgement
-            await node.send(ConnectedMsg(session_id=0, display_name=node.display_name))
+            await node.send(ConnectedMsg(session_id=0, display_name=node.display_name, node_id=node_id))
 
             # Send server metadata for CLI header
             await self._send_meta(node)
@@ -263,47 +295,16 @@ class Gateway:
             logger.error(f"Connection error: {e}", exc_info=True)
         finally:
             if node:
-                self._nodes.pop(node.node_id, None)
+                lst = self._conns.get(node.node_id, [])
+                if node in lst:
+                    lst.remove(node)
+                if not lst:
+                    self._conns.pop(node.node_id, None)
                 # Cancel pending tool requests
                 for fut in list(node._pending_tools.values()):
                     if not fut.done():
                         fut.set_exception(ConnectionError("Node disconnected"))
-                logger.info(f"Node disconnected: {node.node_id}")
-
-    async def _handle_pairing(self, ws: ServerConnection, msg: dict) -> None:
-        """Handle pairing request from a new node."""
-        pairing_token = msg.get("token", "")
-        if not pairing_token:
-            await ws.send(encode(ErrorMsg(message="Missing pairing token", code="pair_invalid")))
-            return
-
-        valid, node_name = await auth.verify_pairing_token(pairing_token)
-        if not valid:
-            await ws.send(encode(ErrorMsg(message="Invalid or expired pairing token", code="pair_failed")))
-            return
-
-        # Token valid — register the node
-        # node_name from token takes priority (set by admin via `syne gateway token <name>`)
-        # Falls back to client-provided display_name or "node"
-        display_name = node_name or msg.get("display_name", "node")
-        # Short id (v1.24.22): it goes into Telegram button data, which is
-        # limited to 64 bytes ("nodes:revoke_confirm:<id>" and the like).
-        import re as _re
-        _base = _re.sub(r"[^A-Za-z0-9_.-]+", "-", str(display_name)).strip("-")[:24] or "node"
-        node_id = f"{_base}-{uuid.uuid4().hex[:8]}"
-        platform = msg.get("platform", "linux")
-
-        permanent_token = await auth.register_node(node_id, display_name, platform)
-
-        # Send back the permanent token
-        await ws.send(json.dumps({
-            "type": "paired",
-            "node_id": node_id,
-            "token": permanent_token,
-            "display_name": display_name,
-            "access_level": "public",
-        }))
-        logger.info(f"Node paired: {node_id} ({display_name})")
+                logger.info(f"Node disconnected: {node.node_id} host={node.host or '?'}")
 
     async def _handle_node_message(self, node: NodeConnection, msg: dict) -> None:
         """Route an incoming message from a connected node.
@@ -375,7 +376,7 @@ class Gateway:
         from .conversation_remote import _make_chat_id
 
         cmd_name = cmd.split()[0].lower()
-        chat_id = _make_chat_id(node.node_id, cwd)
+        chat_id = _make_chat_id(node.node_id, cwd, node.host)
         session_key = f"node:{chat_id}"
 
         if cmd_name == "/new":

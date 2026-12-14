@@ -7,19 +7,21 @@ from dataclasses import dataclass, field, asdict
 from typing import Any, Optional
 
 # Protocol version — increment when breaking changes are made
-PROTOCOL_VERSION = 2
+# 3 (v1.24.30): token-only auth (API-key style), no pairing step.
+PROTOCOL_VERSION = 3
 
 
 # --- Node → Gateway messages ---
 
 @dataclass
 class ConnectMsg:
-    """Node sends this to authenticate on connection."""
+    """Node sends this to authenticate on connection. The token alone
+    identifies the node; host tells machines sharing a token apart."""
     token: str
-    node_id: str
     display_name: str = ""
     platform: str = "linux"
     cwd: str = ""
+    host: str = ""
     protocol_version: int = PROTOCOL_VERSION
     type: str = field(default="connect", init=False)
 
@@ -48,6 +50,7 @@ class ConnectedMsg:
     """Acknowledge successful connection."""
     session_id: int
     display_name: str = ""
+    node_id: str = ""
     protocol_version: int = PROTOCOL_VERSION
     type: str = field(default="connected", init=False)
 

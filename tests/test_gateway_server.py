@@ -136,14 +136,14 @@ class TestGateway:
         agent = MagicMock()
         gw = Gateway(agent)
         node = _make_node(node_id="abc-123")
-        gw._nodes["abc-123"] = node
+        gw._conns["abc-123"] = [node]
         assert gw.get_node("abc-123") is node
 
     def test_get_node_by_display_name(self):
         agent = MagicMock()
         gw = Gateway(agent)
         node = _make_node(node_id="abc-123", display_name="mypc")
-        gw._nodes["abc-123"] = node
+        gw._conns["abc-123"] = [node]
         assert gw.get_node("mypc") is node
 
     def test_get_node_not_found(self):
@@ -156,8 +156,8 @@ class TestGateway:
         gw = Gateway(agent)
         node1 = _make_node(node_id="laptop", display_name="other")
         node2 = _make_node(node_id="xyz", display_name="laptop")
-        gw._nodes["laptop"] = node1
-        gw._nodes["xyz"] = node2
+        gw._conns["laptop"] = [node1]
+        gw._conns["xyz"] = [node2]
         # Exact ID match should win
         assert gw.get_node("laptop") is node1
 

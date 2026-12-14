@@ -108,18 +108,20 @@ A remote node is another machine (your laptop, a second server) that Syne can ru
 
 The node checks the server's certificate like a browser does, so a self-signed certificate is refused. The gateway reads the certificate when Syne starts (`syne restart` after changing it). Except with a tunnel, open the chosen port on the server's firewall / cloud security group. `gateway.host` (default `0.0.0.0`, every interface) decides where the gateway listens.
 
-**Get a pairing token** (valid 5 minutes): in Telegram `/nodes` → Generate token, or on the server `syne gateway token <name>`.
+**Get the node token**: in Telegram `/nodes` → New node (or an existing node → Show token), or on the server `syne gateway token <name>`. The token works like an API key: it does not expire, can be shown again any time, and one token can be used on several machines (each shows as a machine of the same node). Revoke the node to cut every machine using it; activate it again with the same token, or delete it for good (its chats and memories go with it). New token replaces the old one on every machine.
 
 **On the node**:
 1. Run the installer and choose `3. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing.
 2. Enter the gateway address (`wss://syne.example.com` through a Cloudflare Tunnel, `wss://syne.example.com:8443` through a proxied domain, or `ws://<server-ip>:8765` on a private network) and the token.
-3. The node pairs, the `syne-node` background service is installed and started (systemd user service, starts on boot), and the `syne` command is put in `~/.local/bin`.
+3. The token is checked with the server, the `syne-node` background service is installed and started (systemd user service, starts on boot), and the `syne` command is put in `~/.local/bin`.
 
 **Access**: a new node starts as **public**. To let it use your memories and owner tools, open `/nodes` → the node → `owner` (or `family`). Running tools on *another* node is owner-only.
 
-Node commands: `syne node cli` (chat), `syne node status`, `syne node restart`, `syne node init` (pair again), `syne node unpair` (remove the pairing and stop the service).
+Node commands: `syne node cli` (chat), `syne node status`, `syne node restart`, `syne node init` (enter a token again), `syne node unpair` (remove this machine's setup and stop the service; the node stays on the server). On the server: `syne gateway list`, `show`, `revoke`, `activate`, `delete`.
 
-Updating a node: `syne update` (pulls, installs and restarts the node service). Running the installer again always means a **new** pairing, also on a machine paired before: the old pairing is shown and replaced only after the new one succeeds.
+Updating a node: `syne update` (pulls, installs and restarts the node service). Running the installer again asks for the token again, also on a machine set up before: the old setup is shown and replaced only after the new token is accepted.
+
+Nodes set up before v1.24.30 have no plain token: make a new token in `/nodes` → the node → New token, and enter it with `syne node init` (or the installer) on the machine.
 
 Linux with systemd only (the installer uses apt).
 

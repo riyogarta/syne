@@ -6385,13 +6385,11 @@ Or just send me a message!"""
                 await update.message.reply_text("Usage: /nodes token <name>")
                 return
             try:
-                from ..gateway.auth import generate_pairing_token, ensure_paired_nodes_table
+                from ..gateway.auth import create_node, ensure_paired_nodes_table
                 await ensure_paired_nodes_table()
-                token = await generate_pairing_token(node_name=name)
+                rec = await create_node(name)
                 await update.message.reply_text(
-                    f"<b>Pairing token for '{name}'</b> (5 min)\n\n"
-                    f"<code>{token}</code>\n\n"
-                    f"On the remote machine: run the installer and choose Remote node, or <code>syne node init</code> if Syne is already installed there.",
+                    self._node_token_text(rec["display_name"], rec["token"]),
                     parse_mode="HTML",
                 )
             except ValueError as e:
@@ -6400,14 +6398,24 @@ Or just send me a message!"""
 
         await self._nodes_menu_main(update)
 
+    @staticmethod
+    def _node_token_text(name: str, token: str) -> str:
+        """Token message for /nodes (v1.24.30: API-key style, shown again any time)."""
+        import html as _html
+        return (
+            f"<b>Token for node '{_html.escape(name)}'</b>\n\n"
+            f"<code>{_html.escape(token)}</code>\n\n"
+            "On the remote machine: run the installer and choose Remote node, "
+            "or <code>syne node init</code> if Syne is already installed there. "
+            "The same token works on several machines; show it again in /nodes → the node."
+        )
+
     async def _nodes_menu_main(self, update_or_query):
-        """Show node list menu."""
+        """Show node list menu: active and revoked nodes (v1.24.30)."""
         from ..gateway.auth import list_nodes, ensure_paired_nodes_table
         await ensure_paired_nodes_table()
 
         nodes = await list_nodes()
-        # Only show active nodes (removed nodes are deleted)
-        nodes = [n for n in nodes if n["active"]]
 
         connected_ids = set()
         if self.agent.gateway:
@@ -6425,7 +6433,10 @@ Or just send me a message!"""
             name = n["display_name"]
             node_model = n.get("model", "")
             online = node_id in connected_ids
-            status_icon = "🟢" if online else "⚪"
+            if not n["active"]:
+                status_icon = "⛔"
+            else:
+                status_icon = "🟢" if online else "⚪"
             if node_model:
                 entry = next((m for m in models if m.get("key") == node_model), None)
                 mlabel = entry.get("label", node_model) if entry else node_model
@@ -6436,11 +6447,14 @@ Or just send me a message!"""
                 callback_data=f"nodes:detail:{node_id}",
             )])
 
-        buttons.append([InlineKeyboardButton("🔑 New Token", callback_data="nodes:token_prompt")])
+        buttons.append([InlineKeyboardButton("➕ New node", callback_data="nodes:token_prompt")])
 
-        text = f"<b>Remote Nodes</b> — {len(nodes)} paired"
+        n_active = sum(1 for n in nodes if n["active"])
+        text = f"<b>Remote Nodes</b>: {n_active} active"
+        if len(nodes) > n_active:
+            text += f", {len(nodes) - n_active} revoked"
         if not nodes:
-            text += "\n\nNo nodes paired yet. Generate a token to pair one."
+            text += "\n\nNo nodes yet. Create one to get its token."
         markup = InlineKeyboardMarkup(buttons)
 
         if hasattr(update_or_query, 'message') and update_or_query.message:
@@ -6469,7 +6483,13 @@ Or just send me a message!"""
         if self.agent.gateway:
             online = node_id in self.agent.gateway._nodes
 
-        status = "🟢 Online" if online else "⚪ Offline"
+        n_conn = len(self.agent.gateway.connections(node_id)) if self.agent.gateway else 0
+        if not node["active"]:
+            status = "⛔ Revoked"
+        elif online:
+            status = f"🟢 Online ({n_conn} machine{'s' if n_conn != 1 else ''})"
+        else:
+            status = "⚪ Offline"
         last_seen_str = last_seen.strftime("%Y-%m-%d %H:%M") if last_seen else "never"
         created_str = created.strftime("%Y-%m-%d %H:%M") if created else "?"
 
@@ -6491,9 +6511,11 @@ Or just send me a message!"""
             f"Model: {model_label}\n"
             f"Node ID: <code>{node_id}</code>\n"
             f"Last seen: {last_seen_str}\n"
-            f"Paired: {created_str}\n"
+            f"Created: {created_str}\n"
             f"Access: <b>{access}</b>"
         )
+        if not node.get("has_token"):
+            text += "\n\n⚠️ No token (made before v1.24.30). Tap New token, then enter it on the machine."
 
         buttons = []
         level_row = []
@@ -6504,10 +6526,18 @@ Or just send me a message!"""
         buttons.append(level_row)
         if online:
             buttons.append([InlineKeyboardButton("🔗 Remote", callback_data=f"nodes:remote:{node_id}")])
+        token_row = [InlineKeyboardButton("🔄 New token", callback_data=f"nodes:regen_confirm:{node_id}")]
+        if node.get("has_token"):
+            token_row.insert(0, InlineKeyboardButton("🔑 Show token", callback_data=f"nodes:token_show:{node_id}"))
+        if node["active"]:
+            state_btn = InlineKeyboardButton("🚫 Revoke", callback_data=f"nodes:revoke_confirm:{node_id}")
+        else:
+            state_btn = InlineKeyboardButton("✅ Activate", callback_data=f"nodes:activate:{node_id}")
         buttons.extend([
             [InlineKeyboardButton(f"🤖 Model: {model_label}", callback_data=f"nodes:model_list:{node_id}")],
             [InlineKeyboardButton("✏️ Rename", callback_data=f"nodes:rename_prompt:{node_id}")],
-            [InlineKeyboardButton("🚫 Revoke", callback_data=f"nodes:revoke_confirm:{node_id}")],
+            token_row,
+            [state_btn, InlineKeyboardButton("🗑 Delete", callback_data=f"nodes:delete_confirm:{node_id}")],
             [InlineKeyboardButton("⬅️ Back", callback_data="nodes:main")],
         ])
 
@@ -6532,7 +6562,7 @@ Or just send me a message!"""
                 "chat_id": query.message.chat_id,
             }
             await query.edit_message_text(
-                "<b>Generate Pairing Token</b>\n\n"
+                "<b>New Node</b>\n\n"
                 "Send the name/alias for the new node (e.g. <code>laptop</code>, <code>gcp</code>).\n\n"
                 "Send /cancel to abort.",
                 parse_mode="HTML",
@@ -6565,24 +6595,105 @@ Or just send me a message!"""
                 [InlineKeyboardButton("⬅️ Cancel", callback_data=f"nodes:detail:{node_id}")],
             ]
             await query.edit_message_text(
-                f"Revoke <b>{name}</b>?\n\nThe node will be disconnected and deleted.",
+                f"Revoke <b>{name}</b>?\n\nEvery machine using its token is disconnected. "
+                f"The node stays listed: activate it again or delete it.",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
 
         elif action == "revoke" and len(parts) >= 3:
+            # Soft revoke (v1.24.30): the node stays listed and can be
+            # activated again with the same token, or deleted.
             node_id = ":".join(parts[2:])
-            # Disconnect if online
-            if self.agent.gateway:
-                gw_conn = self.agent.gateway.get_node(node_id)
-                if gw_conn:
-                    await gw_conn.ws.close()
-            from ..gateway.auth import delete_node
-            if await delete_node(node_id):
+            from ..gateway.auth import revoke_node
+            if await revoke_node(node_id):
+                if self.agent.gateway:
+                    await self.agent.gateway.disconnect_node(node_id)
                 await query.answer("Node revoked")
             else:
                 await query.answer("Failed to revoke", show_alert=True)
+            await self._nodes_menu_detail(query, node_id)
+
+        elif action == "activate" and len(parts) >= 3:
+            node_id = ":".join(parts[2:])
+            from ..gateway.auth import activate_node
+            if await activate_node(node_id):
+                await query.answer("Node active")
+            else:
+                await query.answer("Failed to activate", show_alert=True)
+            await self._nodes_menu_detail(query, node_id)
+
+        elif action == "delete_confirm" and len(parts) >= 3:
+            node_id = ":".join(parts[2:])
+            from ..gateway.auth import get_node
+            node = await get_node(node_id)
+            name = node["display_name"] if node else node_id
+            buttons = [
+                [InlineKeyboardButton("Yes, delete", callback_data=f"nodes:delete:{node_id}")],
+                [InlineKeyboardButton("⬅️ Cancel", callback_data=f"nodes:detail:{node_id}")],
+            ]
+            await query.edit_message_text(
+                f"Delete <b>{name}</b> for good?\n\n"
+                f"Its token, chats and memories are deleted. This cannot be undone.",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
+
+        elif action == "delete" and len(parts) >= 3:
+            node_id = ":".join(parts[2:])
+            if self.agent.gateway:
+                await self.agent.gateway.disconnect_node(node_id)
+            from ..gateway.auth import delete_node
+            if await delete_node(node_id):
+                await query.answer("Node deleted")
+            else:
+                await query.answer("Failed to delete", show_alert=True)
             await self._nodes_menu_main(query)
+
+        elif action == "token_show" and len(parts) >= 3:
+            node_id = ":".join(parts[2:])
+            from ..gateway.auth import get_node, get_node_token
+            node = await get_node(node_id)
+            token = await get_node_token(node_id)
+            if not node or not token:
+                await query.answer("No token: make a new one", show_alert=True)
+                return
+            await query.answer()
+            await query.message.reply_text(
+                self._node_token_text(node["display_name"], token), parse_mode="HTML")
+
+        elif action == "regen_confirm" and len(parts) >= 3:
+            node_id = ":".join(parts[2:])
+            from ..gateway.auth import get_node
+            node = await get_node(node_id)
+            name = node["display_name"] if node else node_id
+            buttons = [
+                [InlineKeyboardButton("Yes, new token", callback_data=f"nodes:regen:{node_id}")],
+                [InlineKeyboardButton("⬅️ Cancel", callback_data=f"nodes:detail:{node_id}")],
+            ]
+            await query.edit_message_text(
+                f"Make a new token for <b>{name}</b>?\n\n"
+                f"The old token stops working: every machine using it is disconnected "
+                f"until the new token is entered there (syne node init).",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
+
+        elif action == "regen" and len(parts) >= 3:
+            node_id = ":".join(parts[2:])
+            from ..gateway.auth import get_node, regenerate_node_token
+            token = await regenerate_node_token(node_id)
+            if not token:
+                await query.answer("Failed to make a new token", show_alert=True)
+                return
+            if self.agent.gateway:
+                await self.agent.gateway.disconnect_node(node_id)
+            await query.answer("New token made")
+            node = await get_node(node_id)
+            await query.message.reply_text(
+                self._node_token_text(node["display_name"] if node else node_id, token),
+                parse_mode="HTML")
+            await self._nodes_menu_detail(query, node_id)
 
         elif action == "setlvl" and len(parts) >= 4:
             # Level is placed before node_id: node_id may contain colons.
@@ -6692,18 +6803,14 @@ Or just send me a message!"""
         text = text.strip()
 
         if auth_type == "node_token":
-            # Generate pairing token
-            from ..gateway.auth import generate_pairing_token, ensure_paired_nodes_table
+            # Create a node; its token works like an API key (v1.24.30)
+            from ..gateway.auth import create_node, ensure_paired_nodes_table
             await ensure_paired_nodes_table()
             try:
-                token = await generate_pairing_token(node_name=text)
+                rec = await create_node(text)
                 await bot.send_message(
                     chat_id=chat_id,
-                    text=(
-                        f"<b>Pairing token for '{text}'</b> (5 min)\n\n"
-                        f"<code>{token}</code>\n\n"
-                        f"On the remote machine: run the installer and choose Remote node, or <code>syne node init</code> if Syne is already installed there."
-                    ),
+                    text=self._node_token_text(rec["display_name"], rec["token"]),
                     parse_mode="HTML",
                 )
             except ValueError as e:

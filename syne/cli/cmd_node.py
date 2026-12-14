@@ -18,33 +18,34 @@ def node():
 
 @node.command(name="init")
 def node_init():
-    """Pair this machine with a Syne server as a remote node."""
+    """Connect this machine to a Syne server as a remote node."""
     asyncio.run(_node_init_async())
 
 
 async def _node_init_async():
-    from ..node.client import load_node_config, pair_with_server
+    from ..node.client import load_node_config, setup_with_token
 
-    # Always a new pairing (v1.24.26). An old one is replaced only once the
-    # new pairing succeeds (pair_with_server saves the config on success),
-    # so a wrong token or an unreachable server leaves it working.
+    # The node token works like an API key (v1.24.30): it can be shown again
+    # in /nodes and used on several machines. An old setup is replaced only
+    # once the new token is accepted, so a wrong token or address leaves it
+    # working.
     existing = load_node_config()
     if existing:
-        console.print(f"[yellow]This machine is paired as '{existing.get('display_name', '?')}' "
+        console.print(f"[yellow]This machine is set up as '{existing.get('display_name', '?')}' "
                       f"with {existing.get('gateway', '?')}.[/yellow]")
-        console.print("[yellow]That pairing is replaced when the new one succeeds.[/yellow]")
+        console.print("[yellow]That setup is replaced when the new token is accepted.[/yellow]")
         console.print("[dim]Updating this node instead? Cancel (Ctrl+C) and run: syne update[/dim]\n")
 
     console.print("[bold]Remote Node Setup[/bold]")
     console.print("[dim]Connect this machine to your Syne server. You need:[/dim]")
-    console.print("[dim]  • a pairing token (5 min): Telegram /nodes → Generate token,[/dim]")
-    console.print("[dim]    or on the server: syne gateway token <name>[/dim]")
+    console.print("[dim]  • the node token: Telegram /nodes → a node → Show token (or New node),[/dim]")
+    console.print("[dim]    or on the server: syne gateway token <name>. One token works on several machines.[/dim]")
     console.print("[dim]  • the gateway address, one of:[/dim]")
     console.print("[dim]      wss://syne.example.com        Cloudflare Tunnel (recommended)[/dim]")
     console.print("[dim]      wss://syne.example.com:8443   domain proxied by Cloudflare (gateway.port 8443)[/dim]")
     console.print("[dim]      ws://<server-ip>:8765         private network / VPN (not encrypted)[/dim]\n")
     gateway_url = click.prompt("Gateway URL")
-    pairing_token = click.prompt("Pairing token")
+    token = click.prompt("Node token").strip()
 
     # Normalize URL
     if not gateway_url.startswith("ws"):
@@ -60,8 +61,8 @@ async def _node_init_async():
     console.print(f"\n[dim]Connecting to {gateway_url}...[/dim]")
 
     try:
-        config = await pair_with_server(gateway_url, pairing_token)
-        console.print(f"\n[green]Paired successfully![/green]")
+        config = await setup_with_token(gateway_url, token)
+        console.print(f"\n[green]Connected![/green]")
         console.print(f"  Node ID: {config['node_id']}")
         console.print(f"  Name: {config['display_name']}")
         console.print("  Access: public — the owner sets owner / family in Telegram: /nodes → this node")
@@ -74,27 +75,27 @@ async def _node_init_async():
         console.print(f"\nThe node daemon is running in the background.")
         console.print(f"You can also use [bold]syne node cli[/bold] for interactive chat.")
     except Exception as e:
-        console.print(f"\n[red]Pairing failed: {e}[/red]")
+        console.print(f"\n[red]Connection failed: {e}[/red]")
         for line in _pairing_hints(gateway_url, e):
             console.print(f"[dim]{line}[/dim]")
 
 
 def _pairing_hints(gateway_url: str, err: Exception) -> list[str]:
-    """What to check after a failed pairing, for the address actually used
+    """What to check after a failed setup, for the address actually used
     (v1.24.28: a Cloudflare Tunnel user was told to use ws:// and open 8765)."""
     from urllib.parse import urlparse
 
     msg = str(err)
     # The gateway answered: the connection is fine, the token is not.
-    if msg.startswith(("Pairing failed:", "Unexpected response")):
-        return ["The server answered, so the address works. Get a new token "
-                "(valid 5 minutes): Telegram /nodes → Generate token, or syne gateway token <name>."]
+    if msg.startswith(("Token rejected:", "Unexpected response")):
+        return ["The server answered, so the address works. Check the token in Telegram "
+                "/nodes → the node → Show token, and that the node is not revoked."]
     u = urlparse(gateway_url)
     hints = []
     if "timed out" in msg.lower():
         hints.append("The connection timed out. A slow or flaky DNS / network on this machine "
-                     "is a common cause: try again (a new token if 5 minutes have passed).")
-    hints.append("Check that Syne is running on the server (syne status) and the token is less than 5 minutes old.")
+                     "is a common cause: try again.")
+    hints.append("Check that Syne is running on the server (syne status).")
     if u.scheme == "wss" and u.port in (None, 443):
         hints.append("Cloudflare Tunnel: the tunnel's public hostname must point to http://localhost:8765 "
                      "(https://localhost:8765 with No TLS Verify when the server has a certificate file), "
@@ -256,8 +257,8 @@ def node_status():
 @node.command(name="unpair")
 @click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
 def node_unpair(yes):
-    """Remove this machine's pairing: stop and disable the node service and
-    delete ~/.syne/node.json. Revoke the node on the server too (/nodes)."""
+    """Remove this machine's node setup: stop and disable the node service and
+    delete ~/.syne/node.json. The node and its token stay on the server."""
     import subprocess as sp
     from ..node.client import load_node_config, NODE_CONFIG_PATH
 
@@ -272,8 +273,8 @@ def node_unpair(yes):
     sp.run(["systemctl", "--user", "disable", "syne-node"], capture_output=True)
     os.remove(NODE_CONFIG_PATH)
     console.print("[green]Pairing removed; node service stopped and disabled.[/green]")
-    console.print(f"[dim]On the server, revoke '{cfg.get('node_id', '?')}' in /nodes "
-                  "(or syne gateway revoke) if it still lists it.[/dim]")
+    console.print(f"[dim]The node and its token stay on the server: revoke or delete "
+                  f"'{cfg.get('node_id', '?')}' in /nodes if no machine uses it any more.[/dim]")
 
 
 @node.command(name="stop")
@@ -361,63 +362,65 @@ def gateway():
     pass
 
 
+async def _with_db(fn):
+    from ..db.connection import init_db, close_db
+    from ..gateway.auth import ensure_paired_nodes_table
+    from .shared import _get_db_url
+    await init_db(_get_db_url())
+    try:
+        await ensure_paired_nodes_table()
+        return await fn()
+    finally:
+        await close_db()
+
+
 @gateway.command(name="token")
 @click.argument("name")
 def gateway_token(name):
-    """Generate a one-time pairing token for a new node.
+    """Create a node and print its token.
 
-    NAME is the alias for the node (e.g. 'mypc', 'laptop').
-    This name is used to target the node from Telegram or other channels.
+    NAME is the alias for the node (e.g. 'mypc', 'laptop'). The token works
+    like an API key: it can be shown again (syne gateway show) and used on
+    several machines.
     """
-    asyncio.run(_gateway_token_async(name))
+    async def run():
+        from ..gateway.auth import create_node
+        try:
+            rec = await create_node(name)
+        except ValueError as e:
+            console.print(f"[red]{e}[/red]")
+            return
+        console.print(f"\n[bold]Node '{rec['display_name']}'[/bold] ({rec['node_id']})\n")
+        console.print(f"  Token: [bold green]{rec['token']}[/bold green]\n")
+        console.print("[dim]Enter it with 'syne node init' on the remote machine (several machines may share it).[/dim]")
+    asyncio.run(_with_db(run))
 
 
-async def _gateway_token_async(name: str):
-    from ..db.connection import init_db
-    from ..gateway.auth import generate_pairing_token, ensure_paired_nodes_table
-
-    from .shared import _get_db_url
-    db_url = _get_db_url()
-    await init_db(db_url)
-    await ensure_paired_nodes_table()
-
-    try:
-        token = await generate_pairing_token(node_name=name)
-    except ValueError as e:
-        console.print(f"[red]{e}[/red]")
-        from ..db.connection import close_db
-        await close_db()
-        return
-
-    console.print(f"\n[bold]Pairing Token for '{name}'[/bold] (expires in 5 minutes):\n")
-    console.print(f"  [bold green]{token}[/bold green]\n")
-    console.print(f"[dim]Use this token with 'syne node init' on the remote machine.[/dim]")
-    console.print(f"[dim]The node will be accessible as '{name}' from Telegram.[/dim]")
-
-    from ..db.connection import close_db
-    await close_db()
+@gateway.command(name="show")
+@click.argument("node_id")
+def gateway_show(node_id):
+    """Show a node's token again."""
+    async def run():
+        from ..gateway.auth import get_node_token
+        token = await get_node_token(node_id)
+        if token:
+            console.print(token)
+        else:
+            console.print(f"[red]Node '{node_id}' not found or it has no token "
+                          "(created before v1.24.30): make a new one in /nodes.[/red]")
+    asyncio.run(_with_db(run))
 
 
 @gateway.command(name="list")
 def gateway_list():
-    """List all paired nodes."""
-    asyncio.run(_gateway_list_async())
-
-
-async def _gateway_list_async():
-    from ..db.connection import init_db, close_db
-    from ..gateway.auth import list_nodes, ensure_paired_nodes_table
-
-    from .shared import _get_db_url
-    db_url = _get_db_url()
-    await init_db(db_url)
-    await ensure_paired_nodes_table()
-
-    nodes = await list_nodes()
-    if not nodes:
-        console.print("[dim]No paired nodes.[/dim]")
-    else:
-        console.print(f"[bold]Paired Nodes ({len(nodes)})[/bold]\n")
+    """List all nodes, active and revoked."""
+    async def run():
+        from ..gateway.auth import list_nodes
+        nodes = await list_nodes()
+        if not nodes:
+            console.print("[dim]No nodes.[/dim]")
+            return
+        console.print(f"[bold]Nodes ({len(nodes)})[/bold]\n")
         for n in nodes:
             status = "[green]active[/green]" if n["active"] else "[red]revoked[/red]"
             last_seen = n["last_seen"].strftime("%Y-%m-%d %H:%M") if n["last_seen"] else "never"
@@ -426,29 +429,47 @@ async def _gateway_list_async():
                 f"  last seen: {last_seen}  "
                 f"  id: {n['node_id']}"
             )
-
-    await close_db()
+    asyncio.run(_with_db(run))
 
 
 @gateway.command(name="revoke")
 @click.argument("node_id")
 def gateway_revoke(node_id):
-    """Revoke a node's access."""
-    asyncio.run(_gateway_revoke_async(node_id))
+    """Revoke a node: its token stops working. It stays listed and can be activated again."""
+    async def run():
+        from ..gateway.auth import revoke_node
+        if await revoke_node(node_id):
+            console.print(f"[green]Node '{node_id}' revoked.[/green]")
+        else:
+            console.print(f"[red]Node '{node_id}' not found.[/red]")
+    asyncio.run(_with_db(run))
 
 
-async def _gateway_revoke_async(node_id: str):
-    from ..db.connection import init_db, close_db
-    from ..gateway.auth import revoke_node, ensure_paired_nodes_table
+@gateway.command(name="activate")
+@click.argument("node_id")
+def gateway_activate(node_id):
+    """Activate a revoked node again (same token)."""
+    async def run():
+        from ..gateway.auth import activate_node
+        if await activate_node(node_id):
+            console.print(f"[green]Node '{node_id}' active.[/green]")
+        else:
+            console.print(f"[red]Node '{node_id}' not found.[/red]")
+    asyncio.run(_with_db(run))
 
-    from .shared import _get_db_url
-    db_url = _get_db_url()
-    await init_db(db_url)
-    await ensure_paired_nodes_table()
 
-    if await revoke_node(node_id):
-        console.print(f"[green]Node '{node_id}' revoked.[/green]")
-    else:
-        console.print(f"[red]Node '{node_id}' not found.[/red]")
+@gateway.command(name="delete")
+@click.argument("node_id")
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+def gateway_delete(node_id, yes):
+    """Delete a node for good, with its sessions, messages and memories."""
+    if not yes and not click.confirm(f"Delete '{node_id}' and all its chats and memories?", default=False):
+        return
 
-    await close_db()
+    async def run():
+        from ..gateway.auth import delete_node
+        if await delete_node(node_id):
+            console.print(f"[green]Node '{node_id}' deleted.[/green]")
+        else:
+            console.print(f"[red]Node '{node_id}' not found.[/red]")
+    asyncio.run(_with_db(run))

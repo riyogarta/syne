@@ -51,14 +51,15 @@ def _show_help():
             ("restore", "Restore database from backup file"),
         ],
         "Remote Node": [
-            ("node init", "Pair this machine with a Syne server"),
+            ("node init", "Connect this machine to a Syne server (node token)"),
             ("node cli", "Start remote CLI (connected to server)"),
             ("node start", "Start node daemon service"),
             ("node stop", "Stop node daemon service"),
             ("node restart", "Restart node daemon service"),
             ("node status", "Show node connection & service status"),
-            ("gateway token", "Generate pairing token (run on server)"),
-            ("gateway list", "List paired nodes (run on server)"),
+            ("gateway token", "Create a node and print its token (run on server)"),
+            ("gateway show", "Show a node's token again (run on server)"),
+            ("gateway list", "List nodes, active and revoked (run on server)"),
         ],
     }
 

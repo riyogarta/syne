@@ -14,15 +14,14 @@ def test_existing_pairing_kept_when_new_one_fails(monkeypatch, tmp_path):
                                "display_name": "gcp"}))
     monkeypatch.setattr(C, "NODE_CONFIG_PATH", str(cfg))
 
-    async def fail(url, tok, display_name=""):
-        raise ConnectionError("Invalid or expired pairing token")
-    monkeypatch.setattr(C, "pair_with_server", fail)
+    async def fail(url, tok):
+        raise ConnectionError("Token rejected: Invalid or revoked token")
+    monkeypatch.setattr(C, "setup_with_token", fail)
     from syne.cli import cli
     r = CliRunner().invoke(cli, ["node", "init"], input="wss://new.example.com\nbadtoken\n")
-    assert "paired as 'gcp' with wss://old:8443" in r.output
-    assert "replaced when the new one succeeds" in r.output
-    assert "Re-pair with a different server?" not in r.output
-    assert "Pairing failed" in r.output
+    assert "set up as 'gcp' with wss://old:8443" in r.output
+    assert "replaced when the new token is accepted" in r.output
+    assert "Connection failed" in r.output
     assert json.loads(cfg.read_text())["gateway"] == "wss://old:8443"
 
 
@@ -40,7 +39,7 @@ def test_unpair(monkeypatch, tmp_path):
     r = CliRunner().invoke(cli, ["node", "unpair", "--yes"])
     assert not cfg.exists()
     assert ["systemctl", "--user", "disable", "syne-node"] in ran
-    assert "revoke 'gcp-1'" in r.output
+    assert "'gcp-1' in /nodes" in r.output
 
 
 def test_update_restarts_node_service():
@@ -77,8 +76,8 @@ def test_pairing_hints_follow_the_address():
     assert "port 8443" in proxied and "Origin Certificate" in proxied
     plain = " ".join(H("ws://10.0.0.5:8765", ConnectionRefusedError("refused")))
     assert "port 8765" in plain and "127.0.0.1" in plain
-    token = H("wss://syne.surelden.com", ConnectionError("Pairing failed: Invalid or expired pairing token"))
-    assert len(token) == 1 and "new token" in token[0]
+    token = H("wss://syne.surelden.com", ConnectionError("Token rejected: Invalid or revoked token"))
+    assert len(token) == 1 and "Show token" in token[0]
 
 
 def test_timeout_hint_and_longer_open_timeout():

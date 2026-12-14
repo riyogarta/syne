@@ -30,13 +30,17 @@ __all__ = ["handle_remote_message", "handle_remote_message_for_telegram", "_make
 logger = logging.getLogger("syne.gateway.remote")
 
 
-def _make_chat_id(node_id: str, cwd: str) -> str:
+def _make_chat_id(node_id: str, cwd: str, host: str = "") -> str:
     """Build a per-directory chat ID for node sessions.
 
-    Format: node:<node_id>:<cwd_hash_8chars>
-    Different directories = different sessions (like syne cli).
+    Format: node:<node_id>:<hash_8chars>
+    Different directories = different sessions (like syne cli). Since
+    v1.24.30 several machines may share one node token, so the machine's
+    hostname is part of the hash: the same path on two machines stays two
+    sessions. An empty host keeps the old id.
     """
-    cwd_hash = hashlib.sha256(cwd.encode()).hexdigest()[:8]
+    key = f"{host}\n{cwd}" if host else cwd
+    cwd_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     return f"node:{node_id}:{cwd_hash}"
 
 
@@ -90,7 +94,7 @@ async def handle_remote_message(
     if user.get("access_level") == "blocked":
         await node.send(ResponseChunkMsg(text="⛔ This node is blocked.", done=False))
         return None
-    chat_id = _make_chat_id(node.node_id, cwd)
+    chat_id = _make_chat_id(node.node_id, cwd, getattr(node, "host", ""))
 
     # Look up per-node model override
     node_record = await get_node(node.node_id)

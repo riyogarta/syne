@@ -63,7 +63,7 @@ def test_reaction_reply_only_on_own_message(monkeypatch):
 
 
 def test_node_id_short_enough_for_buttons():
-    src = (ROOT / "syne/gateway/server.py").read_text()
+    src = (ROOT / "syne/gateway/auth.py").read_text()
     assert '[:24] or "node"' in src
     longest = "nodes:revoke_confirm:" + "x" * 24 + "-" + "a" * 8
     assert len(longest.encode()) <= 64
