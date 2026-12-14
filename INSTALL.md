@@ -100,18 +100,19 @@ A remote node is another machine (your laptop, a second server) that Syne can ru
 
 **On the server**, nothing to install: the gateway starts with Syne and listens on `gateway.port` (default **8765**). The node needs to reach that port. Pick one way to connect — a domain is not required, but without one the connection is not encrypted:
 
+- **Cloudflare Tunnel** (recommended: encrypted, no port opened on the server): in Cloudflare Zero Trust → Tunnels, install `cloudflared` on the server and add a public hostname, e.g. `syne.example.com` → service `http://localhost:8765`. The node uses `wss://syne.example.com` (no port). Then run `syne config set gateway.host 127.0.0.1` and `syne restart`: the gateway then answers only through the tunnel, never on the server's public IP. If a certificate file below exists on the server, the gateway speaks TLS itself: use service `https://localhost:8765` with *No TLS Verify* on.
 - **Private network or VPN** (same LAN, Tailscale, WireGuard): `ws://<server-ip>:8765`. Not encrypted, which is fine when nobody else is on that network.
 - **Domain through Cloudflare** (encrypted): point a proxied (orange-cloud) DNS name at the server, put a Cloudflare Origin Certificate at `/etc/ssl/cf-origin.pem` + `/etc/ssl/cf-origin-key.pem`, and set `gateway.port` to a port Cloudflare forwards, such as **8443** (8765 is not one of them). The node uses `wss://syne.example.com:8443`.
 - **Domain with its own certificate** (encrypted, no Cloudflare): a certificate the node trusts, e.g. from Let's Encrypt for your domain, copied to `~/.syne/gateway-cert.pem` + `~/.syne/gateway-key.pem` (full chain + key, readable by Syne's user; copy it again after each renewal). The node uses `wss://syne.example.com:8765`.
 - **Plain IP over the internet**: `ws://<server-ip>:8765` works, but the token, the commands and the files the node handles travel unencrypted. Avoid it.
 
-The node checks the server's certificate like a browser does, so a self-signed certificate is refused. The gateway reads the certificate when Syne starts (`syne restart` after changing it). Open the chosen port on the server's firewall / cloud security group.
+The node checks the server's certificate like a browser does, so a self-signed certificate is refused. The gateway reads the certificate when Syne starts (`syne restart` after changing it). Except with a tunnel, open the chosen port on the server's firewall / cloud security group. `gateway.host` (default `0.0.0.0`, every interface) decides where the gateway listens.
 
 **Get a pairing token** (valid 5 minutes): in Telegram `/nodes` → Generate token, or on the server `syne gateway token <name>`.
 
 **On the node**:
 1. Run the installer and choose `2. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing.
-2. Enter the gateway address (`wss://syne.example.com:8443` through Cloudflare, or `ws://<server-ip>:8765` on a private network) and the token.
+2. Enter the gateway address (`wss://syne.example.com` through a Cloudflare Tunnel, `wss://syne.example.com:8443` through a proxied domain, or `ws://<server-ip>:8765` on a private network) and the token.
 3. The node pairs, the `syne-node` background service is installed and started (systemd user service, starts on boot), and the `syne` command is put in `~/.local/bin`.
 
 **Access**: a new node starts as **public**. To let it use your memories and owner tools, open `/nodes` → the node → `owner` (or `family`). Running tools on *another* node is owner-only.

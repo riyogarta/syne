@@ -53,3 +53,13 @@ def test_install_sh_node_mode():
     # sudo pre-cache and ability deps are server-only
     assert 'if [ "$INSTALL_MODE" = "server" ]; then\n    echo "Installing ability dependencies' in sh
     assert 'systemctl --user restart syne-node' in sh
+
+
+def test_gateway_host_setting():
+    import inspect
+    from syne import main
+    assert "('gateway.host', '\"0.0.0.0\"'" in (ROOT / "syne/db/schema.sql").read_text()
+    src = inspect.getsource(main.run)
+    assert 'get_config("gateway.host", "0.0.0.0")' in src
+    assert "Gateway(agent, host=gw_host" in src
+    assert "wss://syne.example.com        Cloudflare Tunnel" in (ROOT / "syne/cli/cmd_node.py").read_text()

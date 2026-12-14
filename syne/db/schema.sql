@@ -1011,7 +1011,8 @@ INSERT INTO config (key, value, description) VALUES (
 
 -- Gateway config (remote node support)
 INSERT INTO config (key, value, description) VALUES
-    ('gateway.port', '8765', 'Gateway WebSocket server port')
+    ('gateway.port', '8765', 'Gateway WebSocket server port'),
+    ('gateway.host', '"0.0.0.0"', 'Address the gateway listens on. "0.0.0.0" = every interface (nodes connect to the server IP directly). "127.0.0.1" = this server only: use it with a Cloudflare Tunnel (or another reverse proxy on the same server), so the unencrypted port cannot be reached from outside. Read at start: syne restart after a change.')
 ON CONFLICT (key) DO NOTHING;
 
 -- Gateway tables (remote node pairing)

@@ -312,10 +312,12 @@ async def run():
             from .gateway.server import Gateway, DEFAULT_PORT
             from .db.models import get_config
             gw_port = await get_config("gateway.port", DEFAULT_PORT)
-            gateway = Gateway(agent, port=int(gw_port))
+            # v1.24.25: 127.0.0.1 behind a Cloudflare Tunnel / reverse proxy.
+            gw_host = str(await get_config("gateway.host", "0.0.0.0") or "0.0.0.0").strip() or "0.0.0.0"
+            gateway = Gateway(agent, host=gw_host, port=int(gw_port))
             await gateway.start()
             agent.gateway = gateway
-            logger.info(f"Gateway active on port {gw_port}.")
+            logger.info(f"Gateway active on {gw_host}:{gw_port}.")
         except ImportError:
             logger.debug("Gateway module not available.")
         except Exception as e:

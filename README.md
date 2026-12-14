@@ -395,7 +395,7 @@ Syne can run on multiple machines. A **remote node** connects to a Syne server v
 
 ### Setup
 
-On the server: nothing to install. The gateway starts with Syne on port 8765 (`gateway.port`). No domain is required: on a private network or VPN the node uses `ws://<server-ip>:8765` (not encrypted). For an encrypted `wss://` connection over the internet, use a domain through Cloudflare with an Origin Certificate and `gateway.port` 8443 — see [INSTALL.md](INSTALL.md#remote-node).
+On the server: nothing to install. The gateway starts with Syne on port 8765 (`gateway.port`). No domain is required: on a private network or VPN the node uses `ws://<server-ip>:8765` (not encrypted). For an encrypted `wss://` connection over the internet, use a Cloudflare Tunnel to `http://localhost:8765` with `gateway.host` set to `127.0.0.1` (recommended), or a proxied domain with an Origin Certificate and `gateway.port` 8443 — see [INSTALL.md](INSTALL.md#remote-node).
 
 On the remote machine:
 ```bash

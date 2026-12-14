@@ -37,7 +37,8 @@ async def _node_init_async():
     console.print("[dim]  • a pairing token (5 min): Telegram /nodes → Generate token,[/dim]")
     console.print("[dim]    or on the server: syne gateway token <name>[/dim]")
     console.print("[dim]  • the gateway address, one of:[/dim]")
-    console.print("[dim]      wss://syne.example.com:8443   domain through Cloudflare (gateway.port 8443)[/dim]")
+    console.print("[dim]      wss://syne.example.com        Cloudflare Tunnel (recommended)[/dim]")
+    console.print("[dim]      wss://syne.example.com:8443   domain proxied by Cloudflare (gateway.port 8443)[/dim]")
     console.print("[dim]      ws://<server-ip>:8765         private network / VPN (not encrypted)[/dim]\n")
     gateway_url = click.prompt("Gateway URL")
     pairing_token = click.prompt("Pairing token")
@@ -49,7 +50,7 @@ async def _node_init_async():
     if gateway_url.startswith("ws://"):
         console.print("[yellow]WARNING: ws:// is not encrypted: the token, the commands and the files[/yellow]")
         console.print("[yellow]this node handles can be read on the way. Fine on a private network or VPN;[/yellow]")
-        console.print("[yellow]over the internet use wss:// (a domain through Cloudflare).[/yellow]")
+        console.print("[yellow]over the internet use wss:// (e.g. a Cloudflare Tunnel).[/yellow]")
         if not click.confirm("Continue anyway?", default=False):
             return
 
