@@ -617,7 +617,7 @@ async def setup():
     from syne.db.connection import get_connection
     async with get_connection() as conn:
         row = await conn.fetchrow(
-            "SELECT platform_id FROM users WHERE access_level = 'owner' AND platform = 'telegram' LIMIT 1"
+            "SELECT platform_id FROM users WHERE access_level = 'owner' AND platform = 'telegram' ORDER BY id LIMIT 1"
         )
     created_by = int(row["platform_id"]) if row else None
 

@@ -1388,7 +1388,7 @@ class TelegramChannel(WebSearchMenuMixin):
         from ..db.connection import get_connection
         async with get_connection() as conn:
             owner_row = await conn.fetchrow(
-                "SELECT platform_id FROM users WHERE platform = 'telegram' AND access_level = 'owner' LIMIT 1"
+                "SELECT platform_id FROM users WHERE platform = 'telegram' AND access_level = 'owner' ORDER BY id LIMIT 1"
             )
         
         if not owner_row:
@@ -1499,7 +1499,7 @@ class TelegramChannel(WebSearchMenuMixin):
             from ..db.connection import get_connection
             async with get_connection() as conn:
                 owner_row = await conn.fetchrow(
-                    "SELECT platform_id FROM users WHERE platform = 'telegram' AND access_level = 'owner' LIMIT 1"
+                    "SELECT platform_id FROM users WHERE platform = 'telegram' AND access_level = 'owner' ORDER BY id LIMIT 1"
                 )
             
             if not owner_row:

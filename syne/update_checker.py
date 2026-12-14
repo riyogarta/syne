@@ -223,7 +223,7 @@ async def update_check_loop(send_dm) -> None:
             async with get_connection() as conn:
                 row = await conn.fetchrow(
                     "SELECT platform_id FROM users "
-                    "WHERE access_level = 'owner' AND platform = 'telegram' LIMIT 1"
+                    "WHERE access_level = 'owner' AND platform = 'telegram' ORDER BY id LIMIT 1"
                 )
             if row and row["platform_id"]:
                 await send_dm(int(row["platform_id"]), message)

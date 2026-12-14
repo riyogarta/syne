@@ -118,7 +118,7 @@ async def _scheduler_callback(
         from .db.connection import get_connection
         async with get_connection() as conn:
             owner_row = await conn.fetchrow(
-                "SELECT platform_id FROM users WHERE access_level = 'owner' AND platform = 'telegram' LIMIT 1"
+                "SELECT platform_id FROM users WHERE access_level = 'owner' AND platform = 'telegram' ORDER BY id LIMIT 1"
             )
         if owner_row and owner_row["platform_id"]:
             chat_id = int(owner_row["platform_id"])
