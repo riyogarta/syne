@@ -63,7 +63,15 @@ if [ -f "pyproject.toml" ] && grep -q "syne" pyproject.toml 2>/dev/null; then
     echo "Using current directory: $SYNE_DIR"
 else
     if [ -d "$SYNE_DIR" ] && [ -f "$SYNE_DIR/pyproject.toml" ]; then
-        echo "Syne already cloned at $SYNE_DIR"
+        # Bring an earlier clone up to date (v1.24.29): without this a re-run
+        # installed whatever version was cloned the first time.
+        echo "Syne already cloned at $SYNE_DIR — updating..."
+        if git -C "$SYNE_DIR" pull --ff-only -q; then
+            echo "✓ Updated to $(git -C "$SYNE_DIR" log -1 --format=%h)"
+        else
+            echo "⚠ Could not update $SYNE_DIR (local changes or no network)."
+            echo "  Continuing with the version already there."
+        fi
     else
         echo "Cloning Syne..."
         git clone "$REPO_URL" "$SYNE_DIR"

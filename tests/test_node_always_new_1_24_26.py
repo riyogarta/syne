@@ -86,3 +86,8 @@ def test_timeout_hint_and_longer_open_timeout():
     h = H("wss://syne.surelden.com", TimeoutError("timed out during opening handshake"))
     assert "timed out" in h[0] and "try again" in h[0]
     assert "open_timeout=15" not in (ROOT / "syne/node/client.py").read_text()
+
+
+def test_installer_updates_existing_clone():
+    sh = (ROOT / "install.sh").read_text()
+    assert 'git -C "$SYNE_DIR" pull --ff-only -q' in sh
