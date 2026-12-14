@@ -2316,6 +2316,26 @@ class Conversation:
         tool_schemas = self.tools.to_openai_schema(effective_access_level)
         if self.abilities:
             tool_schemas = tool_schemas + self.abilities.to_openai_schema(effective_access_level)
+
+        # Node session: the node's own tools run on that machine, not on the
+        # server, so every non-blocked level gets them (v1.24.21). Server-side
+        # tools keep following the level. New list: the registry caches it.
+        if effective_access_level != "blocked" and self._get_node_connection():
+            _have = {s["function"]["name"] for s in tool_schemas}
+            _extra = []
+            for _tn in sorted(_NODE_TOOLS):
+                _t = self.tools.get(_tn)
+                if _t and _t.enabled and not _t.hidden and _tn not in _have:
+                    _extra.append({
+                        "type": "function",
+                        "function": {
+                            "name": _t.name,
+                            "description": _t.description,
+                            "parameters": _t.parameters,
+                        },
+                    })
+            if _extra:
+                tool_schemas = tool_schemas + _extra
         
         # Additional filter: remove owner-only tools entirely in group context
         if self.is_group and should_filter_tools_for_group(self.is_group):
@@ -3494,6 +3514,18 @@ class Conversation:
                 if _shell_dry:
                     target_node_id = ""
                 if target_node_id:
+                    # Running tools on ANOTHER machine is owner-only (v1.24.21);
+                    # a node session may still name its own node.
+                    _cur = self._get_node_connection()
+                    _lvl = self.user.get("access_level", "public")
+                    if self._inb() and self._inb().sender_access:
+                        _lvl = self._inb().sender_access
+                    if _lvl != "owner" and not (
+                            _cur and getattr(_cur, "node_id", "") == target_node_id):
+                        return ToolResult(
+                            "Error: only the owner may run tools on another node.",
+                            ok=False, error_type="permission",
+                        )
                     node_conn = self._get_node_connection(target_node_id)
                     if not node_conn:
                         return ToolResult(

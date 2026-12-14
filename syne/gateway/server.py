@@ -355,9 +355,15 @@ class Gateway:
         except Exception as e:
             logger.error(f"Chat error for node {node.node_id}: {e}", exc_info=True)
             from ..communication.errors import classify_error
-            # Paired nodes always run as an owner user
-            # (conversation_remote._get_node_user forces access_level="owner").
-            await node.send(ErrorMsg(message=classify_error(e, access_level="owner"), code="chat_error"))
+            # The node's own users row decides its level (v1.24.21).
+            _lvl = "public"
+            try:
+                from ..db.models import get_user as _get_user
+                _row = await _get_user("node", f"node:{node.node_id}")
+                _lvl = (_row or {}).get("access_level", "public")
+            except Exception:
+                pass
+            await node.send(ErrorMsg(message=classify_error(e, access_level=_lvl), code="chat_error"))
 
     async def _handle_slash_command(self, node: NodeConnection, cmd: str, cwd: str) -> bool:
         """Handle slash commands from the node. Returns True if handled."""

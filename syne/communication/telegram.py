@@ -6440,6 +6440,9 @@ Or just send me a message!"""
         last_seen = node["last_seen"]
         created = node["created_at"]
         node_model = node.get("model", "")
+        from ..db.models import get_user as _get_user
+        _node_user = await _get_user("node", f"node:{node_id}")
+        access = (_node_user or {}).get("access_level", "public")
 
         online = False
         if self.agent.gateway:
@@ -6467,10 +6470,17 @@ Or just send me a message!"""
             f"Model: {model_label}\n"
             f"Node ID: <code>{node_id}</code>\n"
             f"Last seen: {last_seen_str}\n"
-            f"Paired: {created_str}"
+            f"Paired: {created_str}\n"
+            f"Access: <b>{access}</b>"
         )
 
         buttons = []
+        level_row = []
+        for lvl in ("owner", "family", "public"):
+            check = " ✓" if lvl == access else ""
+            level_row.append(InlineKeyboardButton(
+                f"{lvl}{check}", callback_data=f"nodes:setlvl:{lvl}:{node_id}"))
+        buttons.append(level_row)
         if online:
             buttons.append([InlineKeyboardButton("🔗 Remote", callback_data=f"nodes:remote:{node_id}")])
         buttons.extend([
@@ -6552,6 +6562,32 @@ Or just send me a message!"""
             else:
                 await query.answer("Failed to revoke", show_alert=True)
             await self._nodes_menu_main(query)
+
+        elif action == "setlvl" and len(parts) >= 4:
+            # Level is placed before node_id: node_id may contain colons.
+            lvl = parts[2]
+            node_id = ":".join(parts[3:])
+            from ..db.models import create_user, get_user as _get_user, update_user
+            caller = await _get_user("telegram", str(query.from_user.id))
+            if not caller or caller.get("access_level") != "owner":
+                await query.answer("Only the owner can change node access.", show_alert=True)
+                return
+            if lvl not in ("owner", "family", "public"):
+                await query.answer("Invalid level", show_alert=True)
+                return
+            from ..gateway.auth import get_node
+            node = await get_node(node_id)
+            if not node:
+                await query.edit_message_text("Node not found.")
+                return
+            pid = f"node:{node_id}"
+            if await _get_user("node", pid):
+                await update_user("node", pid, access_level=lvl)
+            else:
+                await create_user(node["display_name"], "node", pid,
+                                  node["display_name"], lvl)
+            await query.answer(f"Access: {lvl}")
+            await self._nodes_menu_detail(query, node_id)
 
         elif action == "model_list" and len(parts) >= 3:
             node_id = ":".join(parts[2:])

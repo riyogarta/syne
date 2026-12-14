@@ -14,7 +14,7 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING
 
-from ..db.models import get_or_create_user
+from ..db.models import create_user, get_user
 from .auth import get_node
 from ..communication.inbound import InboundContext
 from ..llm.provider import StreamCallbacks
@@ -41,23 +41,25 @@ def _make_chat_id(node_id: str, cwd: str) -> str:
 
 
 async def _get_node_user(node_id: str, display_name: str) -> dict:
-    """Get or create the user record for a remote node. Always owner access."""
-    user = await get_or_create_user(
+    """Get or create the user record for a remote node.
+
+    A node is its own user, like a WhatsApp or Discord account (v1.24.21).
+    A new node starts as public; the owner sets its level from /nodes. The
+    level is read from the database on every message and never forced.
+    get_or_create_user is not used: its first-owner heuristics must not
+    promote a node.
+    """
+    platform_id = f"node:{node_id}"
+    user = await get_user("node", platform_id)
+    if user:
+        return user
+    return await create_user(
         name=display_name,
         platform="node",
-        platform_id=f"node:{node_id}",
+        platform_id=platform_id,
         display_name=display_name,
-        is_dm=True,
+        access_level="public",
     )
-
-    # Ensure node user has owner access
-    if user.get("access_level") != "owner":
-        from ..db.models import update_user
-        await update_user("node", f"node:{node_id}", access_level="owner")
-        user = dict(user)
-        user["access_level"] = "owner"
-
-    return user
 
 
 async def handle_remote_message(
@@ -85,6 +87,9 @@ async def handle_remote_message(
         return "Agent not ready — conversation manager not initialized."
 
     user = await _get_node_user(node.node_id, node.display_name)
+    if user.get("access_level") == "blocked":
+        await node.send(ResponseChunkMsg(text="⛔ This node is blocked.", done=False))
+        return None
     chat_id = _make_chat_id(node.node_id, cwd)
 
     # Look up per-node model override
@@ -190,6 +195,8 @@ async def handle_remote_message_for_telegram(
         return "Agent not ready — conversation manager not initialized."
 
     user = await _get_node_user(node.node_id, node.display_name)
+    if user.get("access_level") == "blocked":
+        return "⛔ This node is blocked."
     chat_id = _make_tg_chat_id(node.node_id)
 
     # Per-node model override
