@@ -67,3 +67,22 @@ def test_three_choices_installer_and_wizard(monkeypatch):
     assert "Install type" not in r.output
     # the docker-group re-run keeps the choice
     assert "_SYNE_INSTALL_MODE=restore" in H._docker_rerun_cmd()
+
+
+def test_pairing_hints_follow_the_address():
+    from syne.cli.cmd_node import _pairing_hints as H
+    tunnel = " ".join(H("wss://syne.surelden.com", OSError("timed out")))
+    assert "Cloudflare Tunnel" in tunnel and "ws://" not in tunnel and "8765 must be open" not in tunnel
+    proxied = " ".join(H("wss://syne.example.com:8443", OSError("x")))
+    assert "port 8443" in proxied and "Origin Certificate" in proxied
+    plain = " ".join(H("ws://10.0.0.5:8765", ConnectionRefusedError("refused")))
+    assert "port 8765" in plain and "127.0.0.1" in plain
+    token = H("wss://syne.surelden.com", ConnectionError("Pairing failed: Invalid or expired pairing token"))
+    assert len(token) == 1 and "new token" in token[0]
+
+
+def test_timeout_hint_and_longer_open_timeout():
+    from syne.cli.cmd_node import _pairing_hints as H
+    h = H("wss://syne.surelden.com", TimeoutError("timed out during opening handshake"))
+    assert "timed out" in h[0] and "try again" in h[0]
+    assert "open_timeout=15" not in (ROOT / "syne/node/client.py").read_text()

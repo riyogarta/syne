@@ -73,14 +73,42 @@ async def _node_init_async():
 
         console.print(f"\nThe node daemon is running in the background.")
         console.print(f"You can also use [bold]syne node cli[/bold] for interactive chat.")
-    except ConnectionError as e:
-        console.print(f"\n[red]Pairing failed: {e}[/red]")
-        console.print("[dim]Check that the gateway is running and the token hasn't expired.[/dim]")
-        console.print("[dim]A server without a TLS certificate needs ws:// (not wss://); "
-                      "the port (default 8765) must be open on its firewall.[/dim]")
     except Exception as e:
         console.print(f"\n[red]Pairing failed: {e}[/red]")
-        console.print("[dim]A server without a TLS certificate needs ws:// (not wss://).[/dim]")
+        for line in _pairing_hints(gateway_url, e):
+            console.print(f"[dim]{line}[/dim]")
+
+
+def _pairing_hints(gateway_url: str, err: Exception) -> list[str]:
+    """What to check after a failed pairing, for the address actually used
+    (v1.24.28: a Cloudflare Tunnel user was told to use ws:// and open 8765)."""
+    from urllib.parse import urlparse
+
+    msg = str(err)
+    # The gateway answered: the connection is fine, the token is not.
+    if msg.startswith(("Pairing failed:", "Unexpected response")):
+        return ["The server answered, so the address works. Get a new token "
+                "(valid 5 minutes): Telegram /nodes → Generate token, or syne gateway token <name>."]
+    u = urlparse(gateway_url)
+    hints = []
+    if "timed out" in msg.lower():
+        hints.append("The connection timed out. A slow or flaky DNS / network on this machine "
+                     "is a common cause: try again (a new token if 5 minutes have passed).")
+    hints.append("Check that Syne is running on the server (syne status) and the token is less than 5 minutes old.")
+    if u.scheme == "wss" and u.port in (None, 443):
+        hints.append("Cloudflare Tunnel: the tunnel's public hostname must point to http://localhost:8765 "
+                     "(https://localhost:8765 with No TLS Verify when the server has a certificate file), "
+                     "and cloudflared must be running on the server.")
+    elif u.scheme == "wss":
+        hints.append(f"wss:// on port {u.port}: the server needs a certificate this machine trusts "
+                     "(a domain proxied by Cloudflare: Origin Certificate and gateway.port set to a Cloudflare "
+                     "port such as 8443; or your own certificate in ~/.syne/gateway-cert.pem). "
+                     "The port must be open on the server's firewall.")
+    else:
+        hints.append(f"ws:// on port {u.port or 80}: the port must be open on the server's firewall, "
+                     "gateway.host must not be 127.0.0.1, and the server must have no certificate file "
+                     "(with one, the gateway only speaks wss://).")
+    return hints
 
 
 @node.command(name="cli")

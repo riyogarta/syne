@@ -42,7 +42,6 @@ def test_manual_init_still_asks(monkeypatch):
 def test_pairing_text_and_service_restart():
     src = (ROOT / "syne/cli/cmd_node.py").read_text()
     assert "Telegram /nodes → Generate token" in src
-    assert "needs ws:// (not wss://)" in src
     assert '["systemctl", "--user", "restart", "syne-node"]' in (ROOT / "syne/cli/helpers.py").read_text()
 
 
