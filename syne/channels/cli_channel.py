@@ -103,6 +103,75 @@ def _term_height() -> int:
     return shutil.get_terminal_size((80, 24)).lines
 
 
+# Keys typed while the cursor position was asked for (v1.24.55): kept
+# here and read before the terminal.
+_typeahead = b""
+
+
+def _in_ready(fd: int, timeout: float) -> bool:
+    return bool(_typeahead) or bool(select.select([fd], [], [], timeout)[0])
+
+
+def _in_read(fd: int, n: int) -> bytes:
+    global _typeahead
+    if _typeahead:
+        data, _typeahead = _typeahead[:n], _typeahead[n:]
+        return data
+    return os.read(fd, n)
+
+
+# Where the conversation goes on (v1.24.55): the row the cursor was on
+# when output last stopped. Output used to always continue at the bottom
+# of the area, so a fresh screen was filled from the bottom and its empty
+# top rows, and the rows freed by command hints, ended up as blank stretches
+# in the terminal's scrollback. None: unknown (the terminal did not answer),
+# the bottom is used as before.
+_out_row = None
+
+
+def _cursor_row() -> int | None:
+    """Ask the terminal where the cursor is (ESC[6n); None without an answer.
+    Only from the main thread while no key reader runs."""
+    global _typeahead
+    try:
+        fd = sys.stdin.fileno()
+        if not os.isatty(fd) or not sys.stdout.isatty():
+            return None
+        old = termios.tcgetattr(fd)
+    except Exception:
+        return None
+    try:
+        tty.setcbreak(fd)   # no echo, no line buffering, Ctrl+C still works
+        _write("\033[6n")
+        data = b""
+        deadline = time.time() + 0.3
+        while time.time() < deadline:
+            if not select.select([fd], [], [], max(0.0, deadline - time.time()))[0]:
+                break
+            data += os.read(fd, 64)
+            m = re.search(rb"\x1b\[(\d+);(\d+)R", data)
+            if m:
+                _typeahead += data[:m.start()] + data[m.end():]
+                return int(m.group(1))
+        _typeahead += data
+        return None
+    except Exception:
+        return None
+    finally:
+        try:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        except Exception:
+            pass
+
+
+def _note_output_row() -> None:
+    """Remember where the conversation goes on, when the cursor is in it."""
+    global _out_row
+    r = _cursor_row()
+    if r is not None and r <= _sr_end:
+        _out_row = r
+
+
 def _setup_screen():
     """Clear screen and set up scroll region with fixed prompt at bottom."""
     global _term_rows, _term_cols, _sr_end, _sep_row, _input_row
@@ -111,9 +180,13 @@ def _setup_screen():
     _sr_end = _term_rows - 2     # scroll region: rows 1.._sr_end
     _sep_row = _term_rows - 1    # separator line
     _input_row = _term_rows      # prompt "> " line
-    _write("\033[2J\033[H")                  # clear screen + home
+    global _out_row
+    _write("\033[?25l\033[2J\033[H")        # hide cursor, clear screen + home
     _write(f"\033[1;{_sr_end}r")             # set scroll region
-    _write(f"\033[{_sr_end};1H")             # cursor at bottom of scroll region
+    # Fill from the top like a terminal (v1.24.55); before, from the bottom,
+    # and the empty rows above went into the scrollback.
+    _write("\033[1;1H")
+    _out_row = 1
 
 
 def _set_region_bottom(new_end: int) -> None:
@@ -122,9 +195,24 @@ def _set_region_bottom(new_end: int) -> None:
     lines) the text scrolls up first instead of being drawn over; when it
     shrinks the text scrolls back down, so no blank band is left between
     the last message and the prompt."""
-    global _sr_end
+    global _sr_end, _out_row
     old = _sr_end
     if new_end == old:
+        return
+    if _out_row is not None:
+        # v1.24.55: the text moves up only as far as needed to keep the
+        # last line above the prompt, and never back down (that left empty
+        # rows at the top, which later went into the scrollback as blank
+        # stretches); the rows freed below it are filled by the next output.
+        if new_end < old and _out_row > new_end:
+            d = _out_row - new_end
+            _write(f"\0337\033[1;{old}r\033[{old};1H" + "\n" * d + f"\033[1;{new_end}r\0338")
+            _out_row -= d
+        else:
+            # rows given back to the conversation still show the hints
+            clear = "".join(f"\033[{r};1H\033[2K" for r in range(old + 1, new_end + 1))
+            _write(f"\0337{clear}\033[1;{new_end}r\0338")
+        _sr_end = new_end
         return
     if new_end < old:
         d = old - new_end
@@ -151,6 +239,7 @@ def _draw_prompt(buf="", cursor_col=0, status_left="", status_right="", buf_line
     """
     global _sr_end, _sep_row, _input_row, _footer_left, _footer_right
 
+    _note_output_row()
     if status_left or status_right:
         _footer_left = status_left
         _footer_right = status_right
@@ -216,6 +305,7 @@ def _draw_prompt(buf="", cursor_col=0, status_left="", status_right="", buf_line
 
 def _move_to_input(buf="", cursor_col=0):
     """Move cursor to the input line for typing."""
+    _note_output_row()
     _write(f"\033[{_input_row};{cursor_col + 3}H")
 
 
@@ -867,9 +957,9 @@ def _read_paste(fd: int) -> str:
     """Read pasted bytes up to the end marker; newlines are kept as text."""
     data = b""
     while _PASTE_END not in data:
-        if not select.select([fd], [], [], 2.0)[0]:
+        if not _in_ready(fd, 2.0):
             break  # end marker never came: keep what arrived
-        chunk = os.read(fd, 4096)
+        chunk = _in_read(fd, 4096)
         if not chunk:
             break
         data += chunk
@@ -1004,17 +1094,17 @@ def _paste_paths_as_mentions(text: str) -> str:
 
 def _read_key(fd: int) -> tuple[str, str]:
     """Read one key press from raw fd. Returns (key_name, char_data)."""
-    ch = os.read(fd, 1)
+    ch = _in_read(fd, 1)
     if not ch:
         return ("eof", "")
     b = ch[0]
 
     if b == 0x1b:  # ESC — start of escape sequence
         # Check for more bytes (timeout 50ms)
-        if select.select([fd], [], [], 0.05)[0]:
+        if _in_ready(fd, 0.05):
             seq = ch
-            while select.select([fd], [], [], 0.01)[0]:
-                seq += os.read(fd, 1)
+            while _in_ready(fd, 0.01):
+                seq += _in_read(fd, 1)
                 if seq == _PASTE_START:
                     return ("paste", _paste_paths_as_mentions(_read_paste(fd)))
             s = seq.decode("utf-8", errors="ignore")
@@ -1063,7 +1153,7 @@ def _read_key(fd: int) -> tuple[str, str]:
     # Multi-byte UTF-8
     if b >= 0x80:
         needed = 1 if b < 0xe0 else (2 if b < 0xf0 else 3)
-        more = os.read(fd, needed)
+        more = _in_read(fd, needed)
         return ("char", (ch + more).decode("utf-8", errors="ignore"))
 
     if b >= 0x20:
@@ -1295,7 +1385,7 @@ def _reset_editor_to_single():
     # Clear any extra rows that were part of the multiline editor
     for row in range(_input_row + 1, h + 1):
         _write(f"\033[{row};1H\033[2K")
-    _write(f"\033[{_sr_end};1H")
+    _to_output()
 
 
 def _blocking_read_line(history: list[str]) -> str | None:
@@ -1327,7 +1417,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     # Ctrl+V did nothing: say why, once (v1.24.51)
                     globals()["_clip_hint_shown"] = True
                     termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-                    _write(f"\0337\033[{_sr_end};1H\n  {_DIM_YELLOW}Ctrl+V needs a clipboard tool: "
+                    _write(f"\0337\033[{_sr_end if _out_row is None else min(_out_row, _sr_end)};1H\n  {_DIM_YELLOW}Ctrl+V needs a clipboard tool: "
                            f"sudo apt install {pkg}{_RESET}\n\0338")
                     _redraw_input(buf, cursor)
                     tty.setraw(fd)
@@ -1986,9 +2076,10 @@ def _render_history(rows: list, total: int, history: list) -> None:
 
 
 def _to_output() -> None:
-    """Put the cursor at the bottom of the conversation area, where the next
-    line of output is written (and scrolls the area up)."""
-    _write(f"\033[{_sr_end};1H")
+    """Put the cursor where the conversation goes on: the row noted when
+    output last stopped (v1.24.55), else the bottom of the area."""
+    row = _sr_end if _out_row is None else min(_out_row, _sr_end)
+    _write(f"\033[{row};1H")
 
 
 async def _run_step(label: str, *cmd, cwd: str = None, timeout: int = 600) -> tuple[bool, str]:
@@ -2175,6 +2266,10 @@ async def _node_cli_token(node_client, listen_task, loop):
 
 async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, node_client=None):
     remote_mode = node_client is not None
+    # The cursor stays hidden across a self-restart (v1.24.55); whatever
+    # ends this process normally shows it again.
+    import atexit
+    atexit.register(lambda: sys.stdout.isatty() and _write("\033[?25h"))
     if remote_mode:
         _SLASH_COMMANDS[:] = _REMOTE_SLASH_COMMANDS
         global _remote_cli
@@ -2489,7 +2584,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     break
                 _last_ctrl_c = now
                 # Show warning in scroll region
-                _write(f"\033[{_sr_end};1H\033[2K")
+                _to_output()
+                _write("\033[2K")
                 _write(f"  {_DIM}Press Ctrl+C again to exit.{_RESET}")
                 _draw_prompt()
                 continue
@@ -2507,7 +2603,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _history.append(user_input)
 
             # Echo user message in scroll region (Pi style: subtle bg #343541)
-            _write(f"\033[{_sr_end};1H\033[2K")
+            _to_output()
+            _write("\033[2K")
             _bg_user = "\033[48;2;52;53;65m"
             _bg_off = "\033[49m"
             _user_lines = user_input.split("\n")
@@ -2518,8 +2615,9 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _mark_answer_block()
             globals()["_after_echo"] = True
 
-            # Clear input line
-            _write(f"\033[{_input_row};1H\033[2K> ")
+            # Clear input line (the cursor comes back to the output, which
+            # may not reach the bottom yet: v1.24.55)
+            _write(f"\0337\033[{_input_row};1H\033[2K> \0338")
             # Everything that follows (answers, tool boxes, command output)
             # goes to the conversation area, not onto the "> " line the
             # cursor was just left on. The old scroll-region spinner moved
@@ -2822,8 +2920,10 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
     finally:
         _stop_spinner()
         _stop_busy(redraw=False)
-        # Reset scroll region and clean up; the cursor shows again
-        _write("\033[?25h\033[r")  # reset scroll region to full screen
+        # Reset scroll region and clean up; the cursor shows again, except
+        # when the CLI restarts itself (v1.24.55: it flashed until the new
+        # one was ready)
+        _write(("" if restart_cli else "\033[?25h") + "\033[r")
         _write(f"\033[{_term_rows};1H\n")  # move to bottom
         if not restart_cli:
             _write(f"  {_DIM}Goodbye!{_RESET}\n")
@@ -2838,7 +2938,11 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             # lives on the server (per folder and machine), so the
             # conversation continues.
             _bin = _syne_bin()
-            os.execv(_bin, [_bin, "node", "cli"] + (["--debug"] if debug else []))
+            try:
+                os.execv(_bin, [_bin, "node", "cli"] + (["--debug"] if debug else []))
+            except OSError:
+                _write("\033[?25h")
+                raise
 
 
 async def _cli_status_callback(session_id: int, message: str):

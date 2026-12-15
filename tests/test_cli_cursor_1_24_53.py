@@ -31,7 +31,7 @@ def test_cursor_shown_while_typing_hidden_after_enter(monkeypatch):
 
 def test_cursor_back_on_exit_and_input_prompts():
     src = inspect.getsource(C.run_cli)
-    assert '_write("\\033[?25h\\033[r")' in src
+    assert '_write(("" if restart_cli else "\\033[?25h") + "\\033[r")' in src
     assert "(y/a/n): \\033[?25h" in src
 
 
