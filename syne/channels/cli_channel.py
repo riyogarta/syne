@@ -34,6 +34,7 @@ _DIM_GREEN = "\033[2;32m"
 _DIM_RED = "\033[2;31m"
 _DIM_YELLOW = "\033[2;33m"
 _DIM_CYAN = "\033[2;36m"
+_CODE = "\033[38;5;80m"   # code in answers: light cyan (dim cyan read as dark green, v1.24.56)
 # Pi dark theme tool backgrounds
 _BG_TOOL_PENDING = "\033[48;2;40;40;50m"   # #282832
 _BG_TOOL_SUCCESS = "\033[48;2;40;50;40m"   # #283228
@@ -491,20 +492,47 @@ class _MarkdownStream:
         self._list_depth = 0
         self._in_list = False
         self._last_was_blank = False
+        self._blank_pending = False
 
+    # Blank lines are held back until text follows (v1.24.56): whitespace
+    # the model sends between tool calls, blank lines at the start or end
+    # of an answer and runs of them showed as big empty stretches.
     def feed(self, chunk: str) -> None:
         self._buf += chunk
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
+            if not line.strip() and not self._in_code_block:
+                if not _answer_mark_pending:
+                    self._blank_pending = True
+                self._emit_line(line)        # list state only, writes nothing
+                continue
+            self._put_pending_blank()
             self._emit_line(line)
             _write("\n")
 
+    def _put_pending_blank(self) -> None:
+        if self._blank_pending:
+            _write("\n")
+            self._blank_pending = False
+
     def flush(self) -> None:
-        if self._buf:
+        if self._buf.strip():
+            self._put_pending_blank()
             self._emit_line(self._buf)
-            self._buf = ""
+        self._buf = ""
+
+    def end_line(self) -> None:
+        """Before a tool box: end a line still being written, drop held
+        blank lines; the cursor is then at the start of an empty line."""
+        if self._buf.strip():
+            self._put_pending_blank()
+            self._emit_line(self._buf)
+            _write("\n")
+        self._buf = ""
+        self._blank_pending = False
 
     def reset(self) -> None:
+        self._blank_pending = False
         self._buf = ""
         self._in_code_block = False
         self._list_depth = 0
@@ -514,7 +542,7 @@ class _MarkdownStream:
     def _style_inline(self, text: str) -> str:
         """Apply inline markdown styling (bold, code, italic)."""
         text = _MD_BOLD.sub(f'{_BOLD}\\1{_RESET}', text)
-        text = _MD_CODE.sub(f'{_DIM_CYAN}\\1{_RESET}', text)
+        text = _MD_CODE.sub(f'{_CODE}\\1{_RESET}', text)
         text = _MD_ITALIC.sub(f'{_ITALIC}\\1{_RESET}', text)
         return text
 
@@ -538,7 +566,7 @@ class _MarkdownStream:
                     _write(f"{_lead(_BASE_INDENT)}{_DIM}[{lang}]{_RESET}")
             return
         if self._in_code_block:
-            _write(f"{_lead(_BASE_INDENT)}{_DIM_CYAN}{line}{_RESET}")
+            _write(f"{_lead(_BASE_INDENT)}{_CODE}{line}{_RESET}")
             return
 
         # Headings
@@ -1423,7 +1451,12 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     tty.setraw(fd)
                 continue
 
-            if key == "enter" and (folders := _cd_choices(buf, cursor)):
+            # A message called back with Up is sent as it is and the arrows
+            # go on through the history, also when it looks like "/cd x",
+            # "/c" or "@word" (v1.24.56: the suggestion lists took over).
+            browsing = hist_idx >= 0 and hist_idx < len(history) and buf == history[hist_idx]
+
+            if key == "enter" and not browsing and (folders := _cd_choices(buf, cursor)):
                 # "/cd": Enter goes into the chosen folder's name while one
                 # was picked with the arrows, nothing is typed yet, or what
                 # is typed is not a folder; otherwise it runs (v1.24.53)
@@ -1436,7 +1469,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     tty.setraw(fd)
                     continue
 
-            if key == "enter" and (paths := _mention_choices(buf, cursor)):
+            if key == "enter" and not browsing and (paths := _mention_choices(buf, cursor)):
                 # Enter takes the chosen file suggestion (v1.24.51)
                 buf = _insert_mention(buf, paths[min(_hint_sel, len(paths) - 1)])
                 cursor = len(buf)
@@ -1446,7 +1479,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 continue
 
             if key == "enter":
-                hints = _slash_hints(buf)
+                hints = [] if browsing else _slash_hints(buf)
                 if len(hints) > 1 or (hints and hints[0] != buf):
                     # Enter takes the chosen command (v1.24.50); one that
                     # wants an argument is put in the input to finish.
@@ -1558,8 +1591,8 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 _redraw_input(buf, cursor)
                 tty.setraw(fd)
 
-            elif key in ("up", "down") and (_cd_choices(buf, cursor) or len(_slash_hints(buf)) > 1
-                                            or _mention_choices(buf, cursor)):
+            elif key in ("up", "down") and not browsing and (
+                    _cd_choices(buf, cursor) or len(_slash_hints(buf)) > 1 or _mention_choices(buf, cursor)):
                 # Choose in the /cd folders, the /command list (v1.24.50) or
                 # the "@" files
                 n = (len(_cd_choices(buf, cursor)) or
@@ -2457,7 +2490,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             def _remote_on_tool_activity(name: str, args: dict, result_preview: str):
                 nonlocal _r_streamed_text
                 if _r_streamed_text:
-                    _write("\n")
+                    _r_md.end_line()   # one blank line before the box, not two (v1.24.56)
                     _r_streamed_text = False
                 _format_tool_activity(name, args, result_preview)
 
