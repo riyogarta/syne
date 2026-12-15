@@ -675,6 +675,31 @@ def _insert_mention(buf: str, choice: str) -> str:
     return buf[:start] + "@" + choice + ("" if choice.endswith("/") else " ")
 
 
+def _cd_choices(buf: str, cursor: int) -> list[str]:
+    """Folders for the "/cd path" being typed (v1.24.53), like "@": the
+    folders of the typed parent starting with the rest of the name."""
+    if not _remote_cli or cursor != len(buf) or not buf.startswith("/cd ") or "\n" in buf:
+        return []
+    typed = buf[4:]
+    if typed.startswith(('"', "'")):
+        return []
+    head, part = os.path.split(typed)
+    base = os.path.join(os.getcwd(), os.path.expanduser(head)) if head else os.getcwd()
+    try:
+        names = sorted((e.name for e in os.scandir(base)
+                        if e.is_dir() and e.name.lower().startswith(part.lower())
+                        and (part.startswith(".") or not e.name.startswith("."))
+                        and not (e.name in _SKIP_DIRS and e.name != part)),
+                       key=str.lower)
+    except OSError:
+        return []
+    return [os.path.join(head, n) + "/" for n in names[:8]]
+
+
+def _insert_cd(choice: str) -> str:
+    return f'/cd "{choice}"' if any(c.isspace() for c in choice) else "/cd " + choice
+
+
 def _cd_target(arg: str, cwd: str) -> str:
     """Folder /cd goes to: ~ expanded, relative to the current folder,
     no argument = home."""
@@ -694,6 +719,7 @@ def _short_path(path: str) -> str:
 # Tab puts it in the input. Reset whenever the list changes.
 _hint_sel = 0
 _hint_last: list[str] = []
+_hint_moved = False   # an arrow was pressed in the current list
 # Commands that want an argument: Enter fills "/cd " instead of running it.
 _ARG_COMMANDS = {"/cd"}
 
@@ -1145,7 +1171,11 @@ def _redraw_input(buf: str, cursor: int):
     # the "!" / "@" explanation, "@" file suggestions (v1.24.51)
     info = _command_hints(buf)
     paths = _mention_choices(buf, cursor)
-    if buf.startswith("/"):
+    folders = _cd_choices(buf, cursor)
+    if folders:
+        rows = [(f, "", "dir") for f in folders]
+        choices = folders
+    elif buf.startswith("/"):
         rows = [(c, _COMMAND_HINTS.get(c, ""), "cmd") for c in info]
         choices = info if len(info) > 1 else []
     else:
@@ -1170,9 +1200,9 @@ def _redraw_input(buf: str, cursor: int):
 
     _draw_separator()
 
-    global _hint_sel, _hint_last
+    global _hint_sel, _hint_last, _hint_moved
     if choices != _hint_last:
-        _hint_sel, _hint_last = 0, list(choices)
+        _hint_sel, _hint_last, _hint_moved = 0, list(choices), False
     _hint_sel = min(_hint_sel, max(0, len(choices) - 1))
     pad = max((len(c) for c, _, k in rows if k != "path"), default=0) + 2
     for i, (label, desc, kind) in enumerate(rows):
@@ -1180,6 +1210,8 @@ def _redraw_input(buf: str, cursor: int):
         chosen = bool(choices) and kind != "info" and label == choices[_hint_sel]
         if kind == "path":
             line = f"  @{label}" + (f"  {desc}" if desc else "")
+        elif kind == "dir":
+            line = f"  {label}"
         else:
             line = f"  {label:<{pad}}{desc}"
         line = line[:max(1, w - 1)]
@@ -1260,8 +1292,9 @@ def _blocking_read_line(history: list[str]) -> str | None:
     hist_idx = -1
     hist_save = ""
 
-    # Draw clean prompt; bracketed paste on while reading (off in finally)
-    _write(f"\033[{_input_row};1H\033[2K> \033[?2004h")
+    # Draw clean prompt; bracketed paste on while reading (off in finally).
+    # The cursor shows only while it is the user's turn to type (v1.24.53).
+    _write(f"\033[{_input_row};1H\033[2K> \033[?2004h\033[?25h")
 
     try:
         tty.setraw(fd)
@@ -1284,6 +1317,19 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     _redraw_input(buf, cursor)
                     tty.setraw(fd)
                 continue
+
+            if key == "enter" and (folders := _cd_choices(buf, cursor)):
+                # "/cd": Enter goes into the chosen folder's name while one
+                # was picked with the arrows, nothing is typed yet, or what
+                # is typed is not a folder; otherwise it runs (v1.24.53)
+                arg = buf[4:]
+                if _hint_moved or not arg.strip() or not os.path.isdir(_cd_target(arg, os.getcwd())):
+                    buf = _insert_cd(folders[min(_hint_sel, len(folders) - 1)])
+                    cursor = len(buf)
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                    _redraw_input(buf, cursor)
+                    tty.setraw(fd)
+                    continue
 
             if key == "enter" and (paths := _mention_choices(buf, cursor)):
                 # Enter takes the chosen file suggestion (v1.24.51)
@@ -1318,6 +1364,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 # Reset to single-line layout before returning
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
                 _reset_editor_to_single()
+                _write("\033[?25l")   # hidden while Syne works (v1.24.53)
                 return buf
 
             elif key == "shift-enter":
@@ -1406,9 +1453,13 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 _redraw_input(buf, cursor)
                 tty.setraw(fd)
 
-            elif key in ("up", "down") and (len(_slash_hints(buf)) > 1 or _mention_choices(buf, cursor)):
-                # Choose in the /command list (v1.24.50) or the "@" files
-                n = len(_slash_hints(buf)) if buf.startswith("/") else len(_mention_choices(buf, cursor))
+            elif key in ("up", "down") and (_cd_choices(buf, cursor) or len(_slash_hints(buf)) > 1
+                                            or _mention_choices(buf, cursor)):
+                # Choose in the /cd folders, the /command list (v1.24.50) or
+                # the "@" files
+                n = (len(_cd_choices(buf, cursor)) or
+                     (len(_slash_hints(buf)) if buf.startswith("/") else len(_mention_choices(buf, cursor))))
+                globals()["_hint_moved"] = True
                 globals()["_hint_sel"] = (_hint_sel + (1 if key == "down" else -1)) % n
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
                 _redraw_input(buf, cursor)
@@ -1468,7 +1519,14 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     tty.setraw(fd)
 
             elif key == "tab":
-                if (paths := _mention_choices(buf, cursor)):
+                if (folders := _cd_choices(buf, cursor)):
+                    # The chosen "/cd" folder (v1.24.53)
+                    buf = _insert_cd(folders[min(_hint_sel, len(folders) - 1)])
+                    cursor = len(buf)
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                    _redraw_input(buf, cursor)
+                    tty.setraw(fd)
+                elif (paths := _mention_choices(buf, cursor)):
                     # The chosen "@" suggestion (v1.24.51)
                     buf = _insert_mention(buf, paths[min(_hint_sel, len(paths) - 1)])
                     cursor = len(buf)
@@ -1945,7 +2003,8 @@ async def _node_cli_update() -> bool:
     syne_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     def _say(text: str) -> None:
-        _out(f"\033[2K  {text}\n")
+        # \r: always from the first column (a line was seen two columns in)
+        _out(f"\r\033[2K  {text}\n")
 
     def _fail(text: str, out: str = "") -> bool:
         _say(f"{_FG_ERROR}✗{_RESET} {text}")
@@ -2162,7 +2221,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         if lines_count > 10:
                             _write(f"  {_DIM}  ... {lines_count - 10} more lines{_RESET}\n")
 
-                    _write(f"\n  {_BOLD}Allow edit to {os.path.basename(file_path)}?{_RESET} (y/a/n): ")
+                    _write(f"\n  {_BOLD}Allow edit to {os.path.basename(file_path)}?{_RESET} (y/a/n): \033[?25h")
                     loop = asyncio.get_running_loop()
                     resp = await loop.run_in_executor(None, lambda: input().strip().lower())
                     if resp in ("y", "yes"):
@@ -2527,7 +2586,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         # one blank line after it, the notes go there.
                         _write("\033[1A")
                         for note in notes:
-                            _write(f"  {_HINT_GRAY}↳ {note}{_RESET}\n")
+                            _write(f"  {_HINT_GRAY}⎿  {note}{_RESET}\n")
                         _write("\n")
                     outgoing = "".join(_pending_terminal) + user_input + attached
                     _pending_terminal.clear()
@@ -2684,8 +2743,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
     finally:
         _stop_spinner()
         _stop_busy(redraw=False)
-        # Reset scroll region and clean up
-        _write("\033[r")  # reset scroll region to full screen
+        # Reset scroll region and clean up; the cursor shows again
+        _write("\033[?25h\033[r")  # reset scroll region to full screen
         _write(f"\033[{_term_rows};1H\n")  # move to bottom
         if not restart_cli:
             _write(f"  {_DIM}Goodbye!{_RESET}\n")
@@ -2851,7 +2910,7 @@ async def _handle_cli_command(command: str, agent: SyneAgent, user: dict, chat_i
             model_id = m.get("model_id", "")
             active = " (active)" if key == active_key else ""
             _write(f"  {i+1}. {label} [{model_id}]{active}\n")
-        _write(f"\n  {_DIM}Type number to select, or press Enter to cancel:{_RESET} ")
+        _write(f"\n  {_DIM}Type number to select, or press Enter to cancel:{_RESET} \033[?25h")
         loop = asyncio.get_running_loop()
         resp = await loop.run_in_executor(None, lambda: input().strip())
         if resp and resp.isdigit():

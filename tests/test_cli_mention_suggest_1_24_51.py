@@ -138,4 +138,4 @@ def test_attachment_notes_sit_under_the_message():
     i = src.index("if notes:")
     block = src[i:i + 500]
     assert block.index('_write("\\033[1A")') < block.index("for note in notes:")
-    assert "_HINT_GRAY}↳ {note}" in block
+    assert "_HINT_GRAY}⎿  {note}" in block

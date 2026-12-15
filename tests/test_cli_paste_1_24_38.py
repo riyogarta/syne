@@ -120,7 +120,7 @@ def test_node_cli_update_lines_clear_leftovers(monkeypatch):
     monkeypatch.setattr(C, "_write", out.append)
     asyncio.run(C._node_cli_update())
     lines = [w for w in out if w.strip()]
-    assert lines and all(w.startswith("\033[2K") for w in lines)
+    assert lines and all(w.startswith("\r\033[2K") for w in lines)
 
 
 def test_restart_execs_node_cli():
