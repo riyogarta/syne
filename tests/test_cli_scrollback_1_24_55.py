@@ -83,5 +83,6 @@ def test_typeahead_is_read_first(monkeypatch):
 
 def test_restart_keeps_cursor_hidden():
     src = inspect.getsource(C.run_cli)
-    assert '_write(("" if restart_cli else "\\033[?25h") + "\\033[r")' in src
+    i = src.index("if restart_cli:\n            # the screen stays")
+    assert "?25h" not in src[i:src.index("else:", i)]
     assert "atexit.register" in src

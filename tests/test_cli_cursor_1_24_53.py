@@ -31,7 +31,7 @@ def test_cursor_shown_while_typing_hidden_after_enter(monkeypatch):
 
 def test_cursor_back_on_exit_and_input_prompts():
     src = inspect.getsource(C.run_cli)
-    assert '_write(("" if restart_cli else "\\033[?25h") + "\\033[r")' in src
+    assert '_write("\\033[?25h\\033[r")' in src
     assert "(y/a/n): \\033[?25h" in src
 
 
@@ -147,7 +147,7 @@ def test_notice_line(monkeypatch):
 
 def test_cli_starts_check_in_node_mode():
     src = _inspect.getsource(C.run_cli)
-    assert "_update_check = asyncio.create_task(_check_node_update())" in src
+    assert "_update_check = asyncio.create_task(_no_update() if restarted else _check_node_update())" in src
     assert src.index("_update_check = asyncio.create_task") < src.index("node_client.fetch_history(cwd=cwd)")
 
 

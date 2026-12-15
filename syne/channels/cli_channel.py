@@ -173,6 +173,43 @@ def _note_output_row() -> None:
         _out_row = r
 
 
+# While the CLI restarts itself after /update (v1.24.57): the separator
+# keeps saying "Restarting…" with a spinner, from the old process until the
+# new one draws its screen, so it does not look hung.
+_restart_stop = None
+
+
+def _start_restart_spinner(started: float) -> None:
+    global _restart_stop
+    import threading
+    stop = threading.Event()
+    _restart_stop = stop
+    row = max(1, _term_height() - 1)
+    cols = _term_width()
+
+    def spin():
+        i = 0
+        while not stop.is_set():
+            frame = _SPINNER_FRAMES[i % len(_SPINNER_FRAMES)]
+            text = f"Restarting… {int(time.time() - started)}s"
+            label = f" {_DIM_CYAN}{frame}{_RESET} {_DIM}{text}{_RESET} "
+            fill = max(0, cols - _visible_len(label) - 2)
+            sys.stdout.write(f"\0337\033[{row};1H\033[2K{_DIM}──{_RESET}{label}{_DIM}{'─' * fill}{_RESET}\0338")
+            sys.stdout.flush()
+            i += 1
+            stop.wait(0.1)
+
+    threading.Thread(target=spin, daemon=True).start()
+
+
+def _stop_restart_spinner() -> None:
+    global _restart_stop
+    if _restart_stop is not None:
+        _restart_stop.set()
+        time.sleep(0.12)   # let a frame being written finish
+        _restart_stop = None
+
+
 def _setup_screen():
     """Clear screen and set up scroll region with fixed prompt at bottom."""
     global _term_rows, _term_cols, _sr_end, _sep_row, _input_row
@@ -182,6 +219,7 @@ def _setup_screen():
     _sep_row = _term_rows - 1    # separator line
     _input_row = _term_rows      # prompt "> " line
     global _out_row
+    _stop_restart_spinner()
     _write("\033[?25l\033[2J\033[H")        # hide cursor, clear screen + home
     _write(f"\033[1;{_sr_end}r")             # set scroll region
     # Fill from the top like a terminal (v1.24.55); before, from the bottom,
@@ -2303,6 +2341,12 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
     # ends this process normally shows it again.
     import atexit
     atexit.register(lambda: sys.stdout.isatty() and _write("\033[?25h"))
+    restarted = os.environ.pop("SYNE_CLI_RESTARTED", "")
+    if restarted and sys.stdout.isatty():
+        try:
+            _start_restart_spinner(float(restarted))
+        except Exception:
+            pass
     if remote_mode:
         _SLASH_COMMANDS[:] = _REMOTE_SLASH_COMMANDS
         global _remote_cli
@@ -2545,7 +2589,10 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             # Is there a newer Syne? Checked while the history loads
             # (v1.24.54); shown before the first prompt, or after the first
             # answer when GitHub is slow.
-            _update_check = asyncio.create_task(_check_node_update())
+            async def _no_update() -> str:
+                return ""
+            # just updated and restarted: nothing to check (no 3 s wait)
+            _update_check = asyncio.create_task(_no_update() if restarted else _check_node_update())
             # The laptop has no database: ask the server (v1.24.45).
             if not fresh:
                 hist = await node_client.fetch_history(cwd=cwd)
@@ -2956,9 +3003,17 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
         # Reset scroll region and clean up; the cursor shows again, except
         # when the CLI restarts itself (v1.24.55: it flashed until the new
         # one was ready)
-        _write(("" if restart_cli else "\033[?25h") + "\033[r")
-        _write(f"\033[{_term_rows};1H\n")  # move to bottom
-        if not restart_cli:
+        _stop_restart_spinner()
+        if restart_cli:
+            # the screen stays; the separator says it is restarting
+            # (v1.24.57), the new process animates it until it is ready
+            label = f" {_DIM_CYAN}{_SPINNER_FRAMES[0]}{_RESET} {_DIM}Restarting…{_RESET} "
+            fill = max(0, _term_cols - _visible_len(label) - 2)
+            _write(f"\033[{_sep_row};1H\033[2K{_DIM}──{_RESET}{label}{_DIM}{'─' * fill}{_RESET}"
+                   f"\033[{_input_row};1H\033[2K")
+        else:
+            _write("\033[?25h\033[r")
+            _write(f"\033[{_term_rows};1H\n")  # move to bottom
             _write(f"  {_DIM}Goodbye!{_RESET}\n")
         if remote_mode:
             if listen_task:
@@ -2971,10 +3026,11 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             # lives on the server (per folder and machine), so the
             # conversation continues.
             _bin = _syne_bin()
+            os.environ["SYNE_CLI_RESTARTED"] = str(time.time())
             try:
                 os.execv(_bin, [_bin, "node", "cli"] + (["--debug"] if debug else []))
             except OSError:
-                _write("\033[?25h")
+                _write("\033[?25h\033[r")
                 raise
 
 
