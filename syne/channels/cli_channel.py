@@ -491,22 +491,57 @@ _SLASH_COMMANDS = [
 ]
 # syne node cli (v1.24.38): only these work there. run_cli swaps the list
 # in place so Tab completion offers what the mode really has.
-_REMOTE_SLASH_COMMANDS = ["/help", "/new", "/update", "/token", "/cost", "/exit"]
+_REMOTE_SLASH_COMMANDS = ["/help", "/new", "/cd", "/update", "/token", "/cost", "/exit"]
 
 # One-line descriptions, shown above the prompt while a /command is typed.
 _COMMAND_HINTS = {
-    "/help": "Show the commands",
+    "/help": "Show all commands and keys",
     "/status": "Show agent status",
     "/models": "Switch model",
     "/memory": "Search memories",
     "/clear": "Clear conversation history",
     "/context": "Show context usage",
-    "/new": "Start a new session",
+    "/new": "Start a new conversation in this folder",
+    "/cd": "Move to another folder and its conversation (/cd ~/project)",
     "/update": "Update Syne on this machine",
-    "/token": "Replace this machine's node token",
-    "/cost": "Show session token usage",
+    "/token": "Replace this machine's node token and address",
+    "/cost": "Show token usage of this session",
     "/exit": "Exit the CLI",
 }
+
+
+def _complete_dir(buf: str) -> str:
+    """Tab after "/cd ": complete the folder name (one match: the whole
+    name and "/"; several: their common start). Hidden folders only when
+    the typed name starts with a dot."""
+    typed = buf[4:]
+    head, part = os.path.split(typed)
+    base = os.path.expanduser(head) if head else "."
+    try:
+        names = sorted(e.name for e in os.scandir(base)
+                       if e.is_dir() and e.name.startswith(part)
+                       and (part.startswith(".") or not e.name.startswith(".")))
+    except OSError:
+        return buf
+    if not names:
+        return buf
+    done = names[0] + "/" if len(names) == 1 else os.path.commonprefix(names)
+    return "/cd " + os.path.join(head, done) if head else "/cd " + done
+
+
+def _cd_target(arg: str, cwd: str) -> str:
+    """Folder /cd goes to: ~ expanded, relative to the current folder,
+    no argument = home."""
+    arg = arg.strip()
+    if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in "'\"":
+        arg = arg[1:-1]
+    path = os.path.expanduser(arg or "~")
+    return os.path.normpath(os.path.join(cwd, path))
+
+
+def _short_path(path: str) -> str:
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
 
 def _command_hints(buf: str) -> list[str]:
@@ -857,9 +892,13 @@ def _redraw_input(buf: str, cursor: int):
 
     _draw_separator()
 
+    # Command and its description, both readable (v1.24.48: the
+    # description was dim and easy to miss).
+    pad = max((len(c) for c in hints), default=0) + 2
     for i, cmd in enumerate(hints):
         desc = _COMMAND_HINTS.get(cmd, "")
-        _write(f"\033[{new_sep_row + 1 + i};1H\033[2K  {_BOLD}{cmd:<9}{_RESET} {_DIM}{desc}{_RESET}")
+        line = f"  {cmd:<{pad}}{desc}"[:max(1, w - 1)]
+        _write(f"\033[{new_sep_row + 1 + i};1H\033[2K{_BOLD}{line[:pad + 2]}{_RESET}{line[pad + 2:]}")
 
     # Scroll to keep cursor visible
     if len(visual) > max_editor:
@@ -1100,8 +1139,17 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     tty.setraw(fd)
 
             elif key == "tab":
+                if buf.startswith("/cd ") and "\n" not in buf:
+                    # Folder names after /cd (v1.24.48)
+                    new_buf = _complete_dir(buf)
+                    if new_buf != buf:
+                        buf = new_buf
+                        cursor = len(buf)
+                        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                        _redraw_input(buf, cursor)
+                        tty.setraw(fd)
                 # Simple slash command completion
-                if buf.startswith("/") and "\n" not in buf:
+                elif buf.startswith("/") and "\n" not in buf:
                     matches = [c for c in _SLASH_COMMANDS if c.startswith(buf)]
                     if matches:
                         # One match: complete it; several: their common start.
@@ -1165,6 +1213,25 @@ async def _record_command(node_client, command: str, cwd: str) -> None:
                                          _recorded_text(parts or []), cwd)
     except Exception:
         pass
+
+
+def _remote_header(meta: dict, cwd: str) -> None:
+    """Node CLI header: name, motto, versions, model, and the folder whose
+    conversation this is (v1.24.48)."""
+    from .. import __version__ as _local_v
+    agent_name = meta.get("agent_name", "Syne")
+    motto = meta.get("motto", "")
+    model_short = _short_model_name(meta.get("model", "unknown"))
+    tool_count = meta.get("tool_count", 0)
+    _write(f"\n  {_BOLD}{agent_name}{_RESET}\n")
+    if motto:
+        _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
+    _server_v = meta.get("version", "")
+    _ver = f"v{_local_v}"
+    if _server_v and _server_v != _local_v:
+        _ver += f" (server v{_server_v})"
+    _write(f"  {_DIM}Remote | {_ver} | Model: {model_short} | Tools: {tool_count} | /help{_RESET}\n")
+    _write(f"  {_DIM}Folder: {_short_path(cwd)}{_RESET}\n")
 
 
 def _render_history(rows: list, total: int, history: list) -> None:
@@ -1469,20 +1536,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
         # ── Print header in scroll region ──
         if remote_mode:
-            meta = node_client.server_meta
-            agent_name = meta.get("agent_name", "Syne")
-            motto = meta.get("motto", "")
-            model_short = _short_model_name(meta.get("model", "unknown"))
-            tool_count = meta.get("tool_count", 0)
-            _write(f"\n  {_BOLD}{agent_name}{_RESET}\n")
-            if motto:
-                _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
-            from .. import __version__ as _local_v
-            _server_v = meta.get("version", "")
-            _ver = f"v{_local_v}"
-            if _server_v and _server_v != _local_v:
-                _ver += f" (server v{_server_v})"
-            _write(f"  {_DIM}Remote | {_ver} | Model: {model_short} | Tools: {tool_count} | /help{_RESET}\n")
+            _remote_header(node_client.server_meta, os.getcwd())
         else:
             identity = await get_identity()
             agent_name = identity.get("name", "Syne")
@@ -1703,6 +1757,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         _out(f"\n  {_BOLD}Node CLI commands{_RESET}\n\n"
                                f"  /help    — Show this help\n"
                                f"  /new     — Start a new session (clears this folder's conversation)\n"
+                               f"  /cd      — Move to another folder and its conversation (Tab completes)\n"
                                f"  /update  — Update Syne on this machine (syne update)\n"
                                f"  /token   — Replace this machine's node token (and address)\n"
                                f"  /cost    — Show session token usage\n"
@@ -1717,6 +1772,31 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                                f"  Output: {_format_tokens(_session_usage.total_out)}\n"
                                f"  Total:  {_format_tokens(_session_usage.total_in + _session_usage.total_out)}\n\n")
                         await _record_command(node_client, user_input, cwd)
+                        _draw_prompt()
+                        continue
+                    elif cmd_word == "/cd":
+                        # Another folder = its own conversation, like
+                        # starting the CLI there (v1.24.48).
+                        target = _cd_target(user_input[3:], cwd)
+                        if not os.path.isdir(target):
+                            _write(f"  {_FG_ERROR}No such folder: {_short_path(target)}{_RESET}\n\n")
+                            _draw_prompt()
+                            continue
+                        try:
+                            os.chdir(target)
+                        except OSError as e:
+                            _write(f"  {_FG_ERROR}Cannot open {_short_path(target)}: {e.strerror}{_RESET}\n\n")
+                            _draw_prompt()
+                            continue
+                        cwd = target
+                        _setup_screen()
+                        _remote_header(node_client.server_meta, cwd)
+                        _history.clear()
+                        hist = await node_client.fetch_history(cwd=cwd)
+                        if hist and hist.get("messages"):
+                            _render_history(hist["messages"], hist.get("total", 0), _history)
+                        else:
+                            _write(f"\n  {_DIM}New conversation in this folder.{_RESET}\n\n")
                         _draw_prompt()
                         continue
                     elif cmd_word == "/update":

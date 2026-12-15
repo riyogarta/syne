@@ -79,7 +79,7 @@ def test_header_shows_versions():
     import inspect
     from syne.gateway.protocol import MetaMsg
     assert "version" in MetaMsg.__dataclass_fields__
-    src = inspect.getsource(C.run_cli)
+    src = inspect.getsource(C._remote_header)
     assert 'f"  {_DIM}Remote | {_ver} | Model:' in src
     assert '_ver += f" (server v{_server_v})"' in src
 
