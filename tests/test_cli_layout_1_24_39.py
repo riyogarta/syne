@@ -47,3 +47,29 @@ def test_user_message_gets_prompt_mark():
     import inspect
     src = inspect.getsource(C.run_cli)
     assert '_mark = f"{_DIM}>{_RESET} " if _i == 0 else "  "' in src
+
+
+def test_busy_indicator_on_separator(monkeypatch):
+    import asyncio
+    out = []
+    monkeypatch.setattr(C, "_write", out.append)
+    monkeypatch.setattr(C, "_term_cols", 80)
+    monkeypatch.setattr(C, "_sep_row", 29)
+
+    async def go():
+        C._start_busy()
+        await asyncio.sleep(0.25)
+        assert C._busy_task is not None and not C._busy_task.done()
+        C._stop_busy()
+        assert C._busy_task is None
+    asyncio.run(go())
+    text = "".join(out)
+    assert "\0337\033[29;1H" in text and "Working…" in text and "Ctrl+C to interrupt" in text
+    # stopped: the plain separator is drawn back
+    assert text.rstrip().endswith("\0338")
+
+
+def test_busy_runs_for_the_whole_turn():
+    import inspect
+    src = inspect.getsource(C.run_cli)
+    assert src.index("_start_busy()") < src.index("_stop_busy()") < src.index("# Redraw prompt with Pi-style footer stats")

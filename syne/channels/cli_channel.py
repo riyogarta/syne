@@ -207,6 +207,50 @@ async def _start_spinner(message: str = "Working..."):
     _spinner_task = asyncio.create_task(_spin())
 
 
+# ── Busy indicator in the separator line (v1.24.40) ──
+# The scroll-region spinner goes away at the first output; this one stays
+# on the separator for the whole turn (thinking, tools, long silences),
+# like "typing..." in Telegram. Drawn with save/restore cursor, so the
+# streamed text is not disturbed.
+_busy_task = None
+
+
+def _start_busy() -> None:
+    global _busy_task
+    _stop_busy(redraw=False)
+    started = time.time()
+
+    async def _spin():
+        i = 0
+        try:
+            while True:
+                frame = _SPINNER_FRAMES[i % len(_SPINNER_FRAMES)]
+                secs = int(time.time() - started)
+                label = f" {_DIM_CYAN}{frame}{_RESET} {_DIM}Working… {secs}s · Ctrl+C to interrupt{_RESET} "
+                fill = max(0, _term_cols - _visible_len(label) - 2)
+                _write(f"\0337\033[{_sep_row};1H\033[2K{_DIM}──{_RESET}{label}{_DIM}{'─' * fill}{_RESET}\0338")
+                i += 1
+                await asyncio.sleep(0.1)
+        except asyncio.CancelledError:
+            pass
+
+    try:
+        _busy_task = asyncio.get_running_loop().create_task(_spin())
+    except RuntimeError:
+        _busy_task = None
+
+
+def _stop_busy(redraw: bool = True) -> None:
+    global _busy_task
+    if _busy_task and not _busy_task.done():
+        _busy_task.cancel()
+    _busy_task = None
+    if redraw:
+        _write("\0337")
+        _draw_separator()
+        _write("\0338")
+
+
 def _stop_spinner():
     global _spinner_task
     if _spinner_task and not _spinner_task.done():
@@ -1562,6 +1606,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
             # ── Process message ──
             await _start_spinner()
+            _start_busy()
 
             if remote_mode:
                 _r_streamed_text = False
@@ -1693,6 +1738,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     _stop_spinner()
                     _write(f"{_RESET}\n  {_DIM_YELLOW}Cancelled{_RESET}\n")
 
+            _stop_busy()
+
             # Redraw prompt with Pi-style footer stats
             # Left: context %, Right: token usage + model name
             ctx_pct = ""
@@ -1725,6 +1772,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
     finally:
         _stop_spinner()
+        _stop_busy(redraw=False)
         # Reset scroll region and clean up
         _write("\033[r")  # reset scroll region to full screen
         _write(f"\033[{_term_rows};1H\n")  # move to bottom
