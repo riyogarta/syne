@@ -116,6 +116,26 @@ def _setup_screen():
     _write(f"\033[{_sr_end};1H")             # cursor at bottom of scroll region
 
 
+def _set_region_bottom(new_end: int) -> None:
+    """Move the bottom of the conversation area, taking its text along
+    (v1.24.50). When the prompt area grows (command hints, more input
+    lines) the text scrolls up first instead of being drawn over; when it
+    shrinks the text scrolls back down, so no blank band is left between
+    the last message and the prompt."""
+    global _sr_end
+    old = _sr_end
+    if new_end == old:
+        return
+    if new_end < old:
+        d = old - new_end
+        _write(f"\0337\033[1;{old}r\033[{old};1H" + "\n" * d + f"\033[1;{new_end}r\0338")
+    else:
+        d = new_end - old
+        # insert d lines at the top of the area: everything moves down
+        _write(f"\0337\033[1;{new_end}r\033[1;1H\033[{d}L\0338")
+    _sr_end = new_end
+
+
 def _draw_prompt(buf="", cursor_col=0, status_left="", status_right="", buf_lines=None, cursor_line=0):
     """Draw the fixed prompt area: separator + multiline input.
 
@@ -152,10 +172,9 @@ def _draw_prompt(buf="", cursor_col=0, status_left="", status_right="", buf_line
 
     # Update scroll region if it changed
     if new_sr_end != _sr_end:
-        _sr_end = new_sr_end
+        _set_region_bottom(new_sr_end)
         _sep_row = new_sep_row
         _input_row = new_input_start
-        _write(f"\033[1;{_sr_end}r")
 
     _write("\0337")  # save cursor
 
@@ -567,6 +586,19 @@ def _cd_target(arg: str, cwd: str) -> str:
 def _short_path(path: str) -> str:
     home = os.path.expanduser("~")
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+# Hint list selection (v1.24.50): Up/Down move it, Enter runs the command,
+# Tab puts it in the input. Reset whenever the list changes.
+_hint_sel = 0
+_hint_last: list[str] = []
+# Commands that want an argument: Enter fills "/cd " instead of running it.
+_ARG_COMMANDS = {"/cd"}
+
+
+def _slash_hints(buf: str) -> list[str]:
+    """The /command hints that can be chosen with the arrows."""
+    return _command_hints(buf)[:max(0, _term_rows // 3)] if buf.startswith("/") else []
 
 
 def _command_hints(buf: str) -> list[str]:
@@ -1006,24 +1038,33 @@ def _redraw_input(buf: str, cursor: int):
 
     # Update scroll region if changed
     if new_sr_end != _sr_end or new_input_start != _input_row:
-        old_sep = _sep_row
-        _sr_end = new_sr_end
+        # The conversation moves with the prompt area's top edge: up when
+        # hints or input lines appear, back down when they go (v1.24.50;
+        # the hints were drawn over the last lines and left a blank band).
+        _set_region_bottom(new_sr_end)
         _sep_row = new_sep_row
         _input_row = new_input_start
-        _write(f"\033[1;{_sr_end}r")
-        # Rows given back to the scroll region (hints gone, editor smaller)
-        for row in range(old_sep, new_sep_row):
-            _write(f"\033[{row};1H\033[2K")
 
     _draw_separator()
 
     # Command and its description, both readable (v1.24.48: the
     # description was dim and easy to miss).
+    global _hint_sel, _hint_last
+    if hints != _hint_last:
+        _hint_sel, _hint_last = 0, list(hints)
+    _hint_sel = min(_hint_sel, max(0, len(hints) - 1))
+    choosable = buf.startswith("/") and len(hints) > 1
     pad = max((len(c) for c in hints), default=0) + 2
     for i, cmd in enumerate(hints):
         desc = _COMMAND_HINTS.get(cmd, "")
         line = f"  {cmd:<{pad}}{desc}"[:max(1, w - 1)]
-        _write(f"\033[{new_sep_row + 1 + i};1H\033[2K{_BOLD}{line[:pad + 2]}{_RESET}{line[pad + 2:]}")
+        row = new_sep_row + 1 + i
+        if choosable and i == _hint_sel:
+            # the chosen one: marker and inverted colours
+            sel = ("› " + line[2:])[:max(1, w - 1)]
+            _write(f"\033[{row};1H\033[2K\033[7m{_BOLD}{sel}{_RESET}")
+        else:
+            _write(f"\033[{row};1H\033[2K{_BOLD}{line[:pad + 2]}{_RESET}{line[pad + 2:]}")
 
     # Scroll to keep cursor visible
     if len(visual) > max_editor:
@@ -1068,14 +1109,12 @@ def _reset_editor_to_single():
     global _sr_end, _sep_row, _input_row
     h = _term_rows
     w = _term_cols
-    # Rows the taller editor / command hints used go back to the scroll
-    # region: blank them so they do not scroll up as leftovers.
-    for row in range(_sep_row, h - 1):
-        _write(f"\033[{row};1H\033[2K")
-    _sr_end = h - 2
+    # The rows the taller editor / command hints used go back to the
+    # conversation, which scrolls down into them (v1.24.50: they were
+    # blanked, leaving a gap above the next message).
+    _set_region_bottom(h - 2)
     _sep_row = h - 1
     _input_row = h
-    _write(f"\033[1;{_sr_end}r")
     # Clear the prompt area rows
     _write(f"\033[{_sep_row};1H\033[2K{_DIM}{'─' * w}{_RESET}")
     _write(f"\033[{_input_row};1H\033[2K")
@@ -1112,6 +1151,19 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 continue
 
             if key == "enter":
+                hints = _slash_hints(buf)
+                if len(hints) > 1 or (hints and hints[0] != buf):
+                    # Enter takes the chosen command (v1.24.50); one that
+                    # wants an argument is put in the input to finish.
+                    chosen = hints[min(_hint_sel, len(hints) - 1)]
+                    if chosen in _ARG_COMMANDS:
+                        buf = chosen + " "
+                        cursor = len(buf)
+                        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                        _redraw_input(buf, cursor)
+                        tty.setraw(fd)
+                        continue
+                    buf = chosen
                 if buf.endswith("\\"):
                     buf = buf[:-1] + "\n"
                     cursor = len(buf)
@@ -1210,6 +1262,14 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 _redraw_input(buf, cursor)
                 tty.setraw(fd)
 
+            elif key in ("up", "down") and len(_slash_hints(buf)) > 1:
+                # Choose in the /command list (v1.24.50)
+                n = len(_slash_hints(buf))
+                globals()["_hint_sel"] = (_hint_sel + (1 if key == "down" else -1)) % n
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                _redraw_input(buf, cursor)
+                tty.setraw(fd)
+
             elif key == "up":
                 # Navigate visual lines (including wrapped), history at top
                 wrap_w = max(1, _term_cols - 2)
@@ -1286,8 +1346,11 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 elif buf.startswith("/") and "\n" not in buf:
                     matches = [c for c in _SLASH_COMMANDS if c.startswith(buf)]
                     if matches:
-                        # One match: complete it; several: their common start.
-                        buf = matches[0] if len(matches) == 1 else os.path.commonprefix(matches)
+                        # The chosen one of the list (v1.24.50; the first
+                        # until an arrow moves it). "/cd" gets its space.
+                        buf = matches[min(_hint_sel, len(matches) - 1)]
+                        if buf in _ARG_COMMANDS:
+                            buf += " "
                         cursor = len(buf)
                         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
                         _redraw_input(buf, cursor)

@@ -117,3 +117,27 @@ def test_answer_goes_to_conversation_area_not_prompt_line():
     j = src.index("_to_output()", i)
     assert j < src.index("# ── Process message ──", i)
     assert j < src.index("_start_busy()", i)
+
+
+def test_region_bottom_moves_text_with_it(monkeypatch):
+    # v1.24.50: growing prompt area scrolls the text up first (it was drawn
+    # over); shrinking scrolls it back down (it left a blank band)
+    out = []
+    monkeypatch.setattr(C, "_write", out.append)
+    monkeypatch.setattr(C, "_sr_end", 18)
+    C._set_region_bottom(12)
+    assert out[-1] == "\0337\033[1;18r\033[18;1H" + "\n" * 6 + "\033[1;12r\0338"
+    assert C._sr_end == 12
+    C._set_region_bottom(18)
+    assert out[-1] == "\0337\033[1;18r\033[1;1H\033[6L\0338"
+    assert C._sr_end == 18
+    out.clear()
+    C._set_region_bottom(18)
+    assert out == []
+
+
+def test_reset_editor_does_not_blank_rows(monkeypatch):
+    import inspect
+    src = inspect.getsource(C._reset_editor_to_single)
+    assert "_set_region_bottom(h - 2)" in src
+    assert "for row in range(_sep_row, h - 1)" not in src

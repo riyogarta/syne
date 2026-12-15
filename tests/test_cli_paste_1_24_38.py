@@ -188,5 +188,5 @@ def test_hints_drawn_above_input(monkeypatch):
     assert "Replace this machine's node token" in text
     assert C._input_row == 30 and C._sep_row == 21      # 8 hint rows between
     out.clear()
-    C._redraw_input("halo", 4)                           # hints gone, rows cleared
-    assert C._sep_row == 29 and "\033[22;1H\033[2K" in "".join(out)
+    C._redraw_input("halo", 4)                           # hints gone: the text moves back down
+    assert C._sep_row == 29 and "\033[1;1H\033[8L" in "".join(out)
