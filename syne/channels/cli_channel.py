@@ -1150,73 +1150,56 @@ async def _run_step(label: str, *cmd, cwd: str = None, timeout: int = 600) -> tu
         _stop_busy()
 
 
-def _step(ok: bool, text: str) -> None:
-    mark = f"{_DIM_GREEN}✓{_RESET}" if ok else f"{_FG_ERROR}✗{_RESET}"
-    _write(f"  {mark} {text}\n")
-
-
 async def _node_cli_update() -> bool:
-    """/update, step by step like Telegram's /update (v1.24.42): check the
-    version on GitHub, show what is new, pull, install, restart the node
-    service. True when a new version was installed: the CLI then restarts
-    itself."""
+    """/update, laid out like Telegram's /update (v1.24.44): one short line
+    per stage (checking, updating vA -> vB, updated), no commit list; the
+    separator only shows a spinner while a step runs. True when a new
+    version was installed: the CLI then restarts itself."""
     from .. import __version__ as current
     syne_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    ok, out = await _run_step("Checking for updates…", "git", "fetch", "-q", "origin", cwd=syne_dir, timeout=120)
-    if not ok:
-        _step(False, f"Cannot reach GitHub: {out.splitlines()[-1] if out else 'git fetch failed'}")
+    def _say(text: str) -> None:
+        _write(f"\033[2K  {text}\n")
+
+    def _fail(text: str, out: str = "") -> bool:
+        _say(f"{_FG_ERROR}✗{_RESET} {text}")
+        for line in out.splitlines()[-6:]:
+            _say(f"  {_DIM}{line[:max(10, _term_cols - 8)]}{_RESET}")
         _write("\n")
         return False
-    ok, src = await _run_step("Checking for updates…", "git", "show", "origin/main:syne/__init__.py", cwd=syne_dir)
+
+    _say(f"{_DIM}Checking for updates...{_RESET}")
+    ok, out = await _run_step("Working…", "git", "fetch", "-q", "origin", cwd=syne_dir, timeout=120)
+    if not ok:
+        return _fail("Cannot reach GitHub", out)
+    ok, src = await _run_step("Working…", "git", "show", "origin/main:syne/__init__.py", cwd=syne_dir)
     m = re.search(r'__version__\s*=\s*"([^"]+)"', src) if ok else None
     remote = m.group(1) if m else ""
     if not remote or remote == current:
-        _step(True, f"Already up to date (v{current})")
+        _say(f"{_DIM_GREEN}✓{_RESET} Already up to date (v{current})")
         _write("\n")
         return False
 
-    _step(True, f"New version: v{current} → {_BOLD}v{remote}{_RESET}")
-    ok, log = await _run_step("Checking for updates…", "git", "log", "--format=%s", "HEAD..origin/main",
-                              cwd=syne_dir)
-    if ok and log:
-        subjects = log.splitlines()
-        for subj in subjects[:5]:
-            subj = subj if len(subj) <= 90 else subj[:87] + "..."
-            _write(f"      {_DIM}• {subj}{_RESET}\n")
-        if len(subjects) > 5:
-            _write(f"      {_DIM}… and {len(subjects) - 5} more{_RESET}\n")
-
-    ok, out = await _run_step("Downloading (git pull)…", "git", "pull", "--ff-only", "-q", "origin", "main",
+    _say(f"{_DIM}Updating v{current} → v{remote}...{_RESET}")
+    ok, out = await _run_step("Working…", "git", "pull", "--ff-only", "-q", "origin", "main",
                               cwd=syne_dir, timeout=300)
     if not ok:
-        _step(False, "git pull failed")
-        for line in out.splitlines()[-6:]:
-            _write(f"      {_DIM}{line}{_RESET}\n")
-        _write("\n")
-        return False
-    _step(True, "Downloaded")
-
-    ok, out = await _run_step("Installing…", sys.executable, "-m", "pip", "install", "-q", "-e", ".",
+        return _fail("Git pull failed", out)
+    ok, out = await _run_step("Working…", sys.executable, "-m", "pip", "install", "-q", "-e", ".",
                               cwd=syne_dir, timeout=600)
     if not ok:
-        _step(False, "Install failed")
-        for line in out.splitlines()[-6:]:
-            _write(f"      {_DIM}{line}{_RESET}\n")
-        _write("\n")
-        return False
-    _step(True, "Installed")
+        return _fail("Install failed", out)
 
     import subprocess
     if subprocess.run(["systemctl", "--user", "is-enabled", "syne-node"],
                       capture_output=True).returncode == 0:
         r = subprocess.run(["systemctl", "--user", "restart", "syne-node"], capture_output=True, text=True)
-        _step(r.returncode == 0, "Node service restarted" if r.returncode == 0
-              else f"Node service restart failed: {r.stderr.strip()}")
+        if r.returncode != 0:
+            _say(f"{_DIM_YELLOW}Node service restart failed: {r.stderr.strip()[:120]}{_RESET}")
 
     new = _installed_version() or remote
-    _write(f"\n  {_BOLD}Updated to v{new}.{_RESET} Restarting the CLI...\n")
-    await asyncio.sleep(1.5)
+    _say(f"{_DIM_GREEN}✓{_RESET} Updated to v{new}, restarting...")
+    await asyncio.sleep(1.0)
     return True
 
 

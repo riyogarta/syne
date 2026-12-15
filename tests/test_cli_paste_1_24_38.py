@@ -80,23 +80,47 @@ def test_node_cli_update_new_version_restarts(monkeypatch):
     from syne import __version__ as current
     steps, text, restart = _fake_update(monkeypatch, "9.0.0")
     assert restart is True
-    assert f"New version: v{current} → v9.0.0" in text
-    assert "• v9.0.0: fitur baru" in text
-    assert "✓ Downloaded" in text and "✓ Installed" in text and "Restarting the CLI" in text
+    # Telegram-like: three short lines, no commit list
+    assert "Checking for updates..." in text
+    assert f"Updating v{current} → v9.0.0..." in text
+    assert "✓ Updated to v9.0.0, restarting..." in text
+    assert "fitur baru" not in text
     assert ("git", "pull") in steps and ("pip",) in steps
+    assert ("git", "log") not in steps
 
 
 def test_node_cli_update_same_version_stays(monkeypatch):
     from syne import __version__ as current
     steps, text, restart = _fake_update(monkeypatch, current)
-    assert restart is False and f"Already up to date (v{current})" in text
+    assert restart is False and f"✓ Already up to date (v{current})" in text
     assert ("git", "pull") not in steps
 
 
 def test_node_cli_update_pull_failure(monkeypatch):
     steps, text, restart = _fake_update(monkeypatch, "9.0.0", pull_ok=False)
-    assert restart is False and "✗ git pull failed" in text and "local changes" in text
+    assert restart is False and "✗ Git pull failed" in text and "local changes" in text
     assert ("pip",) not in steps
+
+
+def test_node_cli_update_lines_clear_leftovers(monkeypatch):
+    # every line clears the row first, so old text never shows through
+    import asyncio, subprocess
+    out = []
+
+    async def fake_step(label, *cmd, cwd=None, timeout=600):
+        assert label == "Working…"   # the separator does not repeat the text
+        return True, '__version__ = "9.0.0"' if cmd[:2] == ("git", "show") else ""
+
+    async def no_sleep(*a):
+        return None
+    monkeypatch.setattr(C, "_run_step", fake_step)
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(C, "_installed_version", lambda: "9.0.0")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
+    monkeypatch.setattr(C, "_write", out.append)
+    asyncio.run(C._node_cli_update())
+    lines = [w for w in out if w.strip()]
+    assert lines and all(w.startswith("\033[2K") for w in lines)
 
 
 def test_restart_execs_node_cli():
