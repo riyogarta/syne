@@ -82,3 +82,19 @@ def test_header_shows_versions():
     src = inspect.getsource(C.run_cli)
     assert 'f"  {_DIM}Remote | {_ver} | Model:' in src
     assert '_ver += f" (server v{_server_v})"' in src
+
+
+def test_command_output_goes_to_conversation_area(monkeypatch):
+    import asyncio
+    import inspect
+    src = inspect.getsource(C.run_cli)
+    i = src.index('if user_input.startswith("/"):')
+    assert src.index("_to_output()", i) < src.index('if cmd_word in ("/exit", "/quit", "/q"):', i)
+    out = []
+    monkeypatch.setattr(C, "_write", out.append)
+    monkeypatch.setattr(C, "_sr_end", 20)
+    C._to_output()
+    assert out == ["\033[20;1H"]
+    # the busy label is the only "Checking for updates" (no duplicate line)
+    upd = inspect.getsource(C._node_cli_update)
+    assert '_write(f"  {_DIM}Checking for updates...' not in upd

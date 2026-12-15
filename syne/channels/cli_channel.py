@@ -1126,6 +1126,12 @@ def _installed_version() -> str:
         return ""
 
 
+def _to_output() -> None:
+    """Put the cursor at the bottom of the conversation area, where the next
+    line of output is written (and scrolls the area up)."""
+    _write(f"\033[{_sr_end};1H")
+
+
 async def _run_step(label: str, *cmd, cwd: str = None, timeout: int = 600) -> tuple[bool, str]:
     """Run one update step with the busy indicator; returns (ok, output)."""
     _start_busy(label)
@@ -1157,7 +1163,6 @@ async def _node_cli_update() -> bool:
     from .. import __version__ as current
     syne_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    _write(f"  {_DIM}Checking for updates...{_RESET}\n")
     ok, out = await _run_step("Checking for updates…", "git", "fetch", "-q", "origin", cwd=syne_dir, timeout=120)
     if not ok:
         _step(False, f"Cannot reach GitHub: {out.splitlines()[-1] if out else 'git fetch failed'}")
@@ -1228,11 +1233,13 @@ async def _node_cli_token(node_client, listen_task, loop):
     try:
         _move_to_input()
         url = await loop.run_in_executor(None, _blocking_read_line, [])
+        _to_output()
         if url is None:
             return listen_task
         _write(f"  New node token:\n")
         _move_to_input()
         token = await loop.run_in_executor(None, _blocking_read_line, [])
+        _to_output()
     except KeyboardInterrupt:
         _write(f"  {_DIM}Token not changed.{_RESET}\n\n")
         return listen_task
@@ -1626,6 +1633,9 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
             # ── Slash commands ──
             if user_input.startswith("/"):
+                # Command output goes to the conversation area, not onto the
+                # "> " input line the cursor was just left on (v1.24.43).
+                _to_output()
                 cmd_word = user_input.split()[0].lower()
                 if cmd_word in ("/exit", "/quit", "/q"):
                     break
