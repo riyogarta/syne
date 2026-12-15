@@ -2760,6 +2760,14 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _write("\n\n")
             _mark_answer_block()
             globals()["_after_echo"] = True
+            # The conversation goes on below the message (v1.24.64): the
+            # row noted before it was kept, and _to_output() below sent the
+            # answer back there, over the message, whenever the screen was
+            # not full yet (after /new, a new folder). Counted, then asked
+            # from the terminal (which also knows about wrapped lines).
+            _echo_row = _sr_end if _out_row is None else min(_out_row, _sr_end)
+            globals()["_out_row"] = min(_echo_row + len(_user_lines) + 2, _sr_end)
+            _note_output_row()
 
             # Clear input line (the cursor comes back to the output, which
             # may not reach the bottom yet: v1.24.55)
