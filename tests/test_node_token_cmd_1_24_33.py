@@ -66,3 +66,13 @@ def test_new_address_entered(monkeypatch, tmp_path):
     r = CliRunner().invoke(cli, ["node", "token"], input="node.example.com\nTOK\n")
     assert "[wss://syne.surelden.com]" in r.output        # current address shown as default
     assert seen["url"] == "wss://node.example.com"
+
+
+def test_normalize_gateway_url():
+    from syne.cli.cmd_node import _normalize_gateway_url as N
+    assert N("ws.example.com") == "wss://ws.example.com"
+    assert N("wss-gw.example.com:8443") == "wss://wss-gw.example.com:8443"
+    assert N("syne.surelden.com") == "wss://syne.surelden.com"
+    assert N("ws://10.0.0.5:8765") == "ws://10.0.0.5:8765"
+    assert N("WSS://Syne.Example.com") == "wss://Syne.Example.com"
+    assert N("  wss://x.y  ") == "wss://x.y"

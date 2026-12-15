@@ -47,9 +47,7 @@ async def _node_init_async():
     gateway_url = click.prompt("Gateway URL")
     token = click.prompt("Node token").strip()
 
-    # Normalize URL
-    if not gateway_url.startswith("ws"):
-        gateway_url = f"wss://{gateway_url}"
+    gateway_url = _normalize_gateway_url(gateway_url)
 
     if gateway_url.startswith("ws://"):
         console.print("[yellow]WARNING: ws:// is not encrypted: the token, the commands and the files[/yellow]")
@@ -80,6 +78,17 @@ async def _node_init_async():
             console.print(f"[dim]{line}[/dim]")
 
 
+def _normalize_gateway_url(url: str) -> str:
+    """Add wss:// to an address typed without a scheme (v1.24.36: a host
+    that merely starts with "ws", like ws.example.com, gets it too)."""
+    url = (url or "").strip()
+    low = url.lower()
+    if low.startswith("ws://") or low.startswith("wss://"):
+        scheme, rest = url.split("://", 1)
+        return f"{scheme.lower()}://{rest}"
+    return f"wss://{url}"
+
+
 @node.command(name="token")
 def node_token():
     """Replace this machine's node token (after New token in /nodes).
@@ -96,8 +105,7 @@ def node_token():
         return
     console.print(f"Node '{cfg.get('display_name', '?')}'")
     url = click.prompt("Gateway URL", default=cfg.get("gateway", "") or None).strip()
-    if not url.startswith("ws"):
-        url = f"wss://{url}"
+    url = _normalize_gateway_url(url)
     if url.startswith("ws://") and url != cfg.get("gateway"):
         console.print("[yellow]WARNING: ws:// is not encrypted: the token, the commands and the files[/yellow]")
         console.print("[yellow]this node handles can be read on the way. Fine on a private network or VPN.[/yellow]")
