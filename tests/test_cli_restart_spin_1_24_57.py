@@ -39,3 +39,41 @@ def test_restart_flow():
     assert 'os.environ.pop("SYNE_CLI_RESTARTED", "")' in src
     i = src.index("if restart_cli:\n            # the screen stays")
     assert "Restarting…" in src[i:i + 600]
+
+
+def test_goodbye_is_an_answer_line():
+    # v1.24.58: "● Goodbye!" after the conversation, prompt area cleared
+    src = inspect.getsource(C.run_cli)
+    assert '_write(f"\\033[2K\\n{_ANSWER_MARK}Goodbye!\\n\\n")' in src
+    i = src.rindex("Goodbye!")
+    assert "_to_output()" in src[i - 400:i]
+
+
+def test_update_shows_pull_summary(monkeypatch):
+    # v1.24.58: the git pull summary (files, insertions) like `syne update`
+    import asyncio
+    import syne
+    monkeypatch.setattr(syne, "__version__", "1.24.57")
+    said = []
+    monkeypatch.setattr(C, "_out", said.append)
+    monkeypatch.setattr(C, "_write", lambda t: None)
+    monkeypatch.setattr(C, "_term_cols", 100)
+    pull = ("From https://github.com/x/syne\n * branch main -> FETCH_HEAD\n"
+            "Updating b561899..bd71479\nFast-forward\n syne/__init__.py | 2 +-\n"
+            " 1 file changed, 1 insertion(+), 1 deletion(-)")
+
+    async def step(label, *cmd, cwd=None, timeout=600):
+        if cmd[:2] == ("git", "show"):
+            return True, '__version__ = "1.24.58"'
+        if cmd[:2] == ("git", "pull"):
+            assert "-q" not in cmd
+            return True, pull
+        if cmd[1:3] == ("-m", "pip"):
+            return False, "stop here"
+        return True, ""
+    monkeypatch.setattr(C, "_run_step", step)
+    asyncio.run(C._node_cli_update())
+    text = "".join(said)
+    assert "Updating b561899..bd71479" in text and "Fast-forward" in text
+    assert "1 file changed, 1 insertion(+)" in text
+    assert "From https://" not in text

@@ -2244,10 +2244,14 @@ async def _node_cli_update() -> bool:
         return False
 
     _say(f"{_DIM}Updating v{current} → v{remote}...{_RESET}")
-    ok, out = await _run_step("Working…", "git", "pull", "--ff-only", "-q", "origin", "main",
+    ok, out = await _run_step("Working…", "git", "pull", "--ff-only", "origin", "main",
                               cwd=syne_dir, timeout=300)
     if not ok:
         return _fail("Git pull failed", out)
+    # What changed, as `syne update` and Telegram show it (v1.24.58)
+    for line in out.splitlines():
+        if line.strip() and not line.startswith("From "):
+            _say(f"  {_DIM}{line.rstrip()[:max(10, _term_cols - 6)]}{_RESET}")
     ok, out = await _run_step("Working…", sys.executable, "-m", "pip", "install", "-q", "-e", ".",
                               cwd=syne_dir, timeout=600)
     if not ok:
@@ -3012,9 +3016,14 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _write(f"\033[{_sep_row};1H\033[2K{_DIM}──{_RESET}{label}{_DIM}{'─' * fill}{_RESET}"
                    f"\033[{_input_row};1H\033[2K")
         else:
-            _write("\033[?25h\033[r")
-            _write(f"\033[{_term_rows};1H\n")  # move to bottom
-            _write(f"  {_DIM}Goodbye!{_RESET}\n")
+            # The prompt area goes, "● Goodbye!" follows the conversation
+            # like an answer (v1.24.58: it came under a leftover "> " line,
+            # without the marker), and the shell carries on below it.
+            clear = "".join(f"\033[{r};1H\033[2K" for r in range(_sr_end + 1, _term_rows + 1))
+            _write(clear)
+            _to_output()
+            _write(f"\033[2K\n{_ANSWER_MARK}Goodbye!\n\n")
+            _write("\0337\033[r\0338\033[?25h")
         if remote_mode:
             if listen_task:
                 listen_task.cancel()
