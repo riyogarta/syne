@@ -215,7 +215,7 @@ async def _start_spinner(message: str = "Working..."):
 _busy_task = None
 
 
-def _start_busy() -> None:
+def _start_busy(label: str = "Working…") -> None:
     global _busy_task
     _stop_busy(redraw=False)
     started = time.time()
@@ -226,9 +226,10 @@ def _start_busy() -> None:
             while True:
                 frame = _SPINNER_FRAMES[i % len(_SPINNER_FRAMES)]
                 secs = int(time.time() - started)
-                label = f" {_DIM_CYAN}{frame}{_RESET} {_DIM}Working… {secs}s · Ctrl+C to interrupt{_RESET} "
-                fill = max(0, _term_cols - _visible_len(label) - 2)
-                _write(f"\0337\033[{_sep_row};1H\033[2K{_DIM}──{_RESET}{label}{_DIM}{'─' * fill}{_RESET}\0338")
+                text = f"{label} {secs}s · Ctrl+C to interrupt"
+                label_s = f" {_DIM_CYAN}{frame}{_RESET} {_DIM}{text}{_RESET} "
+                fill = max(0, _term_cols - _visible_len(label_s) - 2)
+                _write(f"\0337\033[{_sep_row};1H\033[2K{_DIM}──{_RESET}{label_s}{_DIM}{'─' * fill}{_RESET}\0338")
                 i += 1
                 await asyncio.sleep(0.1)
         except asyncio.CancelledError:
@@ -1129,6 +1130,10 @@ async def _node_cli_update() -> bool:
     """/update: run `syne update` on this machine and show its output.
     True when a new version was installed: the CLI then restarts itself."""
     _write(f"  {_DIM}Updating Syne on this machine...{_RESET}\n")
+    # Lines appear as syne update prints them, with the busy indicator on
+    # the separator meanwhile (v1.24.41: it looked frozen until the end).
+    _start_busy("Updating…")
+    ansi = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
     try:
         proc = await asyncio.create_subprocess_exec(
             _syne_bin(), "update",
@@ -1136,13 +1141,23 @@ async def _node_cli_update() -> bool:
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=600)
+
+        async def _pump():
+            while True:
+                raw = await proc.stdout.readline()
+                if not raw:
+                    break
+                line = ansi.sub("", raw.decode("utf-8", errors="replace")).rstrip()
+                line = line.split("\r")[-1]          # keep the last state of \r progress
+                if line.strip():
+                    _write(f"  {_DIM}{line}{_RESET}\n")
+            await proc.wait()
+        await asyncio.wait_for(_pump(), timeout=600)
     except Exception as e:
+        _stop_busy()
         _write(f"  {_FG_ERROR}Update failed: {e}{_RESET}\n\n")
         return False
-    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.decode("utf-8", errors="replace")).strip()
-    for line in text.splitlines()[-40:]:
-        _write(f"  {_DIM}{line}{_RESET}\n")
+    _stop_busy()
     if proc.returncode != 0:
         _write(f"\n  {_FG_ERROR}syne update ended with exit code {proc.returncode}.{_RESET}\n\n")
         return False
@@ -1183,9 +1198,12 @@ async def _node_cli_token(node_client, listen_task, loop):
         _write(f"  {_DIM}Token not changed.{_RESET}\n\n")
         return listen_task
     _write(f"  {_DIM}Checking the token with {url}...{_RESET}\n")
+    _start_busy("Checking the token…")
     try:
         new = await setup_with_token(url, token)
+        _stop_busy()
     except Exception as e:
+        _stop_busy()
         _write(f"  {_FG_ERROR}Token not changed: {e}{_RESET}\n")
         for line in _pairing_hints(url, e):
             _write(f"  {_DIM}{line}{_RESET}\n")

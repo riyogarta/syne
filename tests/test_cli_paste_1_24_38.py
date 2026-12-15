@@ -51,11 +51,21 @@ def _fake_update(monkeypatch, installed):
     import asyncio
     calls = []
 
+    class _Out:
+        def __init__(self):
+            self.lines = [b"\x1b[32mUpdated\x1b[0m\n", b"Downloading 10%\rDownloading 100%\n"]
+
+        async def readline(self):
+            return self.lines.pop(0) if self.lines else b""
+
     class P:
         returncode = 0
 
-        async def communicate(self):
-            return b"\x1b[32mUpdated\x1b[0m\n", b""
+        def __init__(self):
+            self.stdout = _Out()
+
+        async def wait(self):
+            return 0
 
     async def fake_exec(*args, **kw):
         calls.append(args)
@@ -66,9 +76,13 @@ def _fake_update(monkeypatch, installed):
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(asyncio, "sleep", no_sleep)
     monkeypatch.setattr(C, "_installed_version", lambda: installed)
+    busy = []
+    monkeypatch.setattr(C, "_start_busy", lambda label="": busy.append(label))
+    monkeypatch.setattr(C, "_stop_busy", lambda redraw=True: busy.append("stop"))
     out = []
     monkeypatch.setattr(C, "_write", out.append)
     restart = asyncio.run(C._node_cli_update())
+    assert busy == ["Updating…", "stop"]
     return calls, "".join(out), restart
 
 
@@ -76,6 +90,7 @@ def test_node_cli_update_new_version_restarts(monkeypatch):
     calls, text, restart = _fake_update(monkeypatch, "99.0.0")
     assert calls[0][1] == "update"
     assert restart is True and "Restarting the CLI" in text and "\x1b[32m" not in text
+    assert "Downloading 100%" in text and "Downloading 10%" not in text
 
 
 def test_node_cli_update_same_version_stays(monkeypatch):
