@@ -81,13 +81,12 @@ async def _node_init_async():
 
 
 @node.command(name="token")
-@click.option("--gateway", "gateway_url", default="", help="Change the gateway address too.")
-def node_token(gateway_url):
+def node_token():
     """Replace this machine's node token (after New token in /nodes).
 
-    Keeps the gateway address unless --gateway is given. The token is asked
-    for, checked with the server, saved, and the node daemon is restarted.
-    A rejected token leaves the old setup as it was.
+    Asks for the gateway address (the current one is the default: Enter
+    keeps it) and the token, checks them with the server, saves them and
+    restarts the node daemon. A rejected token leaves the old setup as it was.
     """
     from ..node.client import load_node_config, setup_with_token
 
@@ -95,10 +94,15 @@ def node_token(gateway_url):
     if not cfg:
         console.print("[red]This machine is not set up as a node yet. Run: syne node init[/red]")
         return
-    url = (gateway_url or cfg.get("gateway", "")).strip()
+    console.print(f"Node '{cfg.get('display_name', '?')}'")
+    url = click.prompt("Gateway URL", default=cfg.get("gateway", "") or None).strip()
     if not url.startswith("ws"):
         url = f"wss://{url}"
-    console.print(f"Node '{cfg.get('display_name', '?')}' — gateway {url}")
+    if url.startswith("ws://") and url != cfg.get("gateway"):
+        console.print("[yellow]WARNING: ws:// is not encrypted: the token, the commands and the files[/yellow]")
+        console.print("[yellow]this node handles can be read on the way. Fine on a private network or VPN.[/yellow]")
+        if not click.confirm("Continue anyway?", default=False):
+            return
     token = click.prompt("New node token").strip()
     console.print(f"[dim]Checking the token with {url}...[/dim]")
     try:
