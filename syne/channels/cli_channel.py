@@ -526,7 +526,7 @@ _COMMAND_HINTS = {
     "/cd": "Move to another folder and its conversation (/cd ~/project)",
     "/copy": "Copy the last answer (/copy 2 = its second code block)",
     "!": "Run a command here; Syne sees the output with your next message",
-    "@": "Attach a file, image, PDF/Office file or folder (Tab completes; drag files here too)",
+    "@": "Attach a file, image, PDF/Office file or folder: type part of its name",
     "/update": "Update Syne on this machine",
     "/token": "Replace this machine's node token and address",
     "/cost": "Show token usage of this session",
@@ -571,6 +571,107 @@ def _complete_mention(buf: str) -> str:
     if not word.startswith("@"):
         return buf
     return buf[:cut] + "@" + _complete_path(word[1:], dirs_only=False)
+
+
+# ── "@" file suggestions, like Claude Code (v1.24.51) ──
+_HINT_GRAY = "\033[38;5;242m"   # hint text that should not compete with the prompt
+_SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache",
+              ".pytest_cache", ".tox", "dist", "build", ".idea", ".cache"}
+_project_cache: dict[str, tuple[float, list[str]]] = {}
+_MENTION_AT_END = re.compile(r'(?:^|\s)@([^\s"]*)$')
+
+
+def _project_files(cwd: str) -> list[str]:
+    """Files and folders under cwd, relative ("a/b.py", folders end with
+    "/"), for "@" suggestions. git's list when cwd is in a repository
+    (ignored files left out), otherwise a walk without hidden and build
+    folders; at most 20000 files, kept for 15 seconds."""
+    import subprocess
+    now = time.time()
+    hit = _project_cache.get(cwd)
+    if hit and now - hit[0] < 15:
+        return hit[1]
+    files: list[str] = []
+    try:
+        r = subprocess.run(["git", "-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard"],
+                           capture_output=True, text=True, timeout=3)
+        if r.returncode == 0:
+            files = [f for f in r.stdout.splitlines() if f][:20000]
+    except Exception:
+        files = []
+    if not files:
+        for root, dirs, names in os.walk(cwd):
+            dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+            rel = os.path.relpath(root, cwd)
+            for n in sorted(names):
+                if not n.startswith("."):
+                    files.append(n if rel == "." else os.path.join(rel, n))
+            if len(files) >= 20000:
+                break
+    folders = sorted({os.path.dirname(f) + "/" for f in files if os.path.dirname(f)})
+    # every parent folder too ("a/b/c.py" gives "a/" and "a/b/")
+    more = set()
+    for d in folders:
+        parts = d.rstrip("/").split("/")
+        for i in range(1, len(parts)):
+            more.add("/".join(parts[:i]) + "/")
+    entries = sorted(set(folders) | more) + files
+    _project_cache[cwd] = (now, entries)
+    return entries
+
+
+def _path_suggestions(typed: str, cwd: str, limit: int = 8) -> list[str]:
+    """What "@typed" may mean. With a "/" or "~" in it: the entries of that
+    folder starting with the rest (like a shell). Otherwise every file and
+    folder of the project whose path contains it, best first: name starts
+    with it, then name contains it, then path contains it; shorter first."""
+    if "/" in typed or typed.startswith("~"):
+        head, part = os.path.split(typed)
+        base = os.path.join(cwd, os.path.expanduser(head)) if head else cwd
+        try:
+            entries = [(e.name, e.is_dir()) for e in os.scandir(base)
+                       if e.name.lower().startswith(part.lower())
+                       and (part.startswith(".") or not e.name.startswith("."))
+                       and not (e.name in _SKIP_DIRS and e.name != part)]
+        except OSError:
+            return []
+        entries.sort(key=lambda x: (not x[1], x[0].lower()))
+        return [os.path.join(head, n) + ("/" if d else "") for n, d in entries[:limit]]
+    entries = _project_files(cwd)
+    if not typed:
+        top = [e for e in entries if "/" not in e.rstrip("/")]
+        return sorted(top, key=lambda e: (not e.endswith("/"), e.lower()))[:limit]
+    q = typed.lower()
+    scored = []
+    for e in entries:
+        low = e.lower()
+        if q not in low:
+            continue
+        name = os.path.basename(low.rstrip("/"))
+        rank = 0 if name.startswith(q) else 1 if q in name else 2
+        scored.append((rank, len(e), e))
+    scored.sort()
+    return [e for _, _, e in scored[:limit]]
+
+
+def _mention_choices(buf: str, cursor: int) -> list[str]:
+    """Suggestions for the "@word" being typed at the cursor (node mode)."""
+    if not _remote_cli or cursor != len(buf):
+        return []
+    m = _MENTION_AT_END.search(buf)
+    if not m:
+        return []
+    return _path_suggestions(m.group(1), os.getcwd())
+
+
+def _insert_mention(buf: str, choice: str) -> str:
+    """Put the chosen path in place of the "@word" at the end; a file gets
+    a space after it, a folder does not (to go on into it)."""
+    m = _MENTION_AT_END.search(buf)
+    start = m.start(1) - 1 if m else len(buf)
+    if any(c.isspace() for c in choice):
+        return buf[:start] + f'@"{choice}" '
+    return buf[:start] + "@" + choice + ("" if choice.endswith("/") else " ")
 
 
 def _cd_target(arg: str, cwd: str) -> str:
@@ -791,6 +892,17 @@ def _clipboard_get(tool: str, mime: str) -> bytes:
     if tool == "wl-paste":
         return _clip_run(["wl-paste", "-n", "-t", mime])
     return _clip_run(["xclip", "-selection", "clipboard", "-t", mime, "-o"])
+
+
+def _clipboard_tool_missing() -> str:
+    """The package to install when no clipboard tool is there, else ""."""
+    import shutil
+    if any(shutil.which(t) for t in ("wl-paste", "xclip", "xsel", "pbpaste")):
+        return ""
+    return "wl-clipboard" if os.environ.get("WAYLAND_DISPLAY") else "xclip"
+
+
+_clip_hint_shown = False
 
 
 def _mention_for(path: str) -> str:
@@ -1028,9 +1140,19 @@ def _redraw_input(buf: str, cursor: int):
     if editor_lines < 1:
         editor_lines = 1
 
-    # /command hints sit between the separator and the input (v1.24.38)
-    hints = _command_hints(buf)[:max(0, h // 3)]
-    n_hints = len(hints)
+    # Hints sit between the separator and the input: /commands (v1.24.38),
+    # the "!" / "@" explanation, "@" file suggestions (v1.24.51)
+    info = _command_hints(buf)
+    paths = _mention_choices(buf, cursor)
+    if buf.startswith("/"):
+        rows = [(c, _COMMAND_HINTS.get(c, ""), "cmd") for c in info]
+        choices = info if len(info) > 1 else []
+    else:
+        rows = [(c, _COMMAND_HINTS.get(c, ""), "info") for c in info]
+        rows += [(pth, "folder" if pth.endswith("/") else "", "path") for pth in paths]
+        choices = paths
+    rows = rows[:max(0, h // 3)]
+    n_hints = len(rows)
 
     new_sr_end = h - 1 - editor_lines - n_hints
     new_sep_row = new_sr_end + 1
@@ -1047,24 +1169,30 @@ def _redraw_input(buf: str, cursor: int):
 
     _draw_separator()
 
-    # Command and its description, both readable (v1.24.48: the
-    # description was dim and easy to miss).
     global _hint_sel, _hint_last
-    if hints != _hint_last:
-        _hint_sel, _hint_last = 0, list(hints)
-    _hint_sel = min(_hint_sel, max(0, len(hints) - 1))
-    choosable = buf.startswith("/") and len(hints) > 1
-    pad = max((len(c) for c in hints), default=0) + 2
-    for i, cmd in enumerate(hints):
-        desc = _COMMAND_HINTS.get(cmd, "")
-        line = f"  {cmd:<{pad}}{desc}"[:max(1, w - 1)]
+    if choices != _hint_last:
+        _hint_sel, _hint_last = 0, list(choices)
+    _hint_sel = min(_hint_sel, max(0, len(choices) - 1))
+    pad = max((len(c) for c, _, k in rows if k != "path"), default=0) + 2
+    for i, (label, desc, kind) in enumerate(rows):
         row = new_sep_row + 1 + i
-        if choosable and i == _hint_sel:
+        chosen = bool(choices) and kind != "info" and label == choices[_hint_sel]
+        if kind == "path":
+            line = f"  @{label}" + (f"  {desc}" if desc else "")
+        else:
+            line = f"  {label:<{pad}}{desc}"
+        line = line[:max(1, w - 1)]
+        if chosen:
             # the chosen one: marker and inverted colours
             sel = ("› " + line[2:])[:max(1, w - 1)]
             _write(f"\033[{row};1H\033[2K\033[7m{_BOLD}{sel}{_RESET}")
-        else:
+        elif kind == "cmd":
+            # Command and its description, both readable (v1.24.48)
             _write(f"\033[{row};1H\033[2K{_BOLD}{line[:pad + 2]}{_RESET}{line[pad + 2:]}")
+        else:
+            # "!"/"@" explanation and file suggestions in dark grey, so
+            # they do not compete with the prompt (v1.24.51)
+            _write(f"\033[{row};1H\033[2K{_HINT_GRAY}{line}{_RESET}")
 
     # Scroll to keep cursor visible
     if len(visual) > max_editor:
@@ -1148,6 +1276,23 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
                     _redraw_input(buf, cursor)
                     tty.setraw(fd)
+                elif not _clip_hint_shown and (pkg := _clipboard_tool_missing()):
+                    # Ctrl+V did nothing: say why, once (v1.24.51)
+                    globals()["_clip_hint_shown"] = True
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                    _write(f"\0337\033[{_sr_end};1H\n  {_DIM_YELLOW}Ctrl+V needs a clipboard tool: "
+                           f"sudo apt install {pkg}{_RESET}\n\0338")
+                    _redraw_input(buf, cursor)
+                    tty.setraw(fd)
+                continue
+
+            if key == "enter" and (paths := _mention_choices(buf, cursor)):
+                # Enter takes the chosen file suggestion (v1.24.51)
+                buf = _insert_mention(buf, paths[min(_hint_sel, len(paths) - 1)])
+                cursor = len(buf)
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                _redraw_input(buf, cursor)
+                tty.setraw(fd)
                 continue
 
             if key == "enter":
@@ -1262,9 +1407,9 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 _redraw_input(buf, cursor)
                 tty.setraw(fd)
 
-            elif key in ("up", "down") and len(_slash_hints(buf)) > 1:
-                # Choose in the /command list (v1.24.50)
-                n = len(_slash_hints(buf))
+            elif key in ("up", "down") and (len(_slash_hints(buf)) > 1 or _mention_choices(buf, cursor)):
+                # Choose in the /command list (v1.24.50) or the "@" files
+                n = len(_slash_hints(buf)) if buf.startswith("/") else len(_mention_choices(buf, cursor))
                 globals()["_hint_sel"] = (_hint_sel + (1 if key == "down" else -1)) % n
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
                 _redraw_input(buf, cursor)
@@ -1324,7 +1469,14 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     tty.setraw(fd)
 
             elif key == "tab":
-                if _remote_cli and cursor == len(buf) and re.search(r"(^|\s)@\S*$", buf):
+                if (paths := _mention_choices(buf, cursor)):
+                    # The chosen "@" suggestion (v1.24.51)
+                    buf = _insert_mention(buf, paths[min(_hint_sel, len(paths) - 1)])
+                    cursor = len(buf)
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                    _redraw_input(buf, cursor)
+                    tty.setraw(fd)
+                elif _remote_cli and cursor == len(buf) and re.search(r"(^|\s)@\S*$", buf):
                     # File and folder names after "@" (v1.24.49)
                     new_buf = _complete_mention(buf)
                     if new_buf != buf:

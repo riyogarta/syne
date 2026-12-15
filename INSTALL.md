@@ -113,7 +113,7 @@ The node checks the server's certificate like a browser does, so a self-signed c
 **Several machines on one token**: `/nodes` → the node lists every connected machine (hostname, platform, address, since when) — a machine you do not recognise means the token leaked: Revoke or New token. To run something on one of them, name it as `name@host` (e.g. "run df -h on E14-riyo@laptop"); with several machines connected and no host, Syne asks which one instead of guessing. Two machines with the same hostname get a short id: `E14-riyo@laptop#3f9a2c`. Remote mode in Telegram asks for the machine and stays on it.
 
 **On the node**:
-1. Run the installer and choose `3. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing.
+1. Run the installer and choose `3. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing, or on a desktop session the clipboard tool (`xclip` on X11, `wl-clipboard` on Wayland) that lets `syne node cli` paste screenshots with Ctrl+V. On a node set up earlier, install it by hand: `sudo apt install xclip` (Ctrl+V says so when it is missing).
 2. Enter the gateway address (`wss://syne.example.com` through a Cloudflare Tunnel, `wss://syne.example.com:8443` through a proxied domain, or `ws://<server-ip>:8765` on a private network) and the token.
 3. The token is checked with the server, the `syne-node` background service is installed and started (systemd user service, starts on boot), and the `syne` command is put in `~/.local/bin`.
 

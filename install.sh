@@ -136,6 +136,28 @@ if [ -n "$PKGS" ]; then
     echo "✓ System packages installed"
 fi
 
+# ── 4b. Clipboard tool for the node CLI (v1.24.51) ─────────
+# Ctrl+V in `syne node cli` reads screenshots and copied files with it; a
+# terminal can only paste text. Only on a desktop session (over SSH there
+# is no clipboard), and a failure does not stop the install.
+if [ "$INSTALL_MODE" = "node" ] && command -v apt-get &>/dev/null; then
+    CLIP_PKG=""
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        command -v wl-paste &>/dev/null || CLIP_PKG="wl-clipboard"
+    elif [ -n "${DISPLAY:-}" ]; then
+        command -v xclip &>/dev/null || CLIP_PKG="xclip"
+    fi
+    if [ -n "$CLIP_PKG" ]; then
+        echo "Installing $CLIP_PKG (paste screenshots into the CLI with Ctrl+V)..."
+        if sudo apt-get install -y -qq "$CLIP_PKG" \
+            || { sudo apt-get update -qq && sudo apt-get install -y -qq "$CLIP_PKG"; }; then
+            echo "✓ $CLIP_PKG installed"
+        else
+            echo "⚠ Could not install $CLIP_PKG — install it later: sudo apt install $CLIP_PKG"
+        fi
+    fi
+fi
+
 # ── 5. Create venv ────────────────────────────────────────
 if [ ! -d ".venv" ]; then
     echo "Creating virtual environment..."
