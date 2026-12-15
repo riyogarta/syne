@@ -2868,7 +2868,21 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         await _record_command(node_client, user_input, cwd)
                         _draw_prompt()
                         continue
-                    elif cmd_word != "/new":
+                    elif cmd_word == "/new":
+                        # Like starting the CLI again (v1.24.63): the server
+                        # closes the session, the screen shows only the
+                        # header, nothing of the old conversation is kept.
+                        await node_client.send_message("/new", cwd=cwd)
+                        _history.clear()
+                        _pending_terminal.clear()
+                        _pasted_images.clear()
+                        globals()["_last_answer"] = ""
+                        _session_usage.total_in = _session_usage.total_out = 0
+                        _setup_screen()
+                        _remote_header(node_client.server_meta, cwd)
+                        _draw_prompt()
+                        continue
+                    else:
                         # Unknown here: say so instead of sending it to the model.
                         _out(f"  {_DIM_YELLOW}Unknown command {cmd_word} — see /help{_RESET}\n\n")
                         await _record_command(node_client, user_input, cwd)
