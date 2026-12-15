@@ -60,9 +60,30 @@ _SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _spinner_task: asyncio.Task | None = None
 
 
+import threading as _threading
+_write_lock = _threading.Lock()
+
+
 def _write(text: str):
-    sys.stdout.write(text)
-    sys.stdout.flush()
+    # one write at a time: the key reader thread and the event loop both
+    # draw (v1.24.59: a notice can now come while you type)
+    with _write_lock:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+
+# True while the CLI waits for you to type (the key reader runs)
+_at_prompt = False
+
+
+def _notice_at_prompt(text: str) -> None:
+    """Put text at the end of the conversation while the prompt is in use,
+    in one write, and come back to where you were typing."""
+    global _out_row
+    row = _sr_end if _out_row is None else min(_out_row, _sr_end)
+    _write(f"\0337\033[{row};1H\033[2K{text}\0338")
+    if _out_row is not None:
+        _out_row = min(row + text.count("\n"), _sr_end)
 
 
 # Output of a node CLI command, kept to be saved in the conversation
@@ -2208,8 +2229,7 @@ async def _check_node_update() -> str:
 
 def _update_notice_line(remote: str) -> str:
     from .. import __version__ as current
-    return (f"  {_DIM_YELLOW}Update available: v{current} → v{remote}. "
-            f"Type /update to install it.{_RESET}\n\n")
+    return f"  {_DIM_YELLOW}Update available: v{current} → v{remote} · /update{_RESET}\n\n"
 
 
 async def _node_cli_update() -> bool:
@@ -2632,14 +2652,24 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                 pass
 
         if remote_mode:
-            try:
-                await asyncio.wait_for(asyncio.shield(_update_check), timeout=3)
-            except Exception:
-                pass
+            # No waiting for GitHub (v1.24.59: a slow fetch, 15 s on a
+            # laptop, missed the 3 s wait and the notice only came after the
+            # first answer). Done already: shown now; else shown the moment
+            # it is done if you are at the prompt, or before the next one.
+            await asyncio.sleep(0)
             if _update_check.done():
                 if not _update_check.cancelled() and _update_check.result():
                     _out(_update_notice_line(_update_check.result()))
                 _update_check = None
+            else:
+                def _update_done(task):
+                    nonlocal _update_check
+                    if _update_check is not task or not _at_prompt:
+                        return
+                    if not task.cancelled() and task.exception() is None and task.result():
+                        _notice_at_prompt(_update_notice_line(task.result()))
+                    _update_check = None
+                _update_check.add_done_callback(_update_done)
         else:
             _update_check = None
 
@@ -2661,7 +2691,11 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     _update_check = None
                 # Move cursor to input area and read
                 _move_to_input()
-                user_input = await loop.run_in_executor(None, _blocking_read_line, _history)
+                globals()["_at_prompt"] = True
+                try:
+                    user_input = await loop.run_in_executor(None, _blocking_read_line, _history)
+                finally:
+                    globals()["_at_prompt"] = False
             except KeyboardInterrupt:
                 now = time.time()
                 if now - _last_ctrl_c < 0.5:
