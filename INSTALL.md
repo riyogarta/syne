@@ -119,11 +119,11 @@ The node checks the server's certificate like a browser does, so a self-signed c
 
 **Access**: a new node starts as **public**. To let it use your memories and owner tools, open `/nodes` → the node → `owner` (or `family`). Running tools on *another* node is owner-only.
 
-Node commands: `syne node cli` (chat), `syne node status`, `syne node restart`, `syne node init` (enter a token again), `syne node unpair` (remove this machine's setup and stop the service; the node stays on the server). On the server: `syne gateway list`, `show`, `revoke`, `activate`, `delete`.
+Node commands: `syne node cli` (chat), `syne node status`, `syne node restart`, `syne node init` (set up with an address and a token), `syne node token` (replace the token after New token in `/nodes`: keeps the address, restarts the node service, no reinstall), `syne node unpair` (remove this machine's setup and stop the service; the node stays on the server). On the server: `syne gateway list`, `show`, `revoke`, `activate`, `delete`.
 
 Updating a node: `syne update` (pulls, installs and restarts the node service). Running the installer again asks for the token again, also on a machine set up before: the old setup is shown and replaced only after the new token is accepted.
 
-Nodes set up before v1.24.30 have no plain token: make a new token in `/nodes` → the node → New token, and enter it with `syne node init` (or the installer) on the machine.
+Nodes set up before v1.24.30 have no plain token: make a new token in `/nodes` → the node → New token, and enter it with `syne node token` on the machine (or `syne node init` / the installer for a machine not set up yet).
 
 Linux with systemd only (the installer uses apt).
 

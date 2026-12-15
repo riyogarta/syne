@@ -6408,6 +6408,7 @@ Or just send me a message!"""
             f"<code>{_html.escape(token)}</code>\n\n"
             "On the remote machine: run the installer and choose Remote node, "
             "or <code>syne node init</code> if Syne is already installed there. "
+            "A machine already set up as this node only needs <code>syne node token</code>. "
             "The same token works on several machines; show it again in /nodes → the node."
         )
 
@@ -6687,7 +6688,7 @@ Or just send me a message!"""
             await query.edit_message_text(
                 f"Make a new token for <b>{name}</b>?\n\n"
                 f"The old token stops working: every machine using it is disconnected "
-                f"until the new token is entered there (syne node init).",
+                f"until the new token is entered there (syne node token).",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )

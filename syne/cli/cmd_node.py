@@ -80,6 +80,46 @@ async def _node_init_async():
             console.print(f"[dim]{line}[/dim]")
 
 
+@node.command(name="token")
+@click.option("--gateway", "gateway_url", default="", help="Change the gateway address too.")
+def node_token(gateway_url):
+    """Replace this machine's node token (after New token in /nodes).
+
+    Keeps the gateway address unless --gateway is given. The token is asked
+    for, checked with the server, saved, and the node daemon is restarted.
+    A rejected token leaves the old setup as it was.
+    """
+    from ..node.client import load_node_config, setup_with_token
+
+    cfg = load_node_config()
+    if not cfg:
+        console.print("[red]This machine is not set up as a node yet. Run: syne node init[/red]")
+        return
+    url = (gateway_url or cfg.get("gateway", "")).strip()
+    if not url.startswith("ws"):
+        url = f"wss://{url}"
+    console.print(f"Node '{cfg.get('display_name', '?')}' — gateway {url}")
+    token = click.prompt("New node token").strip()
+    console.print(f"[dim]Checking the token with {url}...[/dim]")
+    try:
+        new = asyncio.run(setup_with_token(url, token))
+    except Exception as e:
+        console.print(f"[red]Token not changed: {e}[/red]")
+        for line in _pairing_hints(url, e):
+            console.print(f"[dim]{line}[/dim]")
+        return
+    console.print(f"[green]✓ Token saved[/green] (node '{new.get('display_name') or '?'}')")
+    import subprocess as sp
+    if sp.run(["systemctl", "--user", "is-enabled", "syne-node"], capture_output=True).returncode == 0:
+        r = sp.run(["systemctl", "--user", "restart", "syne-node"], capture_output=True, text=True)
+        if r.returncode == 0:
+            console.print("[green]✓ Node daemon restarted with the new token[/green]")
+        else:
+            console.print(f"[yellow]⚠️ Restart failed: {r.stderr.strip()} — run: syne node restart[/yellow]")
+    else:
+        console.print("[dim]No node service installed; start it with: syne node start[/dim]")
+
+
 def _pairing_hints(gateway_url: str, err: Exception) -> list[str]:
     """What to check after a failed setup, for the address actually used
     (v1.24.28: a Cloudflare Tunnel user was told to use ws:// and open 8765)."""
@@ -392,7 +432,8 @@ def gateway_token(name):
             return
         console.print(f"\n[bold]Node '{rec['display_name']}'[/bold] ({rec['node_id']})\n")
         console.print(f"  Token: [bold green]{rec['token']}[/bold green]\n")
-        console.print("[dim]Enter it with 'syne node init' on the remote machine (several machines may share it).[/dim]")
+        console.print("[dim]Enter it with 'syne node init' on the remote machine (several machines may share it);[/dim]")
+        console.print("[dim]a machine already set up only needs: syne node token[/dim]")
     asyncio.run(_with_db(run))
 
 

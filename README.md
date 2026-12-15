@@ -427,6 +427,7 @@ Get the node token from `/nodes` in Telegram (or `syne gateway token <name>` on 
 
 ```bash
 syne node init           # Connect with a node token
+syne node token          # Replace the token (after New token in /nodes), no reinstall
 syne node start          # Start node daemon
 syne node stop           # Stop node daemon
 syne node restart        # Restart node daemon
