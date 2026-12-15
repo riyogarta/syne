@@ -127,6 +127,6 @@ def test_render_history_empty_writes_nothing(monkeypatch):
 
 def test_run_cli_remote_asks_server_unless_fresh():
     src = inspect.getsource(C.run_cli)
-    i = src.index("if remote_mode:\n            # The laptop has no database")
+    i = src.index("# The laptop has no database")
     block = src[i:i + 400]
     assert "if not fresh:" in block and "node_client.fetch_history(cwd=cwd)" in block

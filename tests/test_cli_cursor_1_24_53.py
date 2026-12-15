@@ -89,3 +89,97 @@ def test_cd_enter_runs_existing_folder(dirs, monkeypatch):
 def test_cd_tab_fills(dirs, monkeypatch):
     _editor(monkeypatch, [*_chars("/cd ku"), ("tab", ""), ("ctrl-u", ""), *_chars("x"), ("enter", "")])
     assert C._blocking_read_line([]) == "x"
+
+
+import asyncio
+import inspect as _inspect
+
+
+def test_version_tuple_compares_numbers():
+    assert C._version_tuple("1.24.10") > C._version_tuple("1.24.9")
+    assert C._version_tuple("1.25.00") > C._version_tuple("1.24.99")
+
+
+def _fake_git(monkeypatch, remote, fetch_ok=True):
+    calls = []
+
+    class P:
+        def __init__(self, args):
+            self.args = args
+            self.returncode = 0 if (fetch_ok or "fetch" not in args) else 1
+
+        async def communicate(self):
+            if "show" in self.args:
+                return f'__version__ = "{remote}"\n'.encode(), b""
+            return b"", b""
+
+    async def fake_exec(*args, **kw):
+        calls.append(args)
+        return P(args)
+    monkeypatch.setattr(C.asyncio, "create_subprocess_exec", fake_exec)
+    return calls
+
+
+def test_check_reports_newer(monkeypatch):
+    import syne
+    monkeypatch.setattr(syne, "__version__", "1.24.53")
+    _fake_git(monkeypatch, "1.24.54")
+    assert asyncio.run(C._check_node_update()) == "1.24.54"
+
+
+def test_check_quiet_when_same_older_or_offline(monkeypatch):
+    import syne
+    monkeypatch.setattr(syne, "__version__", "1.24.53")
+    _fake_git(monkeypatch, "1.24.53")
+    assert asyncio.run(C._check_node_update()) == ""
+    _fake_git(monkeypatch, "1.24.40")
+    assert asyncio.run(C._check_node_update()) == ""
+    _fake_git(monkeypatch, "1.24.60", fetch_ok=False)
+    assert asyncio.run(C._check_node_update()) == ""
+
+
+def test_notice_line(monkeypatch):
+    import syne
+    monkeypatch.setattr(syne, "__version__", "1.24.53")
+    line = C._update_notice_line("1.24.54")
+    assert "Update available: v1.24.53 → v1.24.54" in line and "/update" in line
+
+
+def test_cli_starts_check_in_node_mode():
+    src = _inspect.getsource(C.run_cli)
+    assert "_update_check = asyncio.create_task(_check_node_update())" in src
+    assert src.index("_update_check = asyncio.create_task") < src.index("node_client.fetch_history(cwd=cwd)")
+
+
+def _tool_box(monkeypatch):
+    out = []
+    monkeypatch.setattr(C, "_write", out.append)
+    monkeypatch.setattr(C, "_term_width", lambda: 60)
+    monkeypatch.setattr(C, "_last_tool_key", "")
+    C._format_tool_activity("shell", {"command": "ls"}, "a b")
+    return out
+
+
+def test_first_tool_box_after_message_has_no_extra_gap(monkeypatch):
+    # v1.24.54: the echo already leaves a blank line
+    monkeypatch.setattr(C, "_after_echo", True)
+    out = _tool_box(monkeypatch)
+    assert not out[0].startswith("\n")
+    assert C._after_echo is False
+
+
+def test_later_tool_boxes_keep_their_gap(monkeypatch):
+    monkeypatch.setattr(C, "_after_echo", False)
+    assert _tool_box(monkeypatch)[0].startswith("\n")
+
+
+def test_text_before_tool_clears_flag(monkeypatch):
+    monkeypatch.setattr(C, "_after_echo", True)
+    C._lead(C._BASE_INDENT)
+    assert C._after_echo is False
+
+
+def test_echo_sets_flag():
+    src = _inspect.getsource(C.run_cli)
+    assert 'globals()["_after_echo"] = True' in src
+    assert '_clear_echo_gap(); _write(f"  {_DIM_ITALIC}Thinking...' in src

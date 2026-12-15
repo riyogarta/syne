@@ -316,6 +316,17 @@ _ANSWER_MARK = f"{_BOLD}●{_RESET} "
 _answer_mark_pending = False
 
 
+# The cursor sits on the blank line left after the echoed message: the
+# first tool box goes right there instead of adding another blank line
+# (v1.24.54; there was a double gap between the message and the box).
+_after_echo = False
+
+
+def _clear_echo_gap() -> None:
+    global _after_echo
+    _after_echo = False
+
+
 def _mark_answer_block() -> None:
     """The next answer text line opens a new block and gets the marker
     (at the start of an answer and after each tool box)."""
@@ -326,6 +337,7 @@ def _mark_answer_block() -> None:
 def _lead(prefix: str) -> str:
     """Put the answer marker in place of the base indent, once per block."""
     global _answer_mark_pending
+    _clear_echo_gap()
     if _answer_mark_pending and prefix.startswith(_BASE_INDENT):
         _answer_mark_pending = False
         return _ANSWER_MARK + prefix[len(_BASE_INDENT):]
@@ -827,7 +839,10 @@ def _format_tool_activity(name: str, args: dict, result_preview: str) -> None:
         header_text = f" {_BOLD}{label.lower()}{_RESET}"
 
     # Render with background tint (Pi: toolSuccessBg / toolErrorBg)
-    _write(f"\n  {bg}{' ' * pad}{_BG_RESET}\n")  # top padding line
+    global _after_echo
+    lead = "" if _after_echo else "\n"
+    _after_echo = False
+    _write(f"{lead}  {bg}{' ' * pad}{_BG_RESET}\n")  # top padding line
     _write(f"  {bg}{header_text}{' ' * max(0, pad - _visible_len(header_text))}{_BG_RESET}\n")
     if preview:
         preview_color = _FG_ERROR if is_error else _DIM
@@ -1922,7 +1937,7 @@ def _remote_header(meta: dict, cwd: str) -> None:
     tool_count = meta.get("tool_count", 0)
     _write(f"\n  {_BOLD}{agent_name}{_RESET}\n")
     if motto:
-        _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
+        _clear_echo_gap(); _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
     _server_v = meta.get("version", "")
     _ver = f"v{_local_v}"
     if _server_v and _server_v != _local_v:
@@ -1992,6 +2007,47 @@ async def _run_step(label: str, *cmd, cwd: str = None, timeout: int = 600) -> tu
         return False, str(e)
     finally:
         _stop_busy()
+
+
+def _version_tuple(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+
+async def _check_node_update() -> str:
+    """The newer version on GitHub, or "" (v1.24.54). Quiet: no busy
+    indicator, any failure (offline, not a git checkout) gives ""."""
+    from .. import __version__ as current
+    syne_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+    async def _git(*args, timeout=20) -> tuple[bool, str]:
+        proc = await asyncio.create_subprocess_exec(
+            "git", *args, cwd=syne_dir, env=env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            return False, ""
+        return proc.returncode == 0, (out or b"").decode("utf-8", errors="replace")
+
+    try:
+        ok, _ = await _git("fetch", "-q", "origin", "main")
+        if not ok:
+            return ""
+        ok, src = await _git("show", "origin/main:syne/__init__.py", timeout=5)
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', src) if ok else None
+        if m and _version_tuple(m.group(1)) > _version_tuple(current):
+            return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def _update_notice_line(remote: str) -> str:
+    from .. import __version__ as current
+    return (f"  {_DIM_YELLOW}Update available: v{current} → v{remote}. "
+            f"Type /update to install it.{_RESET}\n\n")
 
 
 async def _node_cli_update() -> bool:
@@ -2248,7 +2304,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             tool_count = len(agent.tools.list_tools('owner'))
             _write(f"\n  {_BOLD}{agent_name}{_RESET}\n")
             if motto:
-                _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
+                _clear_echo_gap(); _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
             from .. import __version__ as _local_v
             _write(f"  {_DIM}v{_local_v} | Model: {model_short} | Tools: {tool_count} | /help{_RESET}\n")
             try:
@@ -2292,15 +2348,15 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                 if not _r_reasoning_visible:
                     if not _r_streamed_thinking:
                         _r_streamed_thinking = True
-                        _write(f"  {_DIM_ITALIC}Thinking...{_RESET}")
+                        _clear_echo_gap(); _write(f"  {_DIM_ITALIC}Thinking...{_RESET}")
                     return
                 if not _r_streamed_thinking:
                     _r_streamed_thinking = True
                     _r_in_thinking = True
-                    _write(f"  {_DIM_ITALIC}")
+                    _clear_echo_gap(); _write(f"  {_DIM_ITALIC}")
                 if not _r_in_thinking:
                     _r_in_thinking = True
-                    _write(f"  {_DIM_ITALIC}")
+                    _clear_echo_gap(); _write(f"  {_DIM_ITALIC}")
                 _write(text)
 
             def _remote_on_tool_activity(name: str, args: dict, result_preview: str):
@@ -2358,6 +2414,10 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
         _history: list[str] = []
         _pending_terminal: list[str] = []   # "!" output for the next message
         if remote_mode:
+            # Is there a newer Syne? Checked while the history loads
+            # (v1.24.54); shown before the first prompt, or after the first
+            # answer when GitHub is slow.
+            _update_check = asyncio.create_task(_check_node_update())
             # The laptop has no database: ask the server (v1.24.45).
             if not fresh:
                 hist = await node_client.fetch_history(cwd=cwd)
@@ -2392,6 +2452,18 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             except Exception:
                 pass
 
+        if remote_mode:
+            try:
+                await asyncio.wait_for(asyncio.shield(_update_check), timeout=3)
+            except Exception:
+                pass
+            if _update_check.done():
+                if not _update_check.cancelled() and _update_check.result():
+                    _out(_update_notice_line(_update_check.result()))
+                _update_check = None
+        else:
+            _update_check = None
+
         # ── Draw initial prompt area ──
         _draw_prompt()
 
@@ -2402,6 +2474,12 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
         while True:
             try:
+                # A late update check: its notice goes before the next prompt
+                if _update_check is not None and _update_check.done():
+                    if not _update_check.cancelled() and _update_check.result():
+                        _to_output()
+                        _out(_update_notice_line(_update_check.result()))
+                    _update_check = None
                 # Move cursor to input area and read
                 _move_to_input()
                 user_input = await loop.run_in_executor(None, _blocking_read_line, _history)
@@ -2438,6 +2516,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                 _write(f"\n{_mark}{_bg_user}{_ul} {_bg_off}")
             _write("\n\n")
             _mark_answer_block()
+            globals()["_after_echo"] = True
 
             # Clear input line
             _write(f"\033[{_input_row};1H\033[2K> ")
@@ -2634,15 +2713,15 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     if not _reasoning_visible:
                         if not _streamed_any_thinking:
                             _streamed_any_thinking = True
-                            _write(f"  {_DIM_ITALIC}Thinking...{_RESET}")
+                            _clear_echo_gap(); _write(f"  {_DIM_ITALIC}Thinking...{_RESET}")
                         return
                     if not _streamed_any_thinking:
                         _streamed_any_thinking = True
                         _in_thinking = True
-                        _write(f"  {_DIM_ITALIC}")
+                        _clear_echo_gap(); _write(f"  {_DIM_ITALIC}")
                     if not _in_thinking:
                         _in_thinking = True
-                        _write(f"  {_DIM_ITALIC}")
+                        _clear_echo_gap(); _write(f"  {_DIM_ITALIC}")
                     _write(chunk)
 
                 try:
