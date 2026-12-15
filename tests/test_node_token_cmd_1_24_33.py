@@ -76,3 +76,9 @@ def test_normalize_gateway_url():
     assert N("ws://10.0.0.5:8765") == "ws://10.0.0.5:8765"
     assert N("WSS://Syne.Example.com") == "wss://Syne.Example.com"
     assert N("  wss://x.y  ") == "wss://x.y"
+
+
+def test_browser_schemes_converted():
+    from syne.cli.cmd_node import _normalize_gateway_url as N
+    assert N("https://syne.surelden.com/") == "wss://syne.surelden.com/"
+    assert N("HTTP://10.0.0.5:8765") == "ws://10.0.0.5:8765"

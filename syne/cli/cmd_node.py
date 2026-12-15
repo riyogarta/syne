@@ -80,12 +80,16 @@ async def _node_init_async():
 
 def _normalize_gateway_url(url: str) -> str:
     """Add wss:// to an address typed without a scheme (v1.24.36: a host
-    that merely starts with "ws", like ws.example.com, gets it too)."""
+    that merely starts with "ws", like ws.example.com, gets it too);
+    https:// becomes wss:// and http:// becomes ws:// (v1.24.37)."""
     url = (url or "").strip()
-    low = url.lower()
-    if low.startswith("ws://") or low.startswith("wss://"):
+    if "://" in url:
         scheme, rest = url.split("://", 1)
-        return f"{scheme.lower()}://{rest}"
+        scheme = scheme.lower()
+        # Copied from a browser (v1.24.37): https -> wss, http -> ws.
+        scheme = {"https": "wss", "http": "ws"}.get(scheme, scheme)
+        if scheme in ("ws", "wss"):
+            return f"{scheme}://{rest}"
     return f"wss://{url}"
 
 
