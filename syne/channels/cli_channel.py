@@ -1126,6 +1126,35 @@ def _installed_version() -> str:
         return ""
 
 
+def _render_history(rows: list, total: int, history: list) -> None:
+    """Show the conversation being resumed (v1.24.45): the user's messages
+    with "> ", answers rendered as markdown with "● ", like a live turn.
+    Fills the Up-arrow history with the user's messages."""
+    rows = [r for r in rows if (r.get("content") or "").strip()]
+    if not rows:
+        return
+    _write(f"\n  {_DIM}── conversation resumed ──{_RESET}\n")
+    if total > len(rows):
+        _write(f"  {_DIM}... {total - len(rows)} earlier messages ...{_RESET}\n")
+    md = _MarkdownStream()
+    for r in rows:
+        content = r["content"].strip()
+        if r.get("role") == "user":
+            if not content.startswith("/"):
+                history.append(content)
+            for i, line in enumerate(content.split("\n")):
+                mark = f"{_DIM}>{_RESET} " if i == 0 else "  "
+                _write(f"\n{mark}\033[48;2;52;53;65m{line} \033[49m")
+            _write("\n\n")
+        else:
+            _mark_answer_block()
+            md.feed(content + "\n")
+            md.flush()
+            md.reset()
+            _write(_RESET)
+    _write(f"\n  {_DIM}── end of history ──{_RESET}\n\n")
+
+
 def _to_output() -> None:
     """Put the cursor at the bottom of the conversation area, where the next
     line of output is written (and scrolls the area up)."""
@@ -1522,47 +1551,40 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
         # Load conversation history
         _history: list[str] = []
-        try:
-            from ..db.connection import get_connection
-            async with get_connection() as conn:
-                rows = await conn.fetch("""
-                    SELECT m.role, m.content FROM messages m
-                    JOIN sessions s ON m.session_id = s.id
-                    WHERE s.platform = 'cli' AND s.platform_chat_id = $1 AND s.status = 'active'
-                      AND m.role IN ('user', 'assistant')
-                    ORDER BY m.created_at ASC
-                """, chat_id)
-            if rows:
-                _write(f"\n  {_DIM}── conversation resumed ──{_RESET}\n")
-                display_rows = rows[-20:]
-                if len(rows) > 20:
-                    _write(f"  {_DIM}... {len(rows) - 20} earlier messages ...{_RESET}\n")
-                for row in display_rows:
-                    content = row["content"].strip()
-                    if not content:
-                        continue
-                    if row["role"] == "user":
-                        _history.append(content)
-                        for _hl in content.split("\n"):
-                            _write(f"\n  \033[48;2;52;53;65m{_hl} \033[49m")
-                        _write("\n")
-                    else:
-                        _write(f"  {content}\n")
-                _write(f"\n  {_DIM}── end of history ──{_RESET}\n")
-            else:
+        if remote_mode:
+            # The laptop has no database: ask the server (v1.24.45).
+            if not fresh:
+                hist = await node_client.fetch_history(cwd=cwd)
+                if hist:
+                    _render_history(hist["messages"], hist.get("total", 0), _history)
+        else:
+            try:
+                from ..db.connection import get_connection
                 async with get_connection() as conn:
-                    user_rows = await conn.fetch("""
-                        SELECT m.content FROM messages m
+                    rows = await conn.fetch("""
+                        SELECT m.role, m.content FROM messages m
                         JOIN sessions s ON m.session_id = s.id
-                        WHERE s.platform = 'cli' AND s.platform_chat_id = $1 AND m.role = 'user'
+                        WHERE s.platform = 'cli' AND s.platform_chat_id = $1 AND s.status = 'active'
+                          AND m.role IN ('user', 'assistant')
                         ORDER BY m.created_at ASC
                     """, chat_id)
-                for row in user_rows:
-                    content = row["content"].strip()
-                    if content and not content.startswith("/"):
-                        _history.append(content)
-        except Exception:
-            pass
+                if rows:
+                    rows = [{"role": r["role"], "content": r["content"]} for r in rows]
+                    _render_history(rows[-20:], len(rows), _history)
+                else:
+                    async with get_connection() as conn:
+                        user_rows = await conn.fetch("""
+                            SELECT m.content FROM messages m
+                            JOIN sessions s ON m.session_id = s.id
+                            WHERE s.platform = 'cli' AND s.platform_chat_id = $1 AND m.role = 'user'
+                            ORDER BY m.created_at ASC
+                        """, chat_id)
+                    for row in user_rows:
+                        content = row["content"].strip()
+                        if content and not content.startswith("/"):
+                            _history.append(content)
+            except Exception:
+                pass
 
         # ── Draw initial prompt area ──
         _draw_prompt()

@@ -28,6 +28,7 @@ from .protocol import (
     PROTOCOL_VERSION,
     ConnectedMsg,
     ErrorMsg,
+    HistoryMsg,
     MetaMsg,
     ResponseChunkMsg,
     ToolRequestMsg,
@@ -412,6 +413,8 @@ class Gateway:
         elif msg_type == "message":
             # Run in background so message loop can still receive tool_result
             asyncio.create_task(self._handle_chat(node, msg))
+        elif msg_type == "history":
+            await self._send_history(node, msg)
         elif msg_type == "tool_result":
             node.resolve_tool(
                 msg.get("request_id", ""),
@@ -420,6 +423,35 @@ class Gateway:
             )
         else:
             await node.send(ErrorMsg(message=f"Unknown message type: {msg_type}", code="unknown_type"))
+
+    async def _send_history(self, node: NodeConnection, msg: dict) -> None:
+        """Send the last messages of this folder's session (v1.24.45), so
+        the node CLI shows the conversation it resumes, like syne cli."""
+        from .conversation_remote import _make_chat_id
+        cwd = msg.get("cwd", node.cwd) or ""
+        try:
+            limit = max(1, min(100, int(msg.get("limit", 20))))
+        except (TypeError, ValueError):
+            limit = 20
+        chat_id = _make_chat_id(node.node_id, cwd, node.host)
+        messages, total = [], 0
+        try:
+            from ..db.connection import get_connection
+            async with get_connection() as conn:
+                rows = await conn.fetch("""
+                    SELECT m.role, m.content FROM messages m
+                    JOIN sessions s ON m.session_id = s.id
+                    WHERE s.platform = 'node' AND s.platform_chat_id = $1 AND s.status = 'active'
+                      AND m.role IN ('user', 'assistant')
+                      AND COALESCE(btrim(m.content), '') <> ''
+                    ORDER BY m.created_at ASC, m.id ASC
+                """, chat_id)
+            total = len(rows)
+            messages = [{"role": r["role"], "content": (r["content"] or "")[:8000]}
+                        for r in rows[-limit:]]
+        except Exception as e:
+            logger.warning(f"History for node {node.node_id} failed: {e}")
+        await node.send(HistoryMsg(messages=messages, total=total))
 
     async def _handle_chat(self, node: NodeConnection, msg: dict) -> None:
         """Handle a chat message from the node — forward to conversation system."""

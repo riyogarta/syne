@@ -112,6 +112,7 @@ class NodeClient:
         self._last_response = ""
         self.server_meta: dict = {}  # stores meta info from server
         self._pending_msg: Optional[dict] = None  # message consumed during connect()
+        self._history_future: Optional[asyncio.Future] = None
 
     async def connect(self) -> None:
         """Connect to the gateway and authenticate with the node token."""
@@ -196,6 +197,24 @@ class NodeClient:
             return self._last_response or "Error: Response timed out (5 minutes)"
         return self._last_response
 
+    async def fetch_history(self, cwd: str = "", limit: int = 20, timeout: float = 8) -> Optional[dict]:
+        """Ask the server for this folder's recent messages (v1.24.45).
+        Needs listen() running. Returns {"messages": [...], "total": n}, or
+        None when the server is older (it answers unknown_type) or slow."""
+        if not self._ws:
+            return None
+        fut = asyncio.get_running_loop().create_future()
+        self._history_future = fut
+        try:
+            await self._ws.send(json.dumps({
+                "type": "history", "cwd": cwd or os.getcwd(), "limit": limit,
+            }))
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except Exception:
+            return None
+        finally:
+            self._history_future = None
+
     async def _dispatch(self, msg: dict) -> None:
         """Dispatch a single incoming message by type."""
         msg_type = msg.get("type", "")
@@ -252,6 +271,17 @@ class NodeClient:
             self.server_meta = msg
             if self._on_meta:
                 self._on_meta(msg)
+
+        elif msg_type == "history":
+            fut = self._history_future
+            if fut and not fut.done():
+                fut.set_result({"messages": msg.get("messages") or [],
+                                "total": msg.get("total", 0)})
+
+        elif (msg_type == "error" and msg.get("code") == "unknown_type"
+              and self._history_future and not self._history_future.done()):
+            # An older server does not know "history": no history, no error.
+            self._history_future.set_result(None)
 
         elif msg_type == "error":
             error_msg = msg.get("message", "Unknown error")

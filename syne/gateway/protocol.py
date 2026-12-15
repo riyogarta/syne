@@ -114,6 +114,17 @@ class MetaMsg:
     type: str = field(default="meta", init=False)
 
 
+@dataclass
+class HistoryMsg:
+    """Answer to a node's {"type": "history", "cwd": ...} request (v1.24.45):
+    the last user/assistant messages of that folder's session, oldest
+    first, so the CLI can show the conversation it resumes. total counts
+    all of them."""
+    messages: list = field(default_factory=list)  # [{"role": ..., "content": ...}]
+    total: int = 0
+    type: str = field(default="history", init=False)
+
+
 # --- Serialization helpers ---
 
 def encode(msg) -> str:
