@@ -64,6 +64,29 @@ def _write(text: str):
     sys.stdout.flush()
 
 
+# Output of a node CLI command, kept to be saved in the conversation
+# (v1.24.47). Only text written with _out() is kept: prompts, the busy
+# indicator and typed input (a token) never are.
+_cmd_rec: list | None = None
+_REC_ANSI = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-z]|[78])")
+
+
+def _out(text: str) -> None:
+    _write(text)
+    if _cmd_rec is not None:
+        _cmd_rec.append(text)
+
+
+def _recorded_text(parts: list) -> str:
+    text = _REC_ANSI.sub("", "".join(parts))
+    lines = [ln.rstrip() for ln in text.split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(ln[2:] if ln.startswith("  ") else ln for ln in lines)
+
+
 def _term_width() -> int:
     return shutil.get_terminal_size((80, 24)).columns
 
@@ -1126,11 +1149,29 @@ def _installed_version() -> str:
         return ""
 
 
+# Node CLI commands saved in the conversation (all but /new and /exit).
+_RECORDED_COMMANDS = {"/help", "/cost", "/update", "/token"}
+
+
+async def _record_command(node_client, command: str, cwd: str) -> None:
+    """Save a node CLI command and its output in the folder's conversation
+    (v1.24.47); the server keeps it out of the model's context."""
+    global _cmd_rec
+    parts, _cmd_rec = _cmd_rec, None
+    if parts is None and not command.startswith("/"):
+        return
+    try:
+        await node_client.record_command(command.split("\n")[0][:200],
+                                         _recorded_text(parts or []), cwd)
+    except Exception:
+        pass
+
+
 def _render_history(rows: list, total: int, history: list) -> None:
     """Show the conversation being resumed (v1.24.45): the user's messages
     with "> ", answers rendered as markdown with "● ", like a live turn.
     Fills the Up-arrow history with the user's messages."""
-    rows = [r for r in rows if (r.get("content") or "").strip()]
+    rows = [r for r in rows if (r.get("content") or "").strip() or r.get("role") == "command"]
     if not rows:
         return
     _write(f"\n  {_DIM}── conversation resumed ──{_RESET}\n")
@@ -1139,6 +1180,13 @@ def _render_history(rows: list, total: int, history: list) -> None:
     md = _MarkdownStream()
     for r in rows:
         content = r["content"].strip()
+        if r.get("role") == "command":
+            # A node CLI command (v1.24.47): shown as typed, then its output.
+            history.append(r.get("command") or "/")
+            _write(f"\n{_DIM}>{_RESET} \033[48;2;52;53;65m{r.get('command') or '/'} \033[49m\n\n")
+            for line in content.split("\n"):
+                _write(f"  {line}\n" if line else "\n")
+            continue
         if r.get("role") == "user":
             if not content.startswith("/"):
                 history.append(content)
@@ -1188,7 +1236,7 @@ async def _node_cli_update() -> bool:
     syne_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     def _say(text: str) -> None:
-        _write(f"\033[2K  {text}\n")
+        _out(f"\033[2K  {text}\n")
 
     def _fail(text: str, out: str = "") -> bool:
         _say(f"{_FG_ERROR}✗{_RESET} {text}")
@@ -1253,31 +1301,31 @@ async def _node_cli_token(node_client, listen_task, loop):
         token = await loop.run_in_executor(None, _blocking_read_line, [])
         _to_output()
     except KeyboardInterrupt:
-        _write(f"  {_DIM}Token not changed.{_RESET}\n\n")
+        _out(f"  {_DIM}Token not changed.{_RESET}\n\n")
         return listen_task
     url = _normalize_gateway_url(url.strip() or current)
     token = (token or "").strip()
     if not token:
-        _write(f"  {_DIM}Token not changed.{_RESET}\n\n")
+        _out(f"  {_DIM}Token not changed.{_RESET}\n\n")
         return listen_task
-    _write(f"  {_DIM}Checking the token with {url}...{_RESET}\n")
+    _out(f"  {_DIM}Checking the token with {url}...{_RESET}\n")
     _start_busy("Checking the token…")
     try:
         new = await setup_with_token(url, token)
         _stop_busy()
     except Exception as e:
         _stop_busy()
-        _write(f"  {_FG_ERROR}Token not changed: {e}{_RESET}\n")
+        _out(f"  {_FG_ERROR}Token not changed: {e}{_RESET}\n")
         for line in _pairing_hints(url, e):
-            _write(f"  {_DIM}{line}{_RESET}\n")
+            _out(f"  {_DIM}{line}{_RESET}\n")
         _write("\n")
         return listen_task
-    _write(f"  {_BOLD}✓ Token saved{_RESET} (node '{new.get('display_name') or '?'}')\n")
+    _out(f"  {_BOLD}✓ Token saved{_RESET} (node '{new.get('display_name') or '?'}')\n")
     import subprocess
     if subprocess.run(["systemctl", "--user", "is-enabled", "syne-node"],
                       capture_output=True).returncode == 0:
         r = subprocess.run(["systemctl", "--user", "restart", "syne-node"], capture_output=True, text=True)
-        _write(f"  {_DIM}{'Node daemon restarted.' if r.returncode == 0 else 'Node daemon restart failed: ' + r.stderr.strip()}{_RESET}\n")
+        _out(f"  {_DIM}{'Node daemon restarted.' if r.returncode == 0 else 'Node daemon restart failed: ' + r.stderr.strip()}{_RESET}\n")
     # Reconnect this CLI with the new token / address.
     node_client.token = token
     node_client.gateway_url = url
@@ -1291,9 +1339,9 @@ async def _node_cli_token(node_client, listen_task, loop):
     try:
         await node_client.connect()
         listen_task = asyncio.create_task(node_client.listen())
-        _write(f"  {_DIM}CLI reconnected as '{node_client.display_name}'.{_RESET}\n\n")
+        _out(f"  {_DIM}CLI reconnected as '{node_client.display_name}'.{_RESET}\n\n")
     except Exception as e:
-        _write(f"  {_FG_ERROR}Reconnect failed: {e} — it is retried with your next message.{_RESET}\n\n")
+        _out(f"  {_FG_ERROR}Reconnect failed: {e} — it is retried with your next message.{_RESET}\n\n")
     return listen_task
 
 
@@ -1645,9 +1693,14 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                 if cmd_word in ("/exit", "/quit", "/q"):
                     break
 
+                if remote_mode and cmd_word in _RECORDED_COMMANDS:
+                    # Saved in this folder's conversation, so it shows in
+                    # the history like any message (v1.24.47).
+                    globals()["_cmd_rec"] = []
+
                 if remote_mode:
                     if cmd_word == "/help":
-                        _write(f"\n  {_BOLD}Node CLI commands{_RESET}\n\n"
+                        _out(f"\n  {_BOLD}Node CLI commands{_RESET}\n\n"
                                f"  /help    — Show this help\n"
                                f"  /new     — Start a new session (clears this folder's conversation)\n"
                                f"  /update  — Update Syne on this machine (syne update)\n"
@@ -1655,28 +1708,34 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                                f"  /cost    — Show session token usage\n"
                                f"  /exit    — Exit CLI\n\n"
                                f"  {_DIM}Shift+Enter or \\+Enter for new line. Paste with Ctrl+Shift+V or Ctrl+V.{_RESET}\n\n")
+                        await _record_command(node_client, user_input, cwd)
                         _draw_prompt()
                         continue
                     elif cmd_word == "/cost":
-                        _write(f"\n  {_BOLD}Session token usage{_RESET}\n"
+                        _out(f"\n  {_BOLD}Session token usage{_RESET}\n"
                                f"  Input:  {_format_tokens(_session_usage.total_in)}\n"
                                f"  Output: {_format_tokens(_session_usage.total_out)}\n"
                                f"  Total:  {_format_tokens(_session_usage.total_in + _session_usage.total_out)}\n\n")
+                        await _record_command(node_client, user_input, cwd)
                         _draw_prompt()
                         continue
                     elif cmd_word == "/update":
-                        if await _node_cli_update():
+                        restarting = await _node_cli_update()
+                        await _record_command(node_client, user_input, cwd)
+                        if restarting:
                             restart_cli = True   # exec'd in finally, after cleanup
                             break
                         _draw_prompt()
                         continue
                     elif cmd_word == "/token":
                         listen_task = await _node_cli_token(node_client, listen_task, loop)
+                        await _record_command(node_client, user_input, cwd)
                         _draw_prompt()
                         continue
                     elif cmd_word != "/new":
                         # Unknown here: say so instead of sending it to the model.
-                        _write(f"  {_DIM_YELLOW}Unknown command {cmd_word} — see /help{_RESET}\n\n")
+                        _out(f"  {_DIM_YELLOW}Unknown command {cmd_word} — see /help{_RESET}\n\n")
+                        await _record_command(node_client, user_input, cwd)
                         _draw_prompt()
                         continue
                 else:

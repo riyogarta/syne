@@ -415,6 +415,8 @@ class Gateway:
             asyncio.create_task(self._handle_chat(node, msg))
         elif msg_type == "history":
             await self._send_history(node, msg)
+        elif msg_type == "record":
+            await self._record_command(node, msg)
         elif msg_type == "tool_result":
             node.resolve_tool(
                 msg.get("request_id", ""),
@@ -439,19 +441,59 @@ class Gateway:
             from ..db.connection import get_connection
             async with get_connection() as conn:
                 rows = await conn.fetch("""
-                    SELECT m.role, m.content FROM messages m
+                    SELECT m.role, m.content, m.metadata->>'command' AS command
+                    FROM messages m
                     JOIN sessions s ON m.session_id = s.id
                     WHERE s.platform = 'node' AND s.platform_chat_id = $1 AND s.status = 'active'
-                      AND m.role IN ('user', 'assistant')
-                      AND COALESCE(btrim(m.content), '') <> ''
+                      AND (m.role = 'command'
+                           OR (m.role IN ('user', 'assistant')
+                               AND COALESCE(btrim(m.content), '') <> ''))
                     ORDER BY m.created_at ASC, m.id ASC
                 """, chat_id)
             total = len(rows)
-            messages = [{"role": r["role"], "content": (r["content"] or "")[:8000]}
-                        for r in rows[-limit:]]
+            messages = []
+            for r in rows[-limit:]:
+                item = {"role": r["role"], "content": (r["content"] or "")[:8000]}
+                if r["role"] == "command":
+                    item["command"] = r["command"] or ""
+                messages.append(item)
         except Exception as e:
             logger.warning(f"History for node {node.node_id} failed: {e}")
         await node.send(HistoryMsg(messages=messages, total=total))
+
+    async def _record_command(self, node: NodeConnection, msg: dict) -> None:
+        """Save a node CLI command (/update, /help, ...) and its output in the
+        folder's session (v1.24.47), so it shows in the history like any
+        message. Stored as role and status 'command': the model's context
+        (status 'active'), memory extraction, embeddings and history search
+        (role user/assistant) never read it."""
+        from .conversation_remote import _make_chat_id, _get_node_user
+        cwd = msg.get("cwd", node.cwd) or ""
+        command = str(msg.get("command", ""))[:200]
+        output = str(msg.get("output", "")).replace("\x00", "")[:8000]
+        if not command.startswith("/"):
+            return
+        chat_id = _make_chat_id(node.node_id, cwd, node.host)
+        try:
+            from ..db.connection import get_connection
+            async with get_connection() as conn:
+                sid = await conn.fetchval("""
+                    SELECT id FROM sessions
+                    WHERE platform = 'node' AND platform_chat_id = $1 AND status = 'active'
+                    ORDER BY updated_at DESC LIMIT 1
+                """, chat_id)
+                if sid is None:
+                    user = await _get_node_user(node.node_id, node.display_name)
+                    sid = await conn.fetchval("""
+                        INSERT INTO sessions (user_id, platform, platform_chat_id)
+                        VALUES ($1, 'node', $2) RETURNING id
+                    """, user.get("id"), chat_id)
+                await conn.execute("""
+                    INSERT INTO messages (session_id, role, content, metadata, status)
+                    VALUES ($1, 'command', $2, $3::jsonb, 'command')
+                """, sid, output, json.dumps({"command": command}))
+        except Exception as e:
+            logger.warning(f"Recording a command for node {node.node_id} failed: {e}")
 
     async def _handle_chat(self, node: NodeConnection, msg: dict) -> None:
         """Handle a chat message from the node — forward to conversation system."""

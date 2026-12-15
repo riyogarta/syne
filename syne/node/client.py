@@ -215,6 +215,16 @@ class NodeClient:
         finally:
             self._history_future = None
 
+    async def record_command(self, command: str, output: str, cwd: str = "") -> None:
+        """Save a CLI command and its output in the folder's conversation
+        (v1.24.47). Fire and forget: no answer is awaited."""
+        if not self._ws:
+            return
+        await self._ws.send(json.dumps({
+            "type": "record", "cwd": cwd or os.getcwd(),
+            "command": command, "output": output,
+        }))
+
     async def _dispatch(self, msg: dict) -> None:
         """Dispatch a single incoming message by type."""
         msg_type = msg.get("type", "")
@@ -282,6 +292,11 @@ class NodeClient:
               and self._history_future and not self._history_future.done()):
             # An older server does not know "history": no history, no error.
             self._history_future.set_result(None)
+
+        elif (msg_type == "error" and msg.get("code") == "unknown_type"
+              and msg.get("message", "").endswith(": record")):
+            # An older server cannot save commands: nothing to show.
+            pass
 
         elif msg_type == "error":
             error_msg = msg.get("message", "Unknown error")
