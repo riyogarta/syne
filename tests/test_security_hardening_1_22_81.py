@@ -196,6 +196,7 @@ def test_delete_refuses_blocked_on_all_member_menus():
 # ── WhatsApp photo size cap ──────────────────────────────────────────
 
 def test_whatsapp_image_cap():
+    pytest.importorskip("neonize")  # WhatsApp library; absent on a dev machine
     from syne.communication import whatsapp as W
     assert W._IMAGE_MAX_BYTES == 25 * 1024 * 1024
     src = inspect.getsource(W)
@@ -204,6 +205,7 @@ def test_whatsapp_image_cap():
 
 
 async def test_quoted_image_too_large_not_downloaded():
+    pytest.importorskip("neonize")  # WhatsApp library; absent on a dev machine
     from syne.communication import whatsapp as W
 
     class _IM:

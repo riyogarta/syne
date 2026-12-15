@@ -392,6 +392,32 @@ _SLASH_COMMANDS = [
     "/help", "/models", "/status", "/memory",
     "/clear", "/cost", "/context", "/exit",
 ]
+# syne node cli (v1.24.38): only these work there. run_cli swaps the list
+# in place so Tab completion offers what the mode really has.
+_REMOTE_SLASH_COMMANDS = ["/help", "/new", "/update", "/token", "/cost", "/exit"]
+
+# One-line descriptions, shown above the prompt while a /command is typed.
+_COMMAND_HINTS = {
+    "/help": "Show the commands",
+    "/status": "Show agent status",
+    "/models": "Switch model",
+    "/memory": "Search memories",
+    "/clear": "Clear conversation history",
+    "/context": "Show context usage",
+    "/new": "Start a new session",
+    "/update": "Update Syne on this machine",
+    "/token": "Replace this machine's node token",
+    "/cost": "Show session token usage",
+    "/exit": "Exit the CLI",
+}
+
+
+def _command_hints(buf: str) -> list[str]:
+    """Commands matching what is typed: shown while the input is a single
+    word starting with "/" (v1.24.38)."""
+    if not buf.startswith("/") or " " in buf or "\n" in buf:
+        return []
+    return [c for c in _SLASH_COMMANDS if c.startswith(buf.lower())]
 
 # ── Token usage ──
 class _SessionUsage:
@@ -492,6 +518,46 @@ def _format_tool_activity(name: str, args: dict, result_preview: str) -> None:
 # Raw terminal input — reads keys in the fixed prompt area
 # ══════════════════════════════════════════════════════════════════════════════
 
+# Bracketed paste (v1.24.38): with \x1b[?2004h the terminal wraps pasted
+# text in these markers, so a multi-line paste is inserted as text instead
+# of each newline acting as Enter.
+_PASTE_START = b"\x1b[200~"
+_PASTE_END = b"\x1b[201~"
+
+
+def _read_paste(fd: int) -> str:
+    """Read pasted bytes up to the end marker; newlines are kept as text."""
+    data = b""
+    while _PASTE_END not in data:
+        if not select.select([fd], [], [], 2.0)[0]:
+            break  # end marker never came: keep what arrived
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        data += chunk
+    data = data.split(_PASTE_END, 1)[0]
+    text = data.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _clipboard_text() -> str:
+    """The desktop clipboard for Ctrl+V. Terminals paste with Ctrl+Shift+V
+    (or right click); Ctrl+V reaches the program, so it is read here with
+    whatever tool the system has. Empty over SSH / without a desktop."""
+    import shutil
+    import subprocess
+    for cmd in (["wl-paste", "-n"], ["xclip", "-selection", "clipboard", "-o"],
+                ["xsel", "-b", "-o"], ["pbpaste"]):
+        if shutil.which(cmd[0]):
+            try:
+                out = subprocess.run(cmd, capture_output=True, timeout=2).stdout
+            except Exception:
+                continue
+            if out:
+                return out.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return ""
+
+
 def _read_key(fd: int) -> tuple[str, str]:
     """Read one key press from raw fd. Returns (key_name, char_data)."""
     ch = os.read(fd, 1)
@@ -505,6 +571,8 @@ def _read_key(fd: int) -> tuple[str, str]:
             seq = ch
             while select.select([fd], [], [], 0.01)[0]:
                 seq += os.read(fd, 1)
+                if seq == _PASTE_START:
+                    return ("paste", _read_paste(fd))
             s = seq.decode("utf-8", errors="ignore")
             if s == "\x1b[A": return ("up", "")
             if s == "\x1b[B": return ("down", "")
@@ -545,6 +613,8 @@ def _read_key(fd: int) -> tuple[str, str]:
         return ("ctrl-k", "")
     if b == 0x15:  # Ctrl+U (kill line)
         return ("ctrl-u", "")
+    if b == 0x16:  # Ctrl+V: paste from the clipboard (v1.24.38)
+        return ("paste", _clipboard_text())
 
     # Multi-byte UTF-8
     if b >= 0x80:
@@ -668,18 +738,30 @@ def _redraw_input(buf: str, cursor: int):
     if editor_lines < 1:
         editor_lines = 1
 
-    new_sr_end = h - 1 - editor_lines
+    # /command hints sit between the separator and the input (v1.24.38)
+    hints = _command_hints(buf)[:max(0, h // 3)]
+    n_hints = len(hints)
+
+    new_sr_end = h - 1 - editor_lines - n_hints
     new_sep_row = new_sr_end + 1
-    new_input_start = new_sep_row + 1
+    new_input_start = new_sep_row + 1 + n_hints
 
     # Update scroll region if changed
-    if new_sr_end != _sr_end:
+    if new_sr_end != _sr_end or new_input_start != _input_row:
+        old_sep = _sep_row
         _sr_end = new_sr_end
         _sep_row = new_sep_row
         _input_row = new_input_start
         _write(f"\033[1;{_sr_end}r")
+        # Rows given back to the scroll region (hints gone, editor smaller)
+        for row in range(old_sep, new_sep_row):
+            _write(f"\033[{row};1H\033[2K")
 
     _draw_separator()
+
+    for i, cmd in enumerate(hints):
+        desc = _COMMAND_HINTS.get(cmd, "")
+        _write(f"\033[{new_sep_row + 1 + i};1H\033[2K  {_BOLD}{cmd:<9}{_RESET} {_DIM}{desc}{_RESET}")
 
     # Scroll to keep cursor visible
     if len(visual) > max_editor:
@@ -724,6 +806,10 @@ def _reset_editor_to_single():
     global _sr_end, _sep_row, _input_row
     h = _term_rows
     w = _term_cols
+    # Rows the taller editor / command hints used go back to the scroll
+    # region: blank them so they do not scroll up as leftovers.
+    for row in range(_sep_row, h - 1):
+        _write(f"\033[{row};1H\033[2K")
     _sr_end = h - 2
     _sep_row = h - 1
     _input_row = h
@@ -746,13 +832,22 @@ def _blocking_read_line(history: list[str]) -> str | None:
     hist_idx = -1
     hist_save = ""
 
-    # Draw clean prompt
-    _write(f"\033[{_input_row};1H\033[2K> ")
+    # Draw clean prompt; bracketed paste on while reading (off in finally)
+    _write(f"\033[{_input_row};1H\033[2K> \033[?2004h")
 
     try:
         tty.setraw(fd)
         while True:
             key, data = _read_key(fd)
+
+            if key == "paste":
+                if data:
+                    buf = buf[:cursor] + data + buf[cursor:]
+                    cursor += len(data)
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                    _redraw_input(buf, cursor)
+                    tty.setraw(fd)
+                continue
 
             if key == "enter":
                 if buf.endswith("\\"):
@@ -910,8 +1005,9 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 # Simple slash command completion
                 if buf.startswith("/") and "\n" not in buf:
                     matches = [c for c in _SLASH_COMMANDS if c.startswith(buf)]
-                    if len(matches) == 1:
-                        buf = matches[0]
+                    if matches:
+                        # One match: complete it; several: their common start.
+                        buf = matches[0] if len(matches) == 1 else os.path.commonprefix(matches)
                         cursor = len(buf)
                         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
                         _redraw_input(buf, cursor)
@@ -925,7 +1021,125 @@ def _blocking_read_line(history: list[str]) -> str | None:
                 tty.setraw(fd)
 
     finally:
+        _write("\033[?2004l")
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Node CLI commands (v1.24.38)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _syne_bin() -> str:
+    import shutil
+    for cand in (os.path.expanduser("~/.local/bin/syne"),
+                 os.path.join(os.path.dirname(sys.executable), "syne"),
+                 shutil.which("syne") or ""):
+        if cand and os.path.exists(cand):
+            return cand
+    return "syne"
+
+
+def _installed_version() -> str:
+    """Version in the files on disk now (the running process keeps the old
+    one in memory after an update)."""
+    try:
+        import syne as _pkg
+        src = open(os.path.join(os.path.dirname(_pkg.__file__), "__init__.py")).read()
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', src)
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
+async def _node_cli_update() -> bool:
+    """/update: run `syne update` on this machine and show its output.
+    True when a new version was installed: the CLI then restarts itself."""
+    _write(f"  {_DIM}Updating Syne on this machine...{_RESET}\n")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _syne_bin(), "update",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=600)
+    except Exception as e:
+        _write(f"  {_FG_ERROR}Update failed: {e}{_RESET}\n\n")
+        return False
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.decode("utf-8", errors="replace")).strip()
+    for line in text.splitlines()[-40:]:
+        _write(f"  {_DIM}{line}{_RESET}\n")
+    if proc.returncode != 0:
+        _write(f"\n  {_FG_ERROR}syne update ended with exit code {proc.returncode}.{_RESET}\n\n")
+        return False
+    from .. import __version__ as running
+    new = _installed_version()
+    if new and new != running:
+        _write(f"\n  {_BOLD}Updated {running} → {new}.{_RESET} Restarting the CLI...\n")
+        await asyncio.sleep(1.5)
+        return True
+    _write(f"\n  {_BOLD}Already up to date{_RESET} ({running}).\n\n")
+    return False
+
+
+async def _node_cli_token(node_client, listen_task, loop):
+    """/token: ask the address (Enter keeps it) and the new token, check and
+    save them like `syne node token`, restart the node service and reconnect
+    this CLI. Returns the listen task in use afterwards."""
+    from ..node.client import load_node_config, setup_with_token
+    from ..cli.cmd_node import _normalize_gateway_url, _pairing_hints
+
+    cfg = load_node_config() or {}
+    current = cfg.get("gateway") or node_client.gateway_url
+    _write(f"  Gateway URL [{current}] — Enter keeps it:\n")
+    try:
+        _move_to_input()
+        url = await loop.run_in_executor(None, _blocking_read_line, [])
+        if url is None:
+            return listen_task
+        _write(f"  New node token:\n")
+        _move_to_input()
+        token = await loop.run_in_executor(None, _blocking_read_line, [])
+    except KeyboardInterrupt:
+        _write(f"  {_DIM}Token not changed.{_RESET}\n\n")
+        return listen_task
+    url = _normalize_gateway_url(url.strip() or current)
+    token = (token or "").strip()
+    if not token:
+        _write(f"  {_DIM}Token not changed.{_RESET}\n\n")
+        return listen_task
+    _write(f"  {_DIM}Checking the token with {url}...{_RESET}\n")
+    try:
+        new = await setup_with_token(url, token)
+    except Exception as e:
+        _write(f"  {_FG_ERROR}Token not changed: {e}{_RESET}\n")
+        for line in _pairing_hints(url, e):
+            _write(f"  {_DIM}{line}{_RESET}\n")
+        _write("\n")
+        return listen_task
+    _write(f"  {_BOLD}✓ Token saved{_RESET} (node '{new.get('display_name') or '?'}')\n")
+    import subprocess
+    if subprocess.run(["systemctl", "--user", "is-enabled", "syne-node"],
+                      capture_output=True).returncode == 0:
+        r = subprocess.run(["systemctl", "--user", "restart", "syne-node"], capture_output=True, text=True)
+        _write(f"  {_DIM}{'Node daemon restarted.' if r.returncode == 0 else 'Node daemon restart failed: ' + r.stderr.strip()}{_RESET}\n")
+    # Reconnect this CLI with the new token / address.
+    node_client.token = token
+    node_client.gateway_url = url
+    node_client.config = {**node_client.config, "token": token, "gateway": url}
+    if listen_task:
+        listen_task.cancel()
+    try:
+        await node_client.disconnect()
+    except Exception:
+        pass
+    try:
+        await node_client.connect()
+        listen_task = asyncio.create_task(node_client.listen())
+        _write(f"  {_DIM}CLI reconnected as '{node_client.display_name}'.{_RESET}\n\n")
+    except Exception as e:
+        _write(f"  {_FG_ERROR}Reconnect failed: {e} — it is retried with your next message.{_RESET}\n\n")
+    return listen_task
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -934,6 +1148,8 @@ def _blocking_read_line(history: list[str]) -> str | None:
 
 async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, node_client=None):
     remote_mode = node_client is not None
+    if remote_mode:
+        _SLASH_COMMANDS[:] = _REMOTE_SLASH_COMMANDS
     if debug:
         logging.getLogger("syne").setLevel(logging.DEBUG)
     else:
@@ -948,6 +1164,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
         agent = SyneAgent(settings)
 
     listen_task = None
+    restart_cli = False
 
     try:
         # ── Remote mode setup ──
@@ -1271,12 +1488,14 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
                 if remote_mode:
                     if cmd_word == "/help":
-                        _write(f"\n  {_BOLD}CLI Commands{_RESET}\n\n"
-                               f"  /help   — Show this help\n"
-                               f"  /cost   — Show session token usage\n"
-                               f"  /exit   — Exit CLI\n\n"
-                               f"  {_DIM}All other /commands and messages are sent to the server.{_RESET}\n"
-                               f"  {_DIM}Shift+Enter or \\+Enter for new line.{_RESET}\n\n")
+                        _write(f"\n  {_BOLD}Node CLI commands{_RESET}\n\n"
+                               f"  /help    — Show this help\n"
+                               f"  /new     — Start a new session (clears this folder's conversation)\n"
+                               f"  /update  — Update Syne on this machine (syne update)\n"
+                               f"  /token   — Replace this machine's node token (and address)\n"
+                               f"  /cost    — Show session token usage\n"
+                               f"  /exit    — Exit CLI\n\n"
+                               f"  {_DIM}Shift+Enter or \\+Enter for new line. Paste with Ctrl+Shift+V or Ctrl+V.{_RESET}\n\n")
                         _draw_prompt()
                         continue
                     elif cmd_word == "/cost":
@@ -1284,6 +1503,21 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                                f"  Input:  {_format_tokens(_session_usage.total_in)}\n"
                                f"  Output: {_format_tokens(_session_usage.total_out)}\n"
                                f"  Total:  {_format_tokens(_session_usage.total_in + _session_usage.total_out)}\n\n")
+                        _draw_prompt()
+                        continue
+                    elif cmd_word == "/update":
+                        if await _node_cli_update():
+                            restart_cli = True   # exec'd in finally, after cleanup
+                            break
+                        _draw_prompt()
+                        continue
+                    elif cmd_word == "/token":
+                        listen_task = await _node_cli_token(node_client, listen_task, loop)
+                        _draw_prompt()
+                        continue
+                    elif cmd_word != "/new":
+                        # Unknown here: say so instead of sending it to the model.
+                        _write(f"  {_DIM_YELLOW}Unknown command {cmd_word} — see /help{_RESET}\n\n")
                         _draw_prompt()
                         continue
                 else:
@@ -1462,13 +1696,20 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
         # Reset scroll region and clean up
         _write("\033[r")  # reset scroll region to full screen
         _write(f"\033[{_term_rows};1H\n")  # move to bottom
-        _write(f"  {_DIM}Goodbye!{_RESET}\n")
+        if not restart_cli:
+            _write(f"  {_DIM}Goodbye!{_RESET}\n")
         if remote_mode:
             if listen_task:
                 listen_task.cancel()
             await node_client.disconnect()
         elif agent:
             await agent.stop()
+        if restart_cli:
+            # v1.24.38: start the new version in this terminal. The session
+            # lives on the server (per folder and machine), so the
+            # conversation continues.
+            _bin = _syne_bin()
+            os.execv(_bin, [_bin, "node", "cli"] + (["--debug"] if debug else []))
 
 
 async def _cli_status_callback(session_id: int, message: str):

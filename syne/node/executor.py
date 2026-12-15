@@ -51,7 +51,7 @@ async def execute_tool(request_id: str, tool_name: str, args: dict) -> tuple[str
         Tuple of (result_string, success_bool)
     """
     try:
-        if tool_name == "exec":
+        if tool_name in ("exec", "shell"):  # "shell" = the server's name (v1.24.38)
             return await _exec(args)
         elif tool_name == "file_read":
             return await _file_read(args)
@@ -79,7 +79,7 @@ async def _exec(args: dict) -> tuple[str, bool]:
         return f"Error: {reason}", False
 
     timeout = min(int(args.get("timeout", 120)), 300)
-    cwd = args.get("cwd") or os.getcwd()
+    cwd = os.path.expanduser(args.get("cwd") or args.get("workdir") or "") or os.getcwd()
 
     try:
         proc = await asyncio.create_subprocess_shell(

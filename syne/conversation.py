@@ -2674,8 +2674,17 @@ class Conversation:
             if gate_result is not None:
                 return gate_result
 
+        # The server tool is "shell" (renamed from "exec" in Jul 2026); node
+        # executors before v1.24.38 only know "exec" and its "cwd", so the
+        # call is sent in that form and works on old and new nodes alike.
+        wire_name, wire_args = tool_name, args
+        if tool_name in ("shell", "exec"):
+            wire_name = "exec"
+            wire_args = dict(args)
+            if wire_args.get("workdir") and not wire_args.get("cwd"):
+                wire_args["cwd"] = wire_args["workdir"]
         try:
-            result = await node_conn.request_tool(tool_name, args, timeout=120)
+            result = await node_conn.request_tool(wire_name, wire_args, timeout=120)
             if result.get("success"):
                 return ToolResult(str(result.get("result", "")), ok=True)
             else:
