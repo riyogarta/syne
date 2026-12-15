@@ -769,6 +769,9 @@ _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cac
               ".pytest_cache", ".tox", "dist", "build", ".idea", ".cache"}
 _project_cache: dict[str, tuple[float, list[str]]] = {}
 _MENTION_AT_END = re.compile(r'(?:^|\s)@([^\s"]*)$')
+# "@" keeps this many matches (v1.24.62; 8 before): the list scrolls, more
+# than this means typing more of the name.
+_MENTION_LIMIT = 100
 
 
 def _project_files(cwd: str) -> list[str]:
@@ -810,7 +813,7 @@ def _project_files(cwd: str) -> list[str]:
     return entries
 
 
-def _path_suggestions(typed: str, cwd: str, limit: int = 8) -> list[str]:
+def _path_suggestions(typed: str, cwd: str, limit: int = _MENTION_LIMIT) -> list[str]:
     """What "@typed" may mean. With a "/" or "~" in it: the entries of that
     folder starting with the rest (like a shell). Otherwise every file and
     folder of the project whose path contains it, best first: name starts
@@ -844,14 +847,14 @@ def _path_suggestions(typed: str, cwd: str, limit: int = 8) -> list[str]:
     return [e for _, _, e in scored[:limit]]
 
 
-def _mention_choices(buf: str, cursor: int) -> list[str]:
+def _mention_choices(buf: str, cursor: int, limit: int = _MENTION_LIMIT) -> list[str]:
     """Suggestions for the "@word" being typed at the cursor (node mode)."""
     if not _remote_cli or cursor != len(buf):
         return []
     m = _MENTION_AT_END.search(buf)
     if not m:
         return []
-    return _path_suggestions(m.group(1), os.getcwd())
+    return _path_suggestions(m.group(1), os.getcwd(), limit)
 
 
 def _insert_mention(buf: str, choice: str) -> str:
@@ -882,7 +885,7 @@ def _cd_choices(buf: str, cursor: int) -> list[str]:
                        key=str.lower)
     except OSError:
         return []
-    return [os.path.join(head, n) + "/" for n in names[:8]]
+    return [os.path.join(head, n) + "/" for n in names]   # every one (v1.24.62)
 
 
 def _insert_cd(choice: str) -> str:
@@ -909,13 +912,15 @@ def _short_path(path: str) -> str:
 _hint_sel = 0
 _hint_last: list[str] = []
 _hint_moved = False   # an arrow was pressed in the current list
+_hint_top = 0         # first row of the list on screen (v1.24.62: the list scrolls)
 # Commands that want an argument: Enter fills "/cd " instead of running it.
 _ARG_COMMANDS = {"/cd"}
 
 
 def _slash_hints(buf: str) -> list[str]:
     """The /command hints that can be chosen with the arrows."""
-    return _command_hints(buf)[:max(0, _term_rows // 3)] if buf.startswith("/") else []
+    # all of them (v1.24.62): the list scrolls
+    return _command_hints(buf) if buf.startswith("/") else []
 
 
 def _command_hints(buf: str) -> list[str]:
@@ -1362,7 +1367,9 @@ def _redraw_input(buf: str, cursor: int):
     # Hints sit between the separator and the input: /commands (v1.24.38),
     # the "!" / "@" explanation, "@" file suggestions (v1.24.51)
     info = _command_hints(buf)
-    paths = _mention_choices(buf, cursor)
+    paths = _mention_choices(buf, cursor, _MENTION_LIMIT + 1)
+    paths_more = len(paths) > _MENTION_LIMIT
+    paths = paths[:_MENTION_LIMIT]
     folders = _cd_choices(buf, cursor)
     if folders:
         rows = [(f, "", "dir") for f in folders]
@@ -1374,8 +1381,31 @@ def _redraw_input(buf: str, cursor: int):
         rows = [(c, _COMMAND_HINTS.get(c, ""), "info") for c in info]
         rows += [(pth, "folder" if pth.endswith("/") else "", "path") for pth in paths]
         choices = paths
-    rows = rows[:max(0, h // 3)]
-    n_hints = len(rows)
+    # The list scrolls (v1.24.62; before, it was cut at a third of the
+    # screen and the arrows could choose rows that were not shown): a
+    # window of at most a third of the screen follows the chosen row, and
+    # a grey line below it tells how many rows are above and below.
+    global _hint_sel, _hint_last, _hint_moved, _hint_top
+    if choices != _hint_last:
+        _hint_sel, _hint_last, _hint_moved, _hint_top = 0, list(choices), False, 0
+    _hint_sel = min(_hint_sel, max(0, len(choices) - 1))
+    pad = max((len(c) for c, _, k in rows if k != "path"), default=0) + 2
+    room = max(0, h // 3)
+    more_line = ""
+    if room and (len(rows) > room or (paths_more and choices is paths)):
+        at = len(rows) - len(choices) + _hint_sel if choices else 0
+        top = min(max(_hint_top, at - room + 1), at)
+        top = max(0, min(top, len(rows) - room))
+        _hint_top = top
+        above, below = top, max(0, len(rows) - top - room)
+        rows = rows[top:top + room]
+        parts = ([f"↑ {above} more"] if above else []) + ([f"↓ {below} more"] if below else [])
+        if paths_more and choices is paths:
+            parts.append(f"over {_MENTION_LIMIT} matches, type more to narrow")
+        more_line = "  " + "  ".join(parts)
+    else:
+        rows = rows[:room]
+    n_hints = len(rows) + (1 if more_line else 0)
 
     new_sr_end = h - 1 - editor_lines - n_hints
     new_sep_row = new_sr_end + 1
@@ -1392,11 +1422,6 @@ def _redraw_input(buf: str, cursor: int):
 
     _draw_separator()
 
-    global _hint_sel, _hint_last, _hint_moved
-    if choices != _hint_last:
-        _hint_sel, _hint_last, _hint_moved = 0, list(choices), False
-    _hint_sel = min(_hint_sel, max(0, len(choices) - 1))
-    pad = max((len(c) for c, _, k in rows if k != "path"), default=0) + 2
     for i, (label, desc, kind) in enumerate(rows):
         row = new_sep_row + 1 + i
         chosen = bool(choices) and kind != "info" and label == choices[_hint_sel]
@@ -1416,6 +1441,9 @@ def _redraw_input(buf: str, cursor: int):
             # Hints in dark grey so they do not compete with the prompt:
             # "!"/"@" and file suggestions (v1.24.51), /commands too (v1.24.52)
             _write(f"\033[{row};1H\033[2K{_HINT_GRAY}{line}{_RESET}")
+
+    if more_line:
+        _write(f"\033[{new_sep_row + 1 + len(rows)};1H\033[2K{_HINT_GRAY}{more_line[:max(1, w - 1)]}{_RESET}")
 
     # Scroll to keep cursor visible
     if len(visual) > max_editor:
