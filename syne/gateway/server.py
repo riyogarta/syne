@@ -28,6 +28,7 @@ from .protocol import (
     PROTOCOL_VERSION,
     FILE_FRAME_MAGIC,
     FILE_ID_LEN,
+    AUTH_MAX_SIZE,
     MAX_FILE_BYTES,
     WS_MAX_SIZE,
     ConnectedMsg,
@@ -172,9 +173,11 @@ class Gateway:
             ssl=ssl_context,
             ping_interval=20,
             ping_timeout=10,
-            # Files come as binary frames up to MAX_FILE_BYTES (v1.24.49);
-            # the library's default allows 1 MiB per message.
-            max_size=WS_MAX_SIZE,
+            # Before the node token is checked a message may be at most
+            # AUTH_MAX_SIZE (v1.24.61); _allow_large_frames raises it to
+            # WS_MAX_SIZE for an authenticated node, whose files come as
+            # binary frames up to MAX_FILE_BYTES (v1.24.49).
+            max_size=AUTH_MAX_SIZE,
         )
         proto = "wss" if ssl_context else "ws"
         logger.info(f"Gateway WebSocket server started on {proto}://{self.host}:{self.port}")
@@ -214,6 +217,18 @@ class Gateway:
             if lst and lst[-1].display_name.lower() == low:
                 return nid
         return None
+
+    @staticmethod
+    def _allow_large_frames(ws) -> None:
+        """Raise this connection's message limit from AUTH_MAX_SIZE to
+        WS_MAX_SIZE once the node token is valid (v1.24.61). The websockets
+        reader reads the limit again for every frame, so it applies to the
+        next message."""
+        proto = getattr(ws, "protocol", None)
+        if proto is not None and hasattr(proto, "max_message_size"):
+            proto.max_message_size = WS_MAX_SIZE
+        elif hasattr(ws, "max_size"):   # legacy websockets implementation
+            ws.max_size = WS_MAX_SIZE
 
     @staticmethod
     def _peer_ip(ws) -> str:
@@ -361,6 +376,8 @@ class Gateway:
                 await ws.send(encode(ErrorMsg(message="Invalid or revoked token", code="auth_failed")))
                 return
             node_id = rec["node_id"]
+            # Authenticated: from now on files up to MAX_FILE_BYTES may come.
+            self._allow_large_frames(ws)
 
             # Check protocol version
             client_version = msg.get("protocol_version", 0)

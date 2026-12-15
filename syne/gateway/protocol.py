@@ -12,6 +12,9 @@ from typing import Any, Optional
 # server that can take them says so with MetaMsg.max_file_size.
 MAX_FILE_BYTES = 20 * 1024 * 1024
 WS_MAX_SIZE = MAX_FILE_BYTES + 256 * 1024     # one frame: header + file
+# Before the node token is checked (v1.24.61): the connect message is a few
+# hundred bytes, so a client without a valid token cannot send megabytes.
+AUTH_MAX_SIZE = 64 * 1024
 FILE_FRAME_MAGIC = b"SYNEFILE"
 FILE_ID_LEN = 32
 

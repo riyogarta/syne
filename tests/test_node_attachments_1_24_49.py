@@ -35,7 +35,8 @@ def test_limits_and_meta():
     assert "max_file_size" in P.MetaMsg.__dataclass_fields__
     assert "attachments" in P.ChatMsg.__dataclass_fields__
     src = inspect.getsource(Gateway.start) if hasattr(Gateway, "start") else inspect.getsource(Gateway)
-    assert "max_size=WS_MAX_SIZE" in inspect.getsource(Gateway)
+    assert "max_size=AUTH_MAX_SIZE" in inspect.getsource(Gateway.start)
+    assert "proto.max_message_size = WS_MAX_SIZE" in inspect.getsource(Gateway)
     assert "max_file_size=MAX_FILE_BYTES" in inspect.getsource(Gateway._send_meta)
 
 
