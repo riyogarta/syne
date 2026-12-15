@@ -78,5 +78,6 @@ def test_arrows_still_walk_history_without_list(editor, monkeypatch):
 
 def test_chosen_row_is_marked(editor):
     editor(*_chars("/"), ("down", ""), ("enter", ""))
-    marked = [w for w in editor.out if "\033[7m" in w]
+    marked = [w for w in editor.out if C._HINT_SEL in w]
+    assert not any("\033[7m" in w for w in editor.out)   # no white inverted bar
     assert marked and "› /new" in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", marked[-1])

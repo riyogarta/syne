@@ -575,6 +575,7 @@ def _complete_mention(buf: str) -> str:
 
 # ── "@" file suggestions, like Claude Code (v1.24.51) ──
 _HINT_GRAY = "\033[38;5;242m"   # hint text that should not compete with the prompt
+_HINT_SEL = "\033[48;5;237m\033[38;5;252m"   # chosen hint: dark grey bar, light text
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache",
               ".pytest_cache", ".tox", "dist", "build", ".idea", ".cache"}
 _project_cache: dict[str, tuple[float, list[str]]] = {}
@@ -1183,15 +1184,13 @@ def _redraw_input(buf: str, cursor: int):
             line = f"  {label:<{pad}}{desc}"
         line = line[:max(1, w - 1)]
         if chosen:
-            # the chosen one: marker and inverted colours
+            # the chosen one: marker on a dark grey background (v1.24.52;
+            # inverted colours gave a white bar that fought the prompt)
             sel = ("› " + line[2:])[:max(1, w - 1)]
-            _write(f"\033[{row};1H\033[2K\033[7m{_BOLD}{sel}{_RESET}")
-        elif kind == "cmd":
-            # Command and its description, both readable (v1.24.48)
-            _write(f"\033[{row};1H\033[2K{_BOLD}{line[:pad + 2]}{_RESET}{line[pad + 2:]}")
+            _write(f"\033[{row};1H\033[2K{_HINT_SEL}{sel}{_RESET}")
         else:
-            # "!"/"@" explanation and file suggestions in dark grey, so
-            # they do not compete with the prompt (v1.24.51)
+            # Hints in dark grey so they do not compete with the prompt:
+            # "!"/"@" and file suggestions (v1.24.51), /commands too (v1.24.52)
             _write(f"\033[{row};1H\033[2K{_HINT_GRAY}{line}{_RESET}")
 
     # Scroll to keep cursor visible
@@ -2524,8 +2523,11 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     # first (v1.24.49). The screen shows what was attached.
                     attached, notes, files = _file_attachments(user_input, cwd, node_client.max_file_size)
                     if notes:
+                        # Right under the message (v1.24.52): the echo left
+                        # one blank line after it, the notes go there.
+                        _write("\033[1A")
                         for note in notes:
-                            _write(f"  {_DIM}↳ {note}{_RESET}\n")
+                            _write(f"  {_HINT_GRAY}↳ {note}{_RESET}\n")
                         _write("\n")
                     outgoing = "".join(_pending_terminal) + user_input + attached
                     _pending_terminal.clear()

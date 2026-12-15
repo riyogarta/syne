@@ -121,3 +121,21 @@ def test_explanations_are_grey(editor):
     editor(*_chars("!"), ("ctrl-u", ""), ("enter", ""))
     rows = [w for w in editor.out if "Run a command here" in w]
     assert rows and C._HINT_GRAY in rows[-1] and C._BOLD not in rows[-1]
+
+
+def test_command_hints_are_grey_too(editor, monkeypatch):
+    # v1.24.52: the /command list is dark grey like "!" and "@"
+    monkeypatch.setattr(C, "_SLASH_COMMANDS", list(C._REMOTE_SLASH_COMMANDS))
+    editor(*_chars("/"), ("ctrl-u", ""), ("enter", ""))
+    rows = [w for w in editor.out if "Update Syne on this machine" in w]
+    assert rows and C._HINT_GRAY in rows[-1] and C._BOLD not in rows[-1]
+
+
+def test_attachment_notes_sit_under_the_message():
+    # v1.24.52: no blank line between the message and its "↳ ..." notes
+    import inspect
+    src = inspect.getsource(C.run_cli)
+    i = src.index("if notes:")
+    block = src[i:i + 500]
+    assert block.index('_write("\\033[1A")') < block.index("for note in notes:")
+    assert "_HINT_GRAY}↳ {note}" in block
