@@ -54,6 +54,8 @@ class NodeConnection:
     platform: str = "linux"
     cwd: str = ""
     host: str = ""  # machine hostname (several machines may share a node token)
+    connected_at: float = field(default_factory=lambda: __import__("time").time())
+    ip: str = ""  # where the machine connects from (shown in /nodes)
     # Pending tool requests: request_id → Future
     _pending_tools: dict[str, asyncio.Future] = field(default_factory=dict)
 
@@ -173,6 +175,70 @@ class Gateway:
             await self._server.wait_closed()
             logger.info("Gateway WebSocket server stopped")
 
+    def _find_node_id(self, name: str) -> Optional[str]:
+        """node_id of a connected node given its id or display name."""
+        if name in self._conns and self._conns[name]:
+            return name
+        low = name.lower()
+        for nid, lst in self._conns.items():
+            if lst and lst[-1].display_name.lower() == low:
+                return nid
+        return None
+
+    @staticmethod
+    def _peer_ip(ws) -> str:
+        """The machine's address for /nodes. Behind a Cloudflare Tunnel or a
+        proxy the socket peer is local, so the forwarded header is used;
+        it is display only, never trusted for access."""
+        try:
+            h = ws.request.headers
+            for name in ("CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"):
+                v = h.get(name)
+                if v:
+                    return v.split(",")[0].strip()[:64]
+        except Exception:
+            pass
+        try:
+            return str(ws.remote_address[0])
+        except Exception:
+            return ""
+
+    @staticmethod
+    def machine_label(conn: "NodeConnection") -> str:
+        """name@host, how a machine of a node is named (v1.24.32)."""
+        return f"{conn.display_name}@{conn.host or '?'}"
+
+    def resolve_node(self, spec: str, prefer: Optional["NodeConnection"] = None
+                     ) -> tuple[Optional["NodeConnection"], str]:
+        """Pick the machine a call goes to. (connection, "") or (None, error).
+
+        spec is "name", "node_id", "name@host" or "node_id@host" (v1.24.32).
+        Several machines may share one node token, so without a host:
+          - prefer (the caller's own machine) wins when it belongs to the node;
+          - one connected machine is used;
+          - several: refused with the list, so a command never lands on a
+            machine nobody chose.
+        """
+        name, _, host = (spec or "").strip().partition("@")
+        nid = self._find_node_id(name)
+        if not nid:
+            return None, (f"Node '{name}' is not connected. Use node_status to see "
+                          "connected nodes and machines.")
+        conns = self.connections(nid)
+        if host:
+            match = [c for c in conns if (c.host or "").lower() == host.lower()]
+            if match:
+                return match[-1], ""
+            return None, (f"Node '{name}' has no machine '{host}' connected. Connected: "
+                          + ", ".join(self.machine_label(c) for c in conns) + ".")
+        if prefer is not None and prefer in conns:
+            return prefer, ""
+        if len(conns) == 1:
+            return conns[0], ""
+        return None, (f"Node '{name}' is connected from {len(conns)} machines: "
+                      + ", ".join(self.machine_label(c) for c in conns)
+                      + ". Name the machine: node=\"<name>@<host>\".")
+
     def get_node(self, name_or_id: str) -> Optional[NodeConnection]:
         """Get a connected node by ID or display_name alias."""
         nodes = self._nodes
@@ -263,6 +329,7 @@ class Gateway:
                 platform=msg.get("platform", "linux"),
                 cwd=msg.get("cwd", ""),
                 host=msg.get("host", ""),
+                ip=self._peer_ip(ws),
             )
             self._conns.setdefault(node_id, []).append(node)
             logger.info(f"Node connected: {node_id} ({node.display_name}) host={node.host or '?'}")

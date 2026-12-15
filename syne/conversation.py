@@ -2634,7 +2634,8 @@ class Conversation:
         if node_id:
             agent = getattr(self._mgr, '_agent', None)
             if agent and agent.gateway:
-                return agent.gateway.get_node(node_id)
+                conn, _err = agent.gateway.resolve_node(node_id)
+                return conn
             return None
 
         # Implicit — this session is a node session
@@ -3514,24 +3515,29 @@ class Conversation:
                 if _shell_dry:
                     target_node_id = ""
                 if target_node_id:
-                    # Running tools on ANOTHER machine is owner-only (v1.24.21);
-                    # a node session may still name its own node.
+                    # The machine is resolved first (v1.24.32): one node token
+                    # may be used on several machines; without a host the
+                    # caller's own machine wins, else a single machine, else
+                    # the call is refused with the list.
                     _cur = self._get_node_connection()
+                    _agent = getattr(self._mgr, "_agent", None) if self._mgr else None
+                    _gw = getattr(_agent, "gateway", None)
+                    if not _gw:
+                        return ToolResult("Error: the gateway is not running; no nodes are connected.",
+                                          ok=False, error_type="node_offline")
+                    node_conn, _err = _gw.resolve_node(target_node_id, prefer=_cur)
+                    if not node_conn:
+                        return ToolResult(f"Error: {_err}", ok=False, error_type="node_offline")
+                    # Running tools on ANOTHER node is owner-only (v1.24.21);
+                    # a node session may still name its own node.
                     _lvl = self.user.get("access_level", "public")
                     if self._inb() and self._inb().sender_access:
                         _lvl = self._inb().sender_access
                     if _lvl != "owner" and not (
-                            _cur and getattr(_cur, "node_id", "") == target_node_id):
+                            _cur and getattr(_cur, "node_id", "") == node_conn.node_id):
                         return ToolResult(
                             "Error: only the owner may run tools on another node.",
                             ok=False, error_type="permission",
-                        )
-                    node_conn = self._get_node_connection(target_node_id)
-                    if not node_conn:
-                        return ToolResult(
-                            f"Error: Node '{target_node_id}' is not connected. "
-                            f"Use node_status to check online nodes.",
-                            ok=False, error_type="node_offline",
                         )
                     return await self._execute_tool_on_node(node_conn, t_name, t_args)
                 node_conn = self._get_node_connection()

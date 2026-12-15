@@ -655,7 +655,8 @@ class SyneAgent:
         props = dict(params.get("properties", {}))
         props["node"] = {
             "type": "string",
-            "description": "Remote node ID to execute on (optional — use node_status to see online nodes)",
+            "description": ("Remote node to execute on (optional): its name, or name@host when the node "
+                            "is connected from several machines. node_status lists nodes and machines."),
         }
         params["properties"] = props
         return params
@@ -1363,13 +1364,14 @@ class SyneAgent:
             return "No remote nodes currently connected."
 
         lines = [f"Connected nodes ({len(nodes)}):"]
-        for nid, conn in nodes.items():
-            lines.append(
-                f"  - name: {conn.display_name}  |  node_id: {nid}  |  "
-                f"platform: {conn.platform}  |  cwd: {conn.cwd}"
-            )
+        for nid in nodes:
+            conns = self.gateway.connections(nid)
+            lines.append(f"  - name: {conns[-1].display_name}  |  node_id: {nid}  |  machines: {len(conns)}")
+            for c in conns:
+                lines.append(f"      • {self.gateway.machine_label(c)}  |  platform: {c.platform}  |  cwd: {c.cwd}")
         lines.append("")
-        lines.append("Use the 'node' parameter with the name to target a specific node.")
+        lines.append("Use the 'node' parameter with the name; when a node has several machines, "
+                     "use name@host for the machine you mean.")
         return "\n".join(lines)
 
     async def _tool_check_auth(self) -> str:

@@ -6097,11 +6097,12 @@ Or just send me a message!"""
         # Remote mode: run syne update on the remote node
         if user.id in self._remote_node:
             node_id = self._remote_node[user.id]
-            if not self.agent.gateway or node_id not in self.agent.gateway._nodes:
+            gw_node = self._remote_conn(node_id)
+            if gw_node is None:
                 self._remote_node.pop(user.id, None)
                 await update.message.reply_text("Node disconnected. Exited remote mode.")
                 return
-            gw_node = self.agent.gateway._nodes[node_id]
+            node_id = gw_node.node_id  # the stored target may carry @host
             await update.message.reply_text(f"🔄 Updating <b>{gw_node.display_name}</b>...", parse_mode="HTML")
             try:
                 result = await gw_node.request_tool("exec", {"command": "syne update"}, timeout=120)
@@ -6516,6 +6517,18 @@ Or just send me a message!"""
         )
         if not node.get("has_token"):
             text += "\n\n⚠️ No token (made before v1.24.30). Tap New token, then enter it on the machine."
+        # v1.24.32: every machine using this token right now, so a copy
+        # nobody expected shows up (Revoke or New token cuts it).
+        _conns = self.agent.gateway.connections(node_id) if self.agent.gateway else []
+        if _conns:
+            import html as _html
+            import time as _time
+            text += f"\n\n<b>Connected machines ({len(_conns)}):</b>"
+            for c in _conns:
+                _since = _time.strftime("%Y-%m-%d %H:%M", _time.localtime(c.connected_at))
+                text += (f"\n• <b>{_html.escape(c.host or '?')}</b> ({_html.escape(c.platform)})"
+                         f" — {_html.escape(c.ip or '?')}, since {_since}")
+            text += "\nNot yours? Revoke the node or make a New token."
 
         buttons = []
         level_row = []
@@ -6780,17 +6793,39 @@ Or just send me a message!"""
                 await query.answer("Failed to update", show_alert=True)
             await self._nodes_menu_detail(query, node_id)
 
-        elif action == "remote" and len(parts) >= 3:
-            node_id = ":".join(parts[2:])
-            # Check node is online
-            if not self.agent.gateway or node_id not in self.agent.gateway._nodes:
+        elif action in ("remote", "rmt") and len(parts) >= 3:
+            # v1.24.32: remote mode is pinned to ONE machine. With several
+            # machines on the node token, the owner picks it first.
+            import html as _html
+            if action == "rmt" and len(parts) >= 4:
+                idx = int(parts[2]) if parts[2].isdigit() else -1
+                node_id = ":".join(parts[3:])
+            else:
+                idx = None
+                node_id = ":".join(parts[2:])
+            conns = self.agent.gateway.connections(node_id) if self.agent.gateway else []
+            if not conns:
                 await query.answer("Node is offline", show_alert=True)
                 return
-            gw_node = self.agent.gateway._nodes[node_id]
-            self._remote_node[query.from_user.id] = node_id
+            if idx is None and len(conns) > 1:
+                rows = [[InlineKeyboardButton(
+                    f"💻 {c.host or '?'} ({c.platform})", callback_data=f"nodes:rmt:{i}:{node_id}")]
+                    for i, c in enumerate(conns)]
+                rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"nodes:detail:{node_id}")])
+                await query.edit_message_text(
+                    f"<b>{_html.escape(conns[-1].display_name)}</b> is connected from {len(conns)} machines. "
+                    "Which one?", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+                return
+            if idx is not None and not (0 <= idx < len(conns)):
+                await query.answer("That machine is no longer connected", show_alert=True)
+                return
+            gw_node = conns[idx if idx is not None else 0]
+            self._remote_node[query.from_user.id] = (
+                f"{node_id}@{gw_node.host}" if gw_node.host else node_id)
+            _where = f"{gw_node.display_name}@{gw_node.host}" if gw_node.host else gw_node.display_name
             await query.edit_message_text(
-                f"🔗 <b>Remote: {gw_node.display_name}</b>\n\n"
-                f"All messages will be processed on <b>{gw_node.display_name}</b>.\n"
+                f"🔗 <b>Remote: {_html.escape(_where)}</b>\n\n"
+                f"All messages will be processed on <b>{_html.escape(_where)}</b>.\n"
                 f"Tools (bash, file read/write) run on the remote machine.\n\n"
                 f"Send /quit to exit remote mode.",
                 parse_mode="HTML",
@@ -6834,6 +6869,14 @@ Or just send me a message!"""
 
         return False
 
+    def _remote_conn(self, target: str):
+        """The machine a remote-mode session is pinned to (node_id[@host]),
+        or None when it is gone (v1.24.32)."""
+        if not self.agent.gateway or not target:
+            return None
+        conn, _err = self.agent.gateway.resolve_node(target)
+        return conn
+
     async def _cmd_quit(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle /quit command — exit remote node mode."""
         user = update.effective_user
@@ -6865,12 +6908,13 @@ Or just send me a message!"""
             return
 
         # Check node is still online
-        if not self.agent.gateway or node_id not in self.agent.gateway._nodes:
+        gw_node = self._remote_conn(node_id)
+        if gw_node is None:
             self._remote_node.pop(user.id, None)
             await update.message.reply_text("Node disconnected. Exited remote mode.")
             return
 
-        gw_node = self.agent.gateway._nodes[node_id]
+        node_id = gw_node.node_id  # the stored target may carry @host
 
         # Send typing indicator + read receipt
         try:
@@ -6903,12 +6947,13 @@ Or just send me a message!"""
 
     async def _remote_slash_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE, cmd: str, node_id: str):
         """Handle slash commands in remote mode (server-side, like gateway does)."""
-        if not self.agent.gateway or node_id not in self.agent.gateway._nodes:
+        gw_node = self._remote_conn(node_id)
+        if gw_node is None:
             self._remote_node.pop(update.effective_user.id, None)
             await update.message.reply_text("Node disconnected. Exited remote mode.")
             return
 
-        gw_node = self.agent.gateway._nodes[node_id]
+        node_id = gw_node.node_id  # the stored target may carry @host
         cmd_name = cmd.strip().split()[0].lower()
 
         from ..gateway.conversation_remote import _make_tg_chat_id
@@ -11000,11 +11045,12 @@ Or just send me a message!"""
         # Remote mode: /browse <path> sets cwd on the remote node
         if user.id in self._remote_node:
             node_id = self._remote_node[user.id]
-            if not self.agent.gateway or node_id not in self.agent.gateway._nodes:
+            gw_node = self._remote_conn(node_id)
+            if gw_node is None:
                 self._remote_node.pop(user.id, None)
                 await update.message.reply_text("Node disconnected. Exited remote mode.")
                 return
-            gw_node = self.agent.gateway._nodes[node_id]
+            node_id = gw_node.node_id  # the stored target may carry @host
             args = context.args
             if args:
                 new_cwd = " ".join(args)
