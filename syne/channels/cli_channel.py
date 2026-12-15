@@ -1126,49 +1126,93 @@ def _installed_version() -> str:
         return ""
 
 
-async def _node_cli_update() -> bool:
-    """/update: run `syne update` on this machine and show its output.
-    True when a new version was installed: the CLI then restarts itself."""
-    _write(f"  {_DIM}Updating Syne on this machine...{_RESET}\n")
-    # Lines appear as syne update prints them, with the busy indicator on
-    # the separator meanwhile (v1.24.41: it looked frozen until the end).
-    _start_busy("Updating…")
-    ansi = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+async def _run_step(label: str, *cmd, cwd: str = None, timeout: int = 600) -> tuple[bool, str]:
+    """Run one update step with the busy indicator; returns (ok, output)."""
+    _start_busy(label)
     try:
         proc = await asyncio.create_subprocess_exec(
-            _syne_bin(), "update",
-            stdin=asyncio.subprocess.DEVNULL,
+            *cmd, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
+            env={**os.environ, "NO_COLOR": "1", "TERM": "dumb", "GIT_TERMINAL_PROMPT": "0"},
         )
-
-        async def _pump():
-            while True:
-                raw = await proc.stdout.readline()
-                if not raw:
-                    break
-                line = ansi.sub("", raw.decode("utf-8", errors="replace")).rstrip()
-                line = line.split("\r")[-1]          # keep the last state of \r progress
-                if line.strip():
-                    _write(f"  {_DIM}{line}{_RESET}\n")
-            await proc.wait()
-        await asyncio.wait_for(_pump(), timeout=600)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", (out or b"").decode("utf-8", errors="replace")).strip()
+        return proc.returncode == 0, text
     except Exception as e:
+        return False, str(e)
+    finally:
         _stop_busy()
-        _write(f"  {_FG_ERROR}Update failed: {e}{_RESET}\n\n")
+
+
+def _step(ok: bool, text: str) -> None:
+    mark = f"{_DIM_GREEN}✓{_RESET}" if ok else f"{_FG_ERROR}✗{_RESET}"
+    _write(f"  {mark} {text}\n")
+
+
+async def _node_cli_update() -> bool:
+    """/update, step by step like Telegram's /update (v1.24.42): check the
+    version on GitHub, show what is new, pull, install, restart the node
+    service. True when a new version was installed: the CLI then restarts
+    itself."""
+    from .. import __version__ as current
+    syne_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    _write(f"  {_DIM}Checking for updates...{_RESET}\n")
+    ok, out = await _run_step("Checking for updates…", "git", "fetch", "-q", "origin", cwd=syne_dir, timeout=120)
+    if not ok:
+        _step(False, f"Cannot reach GitHub: {out.splitlines()[-1] if out else 'git fetch failed'}")
+        _write("\n")
         return False
-    _stop_busy()
-    if proc.returncode != 0:
-        _write(f"\n  {_FG_ERROR}syne update ended with exit code {proc.returncode}.{_RESET}\n\n")
+    ok, src = await _run_step("Checking for updates…", "git", "show", "origin/main:syne/__init__.py", cwd=syne_dir)
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', src) if ok else None
+    remote = m.group(1) if m else ""
+    if not remote or remote == current:
+        _step(True, f"Already up to date (v{current})")
+        _write("\n")
         return False
-    from .. import __version__ as running
-    new = _installed_version()
-    if new and new != running:
-        _write(f"\n  {_BOLD}Updated {running} → {new}.{_RESET} Restarting the CLI...\n")
-        await asyncio.sleep(1.5)
-        return True
-    _write(f"\n  {_BOLD}Already up to date{_RESET} ({running}).\n\n")
-    return False
+
+    _step(True, f"New version: v{current} → {_BOLD}v{remote}{_RESET}")
+    ok, log = await _run_step("Checking for updates…", "git", "log", "--format=%s", "HEAD..origin/main",
+                              cwd=syne_dir)
+    if ok and log:
+        subjects = log.splitlines()
+        for subj in subjects[:5]:
+            subj = subj if len(subj) <= 90 else subj[:87] + "..."
+            _write(f"      {_DIM}• {subj}{_RESET}\n")
+        if len(subjects) > 5:
+            _write(f"      {_DIM}… and {len(subjects) - 5} more{_RESET}\n")
+
+    ok, out = await _run_step("Downloading (git pull)…", "git", "pull", "--ff-only", "-q", "origin", "main",
+                              cwd=syne_dir, timeout=300)
+    if not ok:
+        _step(False, "git pull failed")
+        for line in out.splitlines()[-6:]:
+            _write(f"      {_DIM}{line}{_RESET}\n")
+        _write("\n")
+        return False
+    _step(True, "Downloaded")
+
+    ok, out = await _run_step("Installing…", sys.executable, "-m", "pip", "install", "-q", "-e", ".",
+                              cwd=syne_dir, timeout=600)
+    if not ok:
+        _step(False, "Install failed")
+        for line in out.splitlines()[-6:]:
+            _write(f"      {_DIM}{line}{_RESET}\n")
+        _write("\n")
+        return False
+    _step(True, "Installed")
+
+    import subprocess
+    if subprocess.run(["systemctl", "--user", "is-enabled", "syne-node"],
+                      capture_output=True).returncode == 0:
+        r = subprocess.run(["systemctl", "--user", "restart", "syne-node"], capture_output=True, text=True)
+        _step(r.returncode == 0, "Node service restarted" if r.returncode == 0
+              else f"Node service restart failed: {r.stderr.strip()}")
+
+    new = _installed_version() or remote
+    _write(f"\n  {_BOLD}Updated to v{new}.{_RESET} Restarting the CLI...\n")
+    await asyncio.sleep(1.5)
+    return True
 
 
 async def _node_cli_token(node_client, listen_task, loop):
@@ -1366,7 +1410,12 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _write(f"\n  {_BOLD}{agent_name}{_RESET}\n")
             if motto:
                 _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
-            _write(f"  {_DIM}Remote | Model: {model_short} | Tools: {tool_count} | /help{_RESET}\n")
+            from .. import __version__ as _local_v
+            _server_v = meta.get("version", "")
+            _ver = f"v{_local_v}"
+            if _server_v and _server_v != _local_v:
+                _ver += f" (server v{_server_v})"
+            _write(f"  {_DIM}Remote | {_ver} | Model: {model_short} | Tools: {tool_count} | /help{_RESET}\n")
         else:
             identity = await get_identity()
             agent_name = identity.get("name", "Syne")
@@ -1376,7 +1425,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _write(f"\n  {_BOLD}{agent_name}{_RESET}\n")
             if motto:
                 _write(f"  {_DIM_ITALIC}{motto}{_RESET}\n")
-            _write(f"  {_DIM}Model: {model_short} | Tools: {tool_count} | /help{_RESET}\n")
+            from .. import __version__ as _local_v
+            _write(f"  {_DIM}v{_local_v} | Model: {model_short} | Tools: {tool_count} | /help{_RESET}\n")
             try:
                 from ..update_checker import get_pending_update_notice
                 update_notice = await get_pending_update_notice()

@@ -296,6 +296,7 @@ class Gateway:
                 model=model_id,
                 tool_count=tool_count,
                 reasoning_visible=reasoning_visible,
+                version=__import__("syne").__version__,
             ))
         except Exception as e:
             logger.warning(f"Failed to send meta to {node.node_id}: {e}")

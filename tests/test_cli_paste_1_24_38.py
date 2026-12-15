@@ -1,5 +1,6 @@
 """v1.24.38: pasting in syne cli / syne node cli."""
 import os
+import re
 
 from syne.channels import cli_channel as C
 
@@ -47,56 +48,55 @@ def test_node_cli_commands():
     assert "/new     — Start a new session" in src
 
 
-def _fake_update(monkeypatch, installed):
+def _fake_update(monkeypatch, remote, pull_ok=True):
     import asyncio
-    calls = []
+    import subprocess
+    from syne import __version__ as current
+    steps = []
 
-    class _Out:
-        def __init__(self):
-            self.lines = [b"\x1b[32mUpdated\x1b[0m\n", b"Downloading 10%\rDownloading 100%\n"]
-
-        async def readline(self):
-            return self.lines.pop(0) if self.lines else b""
-
-    class P:
-        returncode = 0
-
-        def __init__(self):
-            self.stdout = _Out()
-
-        async def wait(self):
-            return 0
-
-    async def fake_exec(*args, **kw):
-        calls.append(args)
-        return P()
+    async def fake_step(label, *cmd, cwd=None, timeout=600):
+        steps.append(cmd[:2] if cmd[0] == "git" else ("pip",))
+        if cmd[:2] == ("git", "show"):
+            return True, f'__version__ = "{remote or current}"'
+        if cmd[:2] == ("git", "log"):
+            return True, "v9.0.0: fitur baru\nv8.9.9: perbaikan"
+        if cmd[:2] == ("git", "pull"):
+            return pull_ok, "" if pull_ok else "error: local changes would be overwritten"
+        return True, ""
 
     async def no_sleep(*a):
         return None
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(C, "_run_step", fake_step)
     monkeypatch.setattr(asyncio, "sleep", no_sleep)
-    monkeypatch.setattr(C, "_installed_version", lambda: installed)
-    busy = []
-    monkeypatch.setattr(C, "_start_busy", lambda label="": busy.append(label))
-    monkeypatch.setattr(C, "_stop_busy", lambda redraw=True: busy.append("stop"))
+    monkeypatch.setattr(C, "_installed_version", lambda: remote)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
     out = []
     monkeypatch.setattr(C, "_write", out.append)
     restart = asyncio.run(C._node_cli_update())
-    assert busy == ["Updating…", "stop"]
-    return calls, "".join(out), restart
+    return steps, re.sub(r"\x1b\[[0-9;]*m", "", "".join(out)), restart
 
 
 def test_node_cli_update_new_version_restarts(monkeypatch):
-    calls, text, restart = _fake_update(monkeypatch, "99.0.0")
-    assert calls[0][1] == "update"
-    assert restart is True and "Restarting the CLI" in text and "\x1b[32m" not in text
-    assert "Downloading 100%" in text and "Downloading 10%" not in text
+    from syne import __version__ as current
+    steps, text, restart = _fake_update(monkeypatch, "9.0.0")
+    assert restart is True
+    assert f"New version: v{current} → v9.0.0" in text
+    assert "• v9.0.0: fitur baru" in text
+    assert "✓ Downloaded" in text and "✓ Installed" in text and "Restarting the CLI" in text
+    assert ("git", "pull") in steps and ("pip",) in steps
 
 
 def test_node_cli_update_same_version_stays(monkeypatch):
-    from syne import __version__
-    _, text, restart = _fake_update(monkeypatch, __version__)
-    assert restart is False and "Already up to date" in text
+    from syne import __version__ as current
+    steps, text, restart = _fake_update(monkeypatch, current)
+    assert restart is False and f"Already up to date (v{current})" in text
+    assert ("git", "pull") not in steps
+
+
+def test_node_cli_update_pull_failure(monkeypatch):
+    steps, text, restart = _fake_update(monkeypatch, "9.0.0", pull_ok=False)
+    assert restart is False and "✗ git pull failed" in text and "local changes" in text
+    assert ("pip",) not in steps
 
 
 def test_restart_execs_node_cli():

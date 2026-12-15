@@ -73,3 +73,12 @@ def test_busy_runs_for_the_whole_turn():
     import inspect
     src = inspect.getsource(C.run_cli)
     assert src.index("_start_busy()") < src.index("_stop_busy()") < src.index("# Redraw prompt with Pi-style footer stats")
+
+
+def test_header_shows_versions():
+    import inspect
+    from syne.gateway.protocol import MetaMsg
+    assert "version" in MetaMsg.__dataclass_fields__
+    src = inspect.getsource(C.run_cli)
+    assert 'f"  {_DIM}Remote | {_ver} | Model:' in src
+    assert '_ver += f" (server v{_server_v})"' in src

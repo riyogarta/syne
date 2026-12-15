@@ -110,6 +110,7 @@ class MetaMsg:
     model: str = ""
     tool_count: int = 0
     reasoning_visible: bool = False
+    version: str = ""  # server's Syne version (v1.24.42; shown in the CLI header)
     type: str = field(default="meta", init=False)
 
 
