@@ -6527,7 +6527,7 @@ Or just send me a message!"""
             text += f"\n\n<b>Connected machines ({len(_conns)}):</b>"
             for c in _conns:
                 _since = _time.strftime("%Y-%m-%d %H:%M", _time.localtime(c.connected_at))
-                text += (f"\n• <b>{_html.escape(c.host or '?')}</b> ({_html.escape(c.platform)})"
+                text += (f"\n• <b>{_html.escape(self.agent.gateway.machine_label(c).split('@', 1)[1])}</b> ({_html.escape(c.platform)})"
                          f" — {_html.escape(c.ip or '?')}, since {_since}")
             text += "\nNot yours? Revoke the node or make a New token."
 
@@ -6798,32 +6798,38 @@ Or just send me a message!"""
             # v1.24.32: remote mode is pinned to ONE machine. With several
             # machines on the node token, the owner picks it first.
             import html as _html
+            # Buttons carry the connection id, not a position (v1.24.34): a
+            # machine joining or leaving meanwhile cannot shift the choice.
+            gw = self.agent.gateway
             if action == "rmt" and len(parts) >= 4:
-                idx = int(parts[2]) if parts[2].isdigit() else -1
+                cid = parts[2]
                 node_id = ":".join(parts[3:])
             else:
-                idx = None
+                cid = None
                 node_id = ":".join(parts[2:])
-            conns = self.agent.gateway.connections(node_id) if self.agent.gateway else []
+            conns = gw.connections(node_id) if gw else []
             if not conns:
                 await query.answer("Node is offline", show_alert=True)
                 return
-            if idx is None and len(conns) > 1:
+            if cid is None and len(conns) > 1:
                 rows = [[InlineKeyboardButton(
-                    f"💻 {c.host or '?'} ({c.platform})", callback_data=f"nodes:rmt:{i}:{node_id}")]
-                    for i, c in enumerate(conns)]
+                    f"💻 {gw.machine_label(c).split('@', 1)[1]} ({c.platform})",
+                    callback_data=f"nodes:rmt:{c.cid}:{node_id}")] for c in conns]
                 rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"nodes:detail:{node_id}")])
                 await query.edit_message_text(
                     f"<b>{_html.escape(conns[-1].display_name)}</b> is connected from {len(conns)} machines. "
                     "Which one?", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
                 return
-            if idx is not None and not (0 <= idx < len(conns)):
-                await query.answer("That machine is no longer connected", show_alert=True)
-                return
-            gw_node = conns[idx if idx is not None else 0]
-            self._remote_node[query.from_user.id] = (
-                f"{node_id}@{gw_node.host}" if gw_node.host else node_id)
-            _where = f"{gw_node.display_name}@{gw_node.host}" if gw_node.host else gw_node.display_name
+            if cid is not None:
+                gw_node = next((c for c in conns if c.cid == cid), None)
+                if gw_node is None:
+                    await query.answer("That machine is no longer connected", show_alert=True)
+                    return
+            else:
+                gw_node = conns[0]
+            # Pinned to this exact connection: if it drops, remote mode ends.
+            self._remote_node[query.from_user.id] = f"{node_id}@{gw_node.host}#{gw_node.cid}"
+            _where = gw.machine_label(gw_node)
             await query.edit_message_text(
                 f"🔗 <b>Remote: {_html.escape(_where)}</b>\n\n"
                 f"All messages will be processed on <b>{_html.escape(_where)}</b>.\n"

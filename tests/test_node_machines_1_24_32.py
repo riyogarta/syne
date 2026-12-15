@@ -59,3 +59,27 @@ def test_tool_routing_and_telegram_use_resolver():
     tg = inspect.getsource(TelegramChannel)
     assert "self.agent.gateway._nodes[node_id]" not in tg
     assert "Connected machines (" in tg
+
+
+def test_same_hostname_told_apart_by_cid():
+    gw = _gw("laptop", "laptop", "office")
+    a, b, _ = gw._conns["E14-riyo-1"]
+    assert gw.machine_label(a) == f"E14-riyo@laptop#{a.cid}"
+    assert gw.machine_label(gw._conns["E14-riyo-1"][2]) == "E14-riyo@office"
+    c, err = gw.resolve_node("E14-riyo@laptop")
+    assert c is None and "2 machines named 'laptop'" in err and f"#{b.cid}" in err
+    assert gw.resolve_node(f"E14-riyo@laptop#{a.cid}")[0] is a
+    assert gw.resolve_node(f"E14-riyo@#{b.cid}")[0] is b
+    c, err = gw.resolve_node("E14-riyo@laptop#zzzzzz")
+    assert c is None and "no longer connected" in err
+
+
+def test_remote_buttons_carry_connection_id():
+    import inspect
+    from syne.communication.telegram import TelegramChannel
+    src = inspect.getsource(TelegramChannel)
+    assert 'callback_data=f"nodes:rmt:{c.cid}:{node_id}"' in src
+    assert "nodes:rmt:{i}:" not in src
+    assert 'f"{node_id}@{gw_node.host}#{gw_node.cid}"' in src
+    # longest button data stays within Telegram's 64 bytes
+    assert len(("nodes:rmt:abcdef:" + "x" * 24 + "-" + "a" * 8).encode()) <= 64

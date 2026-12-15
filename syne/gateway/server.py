@@ -56,6 +56,9 @@ class NodeConnection:
     host: str = ""  # machine hostname (several machines may share a node token)
     connected_at: float = field(default_factory=lambda: __import__("time").time())
     ip: str = ""  # where the machine connects from (shown in /nodes)
+    # Short id of this connection (v1.24.34): tells two machines with the
+    # same hostname apart and is what Telegram buttons carry.
+    cid: str = field(default_factory=lambda: uuid.uuid4().hex[:6])
     # Pending tool requests: request_id → Future
     _pending_tools: dict[str, asyncio.Future] = field(default_factory=dict)
 
@@ -203,34 +206,52 @@ class Gateway:
         except Exception:
             return ""
 
-    @staticmethod
-    def machine_label(conn: "NodeConnection") -> str:
-        """name@host, how a machine of a node is named (v1.24.32)."""
-        return f"{conn.display_name}@{conn.host or '?'}"
+    def machine_label(self, conn: "NodeConnection") -> str:
+        """name@host, how a machine of a node is named (v1.24.32); with
+        #<cid> added when another machine of the node has the same
+        hostname (v1.24.34)."""
+        host = conn.host or "?"
+        same = [c for c in self.connections(conn.node_id)
+                if (c.host or "?").lower() == host.lower()]
+        tag = f"#{conn.cid}" if len(same) > 1 else ""
+        return f"{conn.display_name}@{host}{tag}"
 
     def resolve_node(self, spec: str, prefer: Optional["NodeConnection"] = None
                      ) -> tuple[Optional["NodeConnection"], str]:
         """Pick the machine a call goes to. (connection, "") or (None, error).
 
-        spec is "name", "node_id", "name@host" or "node_id@host" (v1.24.32).
+        spec is "name", "node_id", "name@host" or "node_id@host" (v1.24.32),
+        or "...@host#cid" / "...@#cid" for one exact connection (v1.24.34).
         Several machines may share one node token, so without a host:
           - prefer (the caller's own machine) wins when it belongs to the node;
           - one connected machine is used;
           - several: refused with the list, so a command never lands on a
             machine nobody chose.
         """
-        name, _, host = (spec or "").strip().partition("@")
+        name, _, rest = (spec or "").strip().partition("@")
+        host, _, cid = rest.partition("#")
         nid = self._find_node_id(name)
         if not nid:
             return None, (f"Node '{name}' is not connected. Use node_status to see "
                           "connected nodes and machines.")
         conns = self.connections(nid)
+        listing = ", ".join(self.machine_label(c) for c in conns)
+        if cid:
+            match = [c for c in conns if c.cid == cid
+                     and (not host or (c.host or "").lower() == host.lower())]
+            if match:
+                return match[0], ""
+            return None, (f"Machine '{rest}' of node '{name}' is no longer connected. "
+                          f"Connected: {listing}.")
         if host:
             match = [c for c in conns if (c.host or "").lower() == host.lower()]
+            if len(match) == 1:
+                return match[0], ""
             if match:
-                return match[-1], ""
-            return None, (f"Node '{name}' has no machine '{host}' connected. Connected: "
-                          + ", ".join(self.machine_label(c) for c in conns) + ".")
+                return None, (f"Node '{name}' has {len(match)} machines named '{host}': "
+                              + ", ".join(self.machine_label(c) for c in match)
+                              + ". Use the full name with #.")
+            return None, (f"Node '{name}' has no machine '{host}' connected. Connected: {listing}.")
         if prefer is not None and prefer in conns:
             return prefer, ""
         if len(conns) == 1:

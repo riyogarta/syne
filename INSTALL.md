@@ -110,7 +110,7 @@ The node checks the server's certificate like a browser does, so a self-signed c
 
 **Get the node token**: in Telegram `/nodes` → New node (or an existing node → Show token), or on the server `syne gateway token <name>`. The token works like an API key: it does not expire, can be shown again any time, and one token can be used on several machines (each shows as a machine of the same node). Revoke the node to cut every machine using it; activate it again with the same token, or delete it for good (its chats and memories go with it). New token replaces the old one on every machine.
 
-**Several machines on one token**: `/nodes` → the node lists every connected machine (hostname, platform, address, since when) — a machine you do not recognise means the token leaked: Revoke or New token. To run something on one of them, name it as `name@host` (e.g. "run df -h on E14-riyo@laptop"); with several machines connected and no host, Syne asks which one instead of guessing. Remote mode in Telegram asks for the machine and stays on it.
+**Several machines on one token**: `/nodes` → the node lists every connected machine (hostname, platform, address, since when) — a machine you do not recognise means the token leaked: Revoke or New token. To run something on one of them, name it as `name@host` (e.g. "run df -h on E14-riyo@laptop"); with several machines connected and no host, Syne asks which one instead of guessing. Two machines with the same hostname get a short id: `E14-riyo@laptop#3f9a2c`. Remote mode in Telegram asks for the machine and stays on it.
 
 **On the node**:
 1. Run the installer and choose `3. Remote node`. No sudo needed unless git, Python 3.11+ or python venv/pip is missing.
