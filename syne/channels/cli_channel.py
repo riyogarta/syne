@@ -223,6 +223,26 @@ _MD_HEADING = re.compile(r'^(#{1,3})\s+(.+)$')
 _MD_BULLET = re.compile(r'^(\s*)([-*+]|\d+[.)]) (.*)$')
 _ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 _BASE_INDENT = "  "  # 2 spaces — matches Pi's paddingX=1
+# v1.24.39: the first line of each answer block starts with this marker
+# (Claude Code style); the user's message starts with "> ".
+_ANSWER_MARK = f"{_BOLD}●{_RESET} "
+_answer_mark_pending = False
+
+
+def _mark_answer_block() -> None:
+    """The next answer text line opens a new block and gets the marker
+    (at the start of an answer and after each tool box)."""
+    global _answer_mark_pending
+    _answer_mark_pending = True
+
+
+def _lead(prefix: str) -> str:
+    """Put the answer marker in place of the base indent, once per block."""
+    global _answer_mark_pending
+    if _answer_mark_pending and prefix.startswith(_BASE_INDENT):
+        _answer_mark_pending = False
+        return _ANSWER_MARK + prefix[len(_BASE_INDENT):]
+    return prefix
 
 
 def _visible_len(s: str) -> int:
@@ -312,6 +332,7 @@ class _MarkdownStream:
     def _write_wrapped(self, prefix: str, text: str, hang_indent: str) -> None:
         """Write text with prefix, word-wrapped with hanging indent."""
         styled = self._style_inline(text)
+        prefix = _lead(prefix)
         first_width = _term_cols - _visible_len(prefix)
         wrapped = _wrap_line(styled, first_width, hang_indent)
         _write(prefix + wrapped[0])
@@ -325,10 +346,10 @@ class _MarkdownStream:
             if self._in_code_block:
                 lang = line.strip()[3:].strip()
                 if lang:
-                    _write(f"{_BASE_INDENT}{_DIM}[{lang}]{_RESET}")
+                    _write(f"{_lead(_BASE_INDENT)}{_DIM}[{lang}]{_RESET}")
             return
         if self._in_code_block:
-            _write(f"{_BASE_INDENT}{_DIM_CYAN}{line}{_RESET}")
+            _write(f"{_lead(_BASE_INDENT)}{_DIM_CYAN}{line}{_RESET}")
             return
 
         # Headings
@@ -354,6 +375,7 @@ class _MarkdownStream:
             self._last_was_blank = True
             _write("")
             return
+        after_blank = self._last_was_blank
         self._last_was_blank = False
 
         # List items
@@ -377,10 +399,17 @@ class _MarkdownStream:
             self._write_wrapped(prefix, content, hang)
             return
 
+        # Text after a blank line that is not indented ends the list
+        # (v1.24.39: it was kept at the list's indent until a second blank).
+        if self._in_list and after_blank and not line[:1].isspace():
+            self._in_list = False
+            self._list_depth = 0
+
         # Continuation text inside a list
         if self._in_list:
             indent = _BASE_INDENT + "  " * self._list_depth + "  "
-            self._write_wrapped(indent, line, indent)
+            # The line's own leading spaces are replaced by the list indent
+            self._write_wrapped(indent, line.lstrip(), indent)
             return
 
         # Regular paragraph text
@@ -496,8 +525,8 @@ def _format_tool_activity(name: str, args: dict, result_preview: str) -> None:
     w = _term_width()
     pad = w - 4  # content area width
 
-    # Pi style: exec → "$ command", read → "read path"
-    if name == "exec" and arg_hint:
+    # Pi style: shell → "$ command", read → "read path"
+    if name in ("exec", "shell") and arg_hint:
         header_text = f" {_BOLD}$ {arg_hint}{_RESET}"
     elif arg_hint:
         header_text = f" {_BOLD}{label.lower()}{_RESET} {_ACCENT}{arg_hint}{_RESET}"
@@ -512,6 +541,7 @@ def _format_tool_activity(name: str, args: dict, result_preview: str) -> None:
         preview_text = f" {preview_color}{preview}{_RESET}"
         _write(f"  {bg}{preview_text}{' ' * max(0, pad - _visible_len(preview_text))}{_BG_RESET}\n")
     _write(f"  {bg}{' ' * pad}{_BG_RESET}\n")  # bottom padding line
+    _mark_answer_block()  # text after a tool starts a new answer block
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1473,9 +1503,11 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _bg_user = "\033[48;2;52;53;65m"
             _bg_off = "\033[49m"
             _user_lines = user_input.split("\n")
-            for _ul in _user_lines:
-                _write(f"\n  {_bg_user}{_ul} {_bg_off}")
+            for _i, _ul in enumerate(_user_lines):
+                _mark = f"{_DIM}>{_RESET} " if _i == 0 else "  "   # v1.24.39
+                _write(f"\n{_mark}{_bg_user}{_ul} {_bg_off}")
             _write("\n\n")
+            _mark_answer_block()
 
             # Clear input line
             _write(f"\033[{_input_row};1H\033[2K> ")
