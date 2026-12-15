@@ -2641,6 +2641,24 @@ class Conversation:
         # Implicit — this session is a node session
         return self._mgr._node_connections.get(self.chat_id)
 
+    async def _dry_run_shell_for_node(self, args: dict):
+        """shell(dry_run=true) in a node session: the guard's verdict, as
+        the real call (gated on the server, run on the node) would get it."""
+        from .shell_exec import check_shell
+        from .db.models import get_config
+        try:
+            from .db.connection import get_pool
+            pool = get_pool()
+        except Exception:
+            pool = None
+        consent = await get_config("security.consent_enabled", True)
+        if isinstance(consent, str):
+            consent = consent.strip().lower() in ("1", "true", "yes", "on")
+        verdict = await check_shell(
+            str(args.get("command", "")), db_pool=pool, consent_enabled=bool(consent),
+            tainted=bool(getattr(self, "_turn_untrusted", False)))
+        return ToolResult(verdict + " (on the node)", ok=True)
+
     async def _execute_tool_on_node(self, node_conn, tool_name: str, args: dict):
         """Execute a tool on the remote node via WebSocket.
 
@@ -3522,6 +3540,13 @@ class Conversation:
                 _shell_dry = t_name in ("shell", "exec") and str(
                     t_args.get("dry_run", "")).strip().lower() in ("true", "1", "yes")
                 if _shell_dry:
+                    # A node's shell runs on that machine for every
+                    # non-blocked level, so its dry run must not be refused
+                    # by the server's access rule (a public node was told
+                    # "shell is not available" and believed it, v1.24.49).
+                    # It only classifies the command, nothing runs.
+                    if target_node_id or self._get_node_connection():
+                        return await self._dry_run_shell_for_node(t_args)
                     target_node_id = ""
                 if target_node_id:
                     # The machine is resolved first (v1.24.32): one node token

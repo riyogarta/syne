@@ -491,7 +491,9 @@ _SLASH_COMMANDS = [
 ]
 # syne node cli (v1.24.38): only these work there. run_cli swaps the list
 # in place so Tab completion offers what the mode really has.
-_REMOTE_SLASH_COMMANDS = ["/help", "/new", "/cd", "/update", "/token", "/cost", "/exit"]
+_REMOTE_SLASH_COMMANDS = ["/help", "/new", "/cd", "/copy", "/update", "/token", "/cost", "/exit"]
+# Set by run_cli in node mode: "!" and "@" work there (v1.24.49).
+_remote_cli = False
 
 # One-line descriptions, shown above the prompt while a /command is typed.
 _COMMAND_HINTS = {
@@ -503,6 +505,9 @@ _COMMAND_HINTS = {
     "/context": "Show context usage",
     "/new": "Start a new conversation in this folder",
     "/cd": "Move to another folder and its conversation (/cd ~/project)",
+    "/copy": "Copy the last answer (/copy 2 = its second code block)",
+    "!": "Run a command here; Syne sees the output with your next message",
+    "@": "Attach a file, image, PDF/Office file or folder (Tab completes; drag files here too)",
     "/update": "Update Syne on this machine",
     "/token": "Replace this machine's node token and address",
     "/cost": "Show token usage of this session",
@@ -510,23 +515,43 @@ _COMMAND_HINTS = {
 }
 
 
-def _complete_dir(buf: str) -> str:
-    """Tab after "/cd ": complete the folder name (one match: the whole
-    name and "/"; several: their common start). Hidden folders only when
-    the typed name starts with a dot."""
-    typed = buf[4:]
+def _complete_path(typed: str, dirs_only: bool) -> str:
+    """Complete a path as typed (relative, ~ or absolute): one match gives
+    the whole name ("/" after a folder, " " after a file), several their
+    common start. Hidden entries only when the name typed starts with a dot."""
     head, part = os.path.split(typed)
     base = os.path.expanduser(head) if head else "."
     try:
-        names = sorted(e.name for e in os.scandir(base)
-                       if e.is_dir() and e.name.startswith(part)
-                       and (part.startswith(".") or not e.name.startswith(".")))
+        entries = [(e.name, e.is_dir()) for e in os.scandir(base)
+                   if e.name.startswith(part)
+                   and (part.startswith(".") or not e.name.startswith("."))]
     except OSError:
+        return typed
+    if dirs_only:
+        entries = [x for x in entries if x[1]]
+    if not entries:
+        return typed
+    entries.sort()
+    if len(entries) == 1:
+        name, is_dir = entries[0]
+        done = name + ("/" if is_dir else " ")
+    else:
+        done = os.path.commonprefix([n for n, _ in entries])
+    return os.path.join(head, done) if head else done
+
+
+def _complete_dir(buf: str) -> str:
+    """Tab after "/cd ": complete the folder name."""
+    return "/cd " + _complete_path(buf[4:], dirs_only=True)
+
+
+def _complete_mention(buf: str) -> str:
+    """Tab on a word starting with "@": complete the file or folder path."""
+    cut = max(buf.rfind(" "), buf.rfind("\n")) + 1
+    word = buf[cut:]
+    if not word.startswith("@"):
         return buf
-    if not names:
-        return buf
-    done = names[0] + "/" if len(names) == 1 else os.path.commonprefix(names)
-    return "/cd " + os.path.join(head, done) if head else "/cd " + done
+    return buf[:cut] + "@" + _complete_path(word[1:], dirs_only=False)
 
 
 def _cd_target(arg: str, cwd: str) -> str:
@@ -546,7 +571,12 @@ def _short_path(path: str) -> str:
 
 def _command_hints(buf: str) -> list[str]:
     """Commands matching what is typed: shown while the input is a single
-    word starting with "/" (v1.24.38)."""
+    word starting with "/" (v1.24.38); in node mode also a lone "!" and a
+    word that is just "@" (v1.24.49)."""
+    if _remote_cli and buf == "!":
+        return ["!"]
+    if _remote_cli and "\n" not in buf and (buf == "@" or buf.endswith(" @")):
+        return ["@"]
     if not buf.startswith("/") or " " in buf or "\n" in buf:
         return []
     return [c for c in _SLASH_COMMANDS if c.startswith(buf.lower())]
@@ -691,6 +721,101 @@ def _clipboard_text() -> str:
     return ""
 
 
+# ── Pasting images and files (v1.24.49) ──
+_IMAGE_MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".gif": "image/gif", ".webp": "image/webp"}
+_DOC_MIMES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".doc": "application/msword",
+    ".xls": "application/vnd.ms-excel",
+    ".ppt": "application/vnd.ms-powerpoint",
+}
+_pasted_images: list[tuple[bytes, str]] = []   # [Image #N] -> (bytes, mime)
+
+
+def _clip_run(cmd: list[str]) -> bytes:
+    import subprocess
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=3).stdout or b""
+    except Exception:
+        return b""
+
+
+def _clipboard_types() -> tuple[list[str], str]:
+    """Types offered by the clipboard and the tool that reads them."""
+    import shutil
+    if shutil.which("wl-paste"):
+        return _clip_run(["wl-paste", "--list-types"]).decode(errors="replace").split(), "wl-paste"
+    if shutil.which("xclip"):
+        return (_clip_run(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"])
+                .decode(errors="replace").split(), "xclip")
+    return [], ""
+
+
+def _clipboard_get(tool: str, mime: str) -> bytes:
+    if tool == "wl-paste":
+        return _clip_run(["wl-paste", "-n", "-t", mime])
+    return _clip_run(["xclip", "-selection", "clipboard", "-t", mime, "-o"])
+
+
+def _mention_for(path: str) -> str:
+    shown = _short_path(path)
+    return f'@"{shown}"' if any(c.isspace() for c in shown) else f"@{shown}"
+
+
+def _clipboard_paste() -> str:
+    """Ctrl+V. In node mode an image on the clipboard becomes [Image #N]
+    (a screenshot copied with Ctrl+PrtSc), files copied in a file manager
+    become @mentions; otherwise the clipboard's text."""
+    if _remote_cli:
+        types, tool = _clipboard_types()
+        for mime in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+            if mime in types:
+                data = _clipboard_get(tool, mime)
+                if data:
+                    _pasted_images.append((data, mime))
+                    return f"[Image #{len(_pasted_images)}]"
+        if "text/uri-list" in types:
+            mentions = _uris_to_mentions(_clipboard_get(tool, "text/uri-list").decode(errors="replace"))
+            if mentions:
+                return mentions
+    return _clipboard_text()
+
+
+def _uris_to_mentions(text: str) -> str:
+    from urllib.parse import unquote, urlparse
+    paths = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("file://"):
+            path = unquote(urlparse(line).path)
+            if os.path.exists(path):
+                paths.append(path)
+    return " ".join(_mention_for(p) for p in paths)
+
+
+def _paste_paths_as_mentions(text: str) -> str:
+    """A file dragged onto the terminal arrives as a pasted path (maybe
+    quoted, or as file://); in node mode it becomes an @mention."""
+    if not _remote_cli:
+        return text
+    t = text.strip()
+    if not t or "\n" in t:
+        return _uris_to_mentions(t) or text if t.startswith("file://") else text
+    if t.startswith("file://"):
+        return _uris_to_mentions(t) or text
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in "'\"":
+        t = t[1:-1]
+    t = t.replace("\\ ", " ")
+    path = os.path.expanduser(t)
+    if os.path.isabs(path) and os.path.isfile(path):
+        return _mention_for(path) + " "
+    return text
+
+
 def _read_key(fd: int) -> tuple[str, str]:
     """Read one key press from raw fd. Returns (key_name, char_data)."""
     ch = os.read(fd, 1)
@@ -705,7 +830,7 @@ def _read_key(fd: int) -> tuple[str, str]:
             while select.select([fd], [], [], 0.01)[0]:
                 seq += os.read(fd, 1)
                 if seq == _PASTE_START:
-                    return ("paste", _read_paste(fd))
+                    return ("paste", _paste_paths_as_mentions(_read_paste(fd)))
             s = seq.decode("utf-8", errors="ignore")
             if s == "\x1b[A": return ("up", "")
             if s == "\x1b[B": return ("down", "")
@@ -747,7 +872,7 @@ def _read_key(fd: int) -> tuple[str, str]:
     if b == 0x15:  # Ctrl+U (kill line)
         return ("ctrl-u", "")
     if b == 0x16:  # Ctrl+V: paste from the clipboard (v1.24.38)
-        return ("paste", _clipboard_text())
+        return ("paste", _clipboard_paste())
 
     # Multi-byte UTF-8
     if b >= 0x80:
@@ -1139,7 +1264,16 @@ def _blocking_read_line(history: list[str]) -> str | None:
                     tty.setraw(fd)
 
             elif key == "tab":
-                if buf.startswith("/cd ") and "\n" not in buf:
+                if _remote_cli and cursor == len(buf) and re.search(r"(^|\s)@\S*$", buf):
+                    # File and folder names after "@" (v1.24.49)
+                    new_buf = _complete_mention(buf)
+                    if new_buf != buf:
+                        buf = new_buf
+                        cursor = len(buf)
+                        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+                        _redraw_input(buf, cursor)
+                        tty.setraw(fd)
+                elif buf.startswith("/cd ") and "\n" not in buf:
                     # Folder names after /cd (v1.24.48)
                     new_buf = _complete_dir(buf)
                     if new_buf != buf:
@@ -1215,6 +1349,297 @@ async def _record_command(node_client, command: str, cwd: str) -> None:
         pass
 
 
+# ── "!" commands, "@" attachments, /copy (v1.24.49) ──
+# What the model gets is wrapped in these tags; the history shows the
+# message without them (the "!" output is shown as its own entry).
+_TERM_BLOCK_RE = re.compile(r'<syne-terminal command="[^"\n]*" exit="-?\d+">\n.*?\n</syne-terminal>\n\n', re.S)
+_FILE_BLOCK_RE = re.compile(r'\n\n<syne-file path="[^"\n]*">\n.*?\n</syne-file>', re.S)
+_MENTION_RE = re.compile(r'(?<![\w@/])@(?:"([^"\n]+)"|(\S+))')
+_IMAGE_TAG_RE = re.compile(r"\[Image #(\d+)\]")
+_NOTE_LINES_RE = re.compile(r"^(?:\[Attachment(?: missing| skipped)?: [^\n]*\]\n)+\n?")
+_IMAGE_SEND_MAX = int(7.5 * 1024 * 1024)   # the API takes 10 MB of base64 per image
+_IMAGE_MAX_PX = 8000                       # and at most 8000 px a side
+_SHELL_CTX_MAX = 10_000        # "!" output given to the model (the end of it)
+_FILE_MAX = 100_000            # characters of one attached file
+_FILES_TOTAL_MAX = 150_000     # all attachments of one message
+_last_answer = ""              # for /copy
+
+
+def _strip_attachments(text: str) -> str:
+    text = _NOTE_LINES_RE.sub("", text)   # the server's [Attachment: ...] lines
+    return _FILE_BLOCK_RE.sub("", _TERM_BLOCK_RE.sub("", text))
+
+
+def _attr(value: str) -> str:
+    return value.replace('"', "'").replace("\n", " ")
+
+
+def _terminal_block(command: str, exit_code: int, output: str) -> str:
+    if len(output) > _SHELL_CTX_MAX:
+        output = "… (earlier output cut)\n" + output[-_SHELL_CTX_MAX:]
+    return (f'<syne-terminal command="{_attr(command)}" exit="{exit_code}">\n'
+            f"{output}\n</syne-terminal>\n\n")
+
+
+def _human_size(n: int) -> str:
+    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1048576:.1f} MB"
+
+
+def _resolve_mention(token: str, cwd: str, quoted: bool = False):
+    """(as typed, full path) of an @mention that exists; trailing
+    punctuation ("see @a.py.") is dropped until it does."""
+    if quoted:
+        path = os.path.normpath(os.path.join(cwd, os.path.expanduser(token)))
+        return (token, path) if os.path.exists(path) else None
+    cand = token
+    while cand:
+        path = os.path.normpath(os.path.join(cwd, os.path.expanduser(cand)))
+        if os.path.exists(path):
+            return cand, path
+        if cand[-1] in ".,;:!?)]}'\"":
+            cand = cand[:-1]
+            continue
+        return None
+    return None
+
+
+def _prepare_image(data: bytes, mime: str) -> tuple[bytes, str, str]:
+    """An image as the model may take it: sent as it is up to 7.5 MB and
+    8000 px; only a larger one is made smaller (the owner's rule: no
+    detail is lost when it is not needed). Returns (data, mime, note) or
+    (b"", "", reason)."""
+    import io
+    try:
+        from PIL import Image
+    except ImportError:
+        if len(data) <= _IMAGE_SEND_MAX:
+            return data, mime, ""
+        return b"", "", "larger than 7.5 MB and Pillow is not installed to make it smaller"
+    try:
+        im = Image.open(io.BytesIO(data))
+        w, h = im.size
+    except Exception:
+        return (data, mime, "") if len(data) <= _IMAGE_SEND_MAX else (b"", "", "not a readable image")
+    if len(data) <= _IMAGE_SEND_MAX and max(w, h) <= _IMAGE_MAX_PX:
+        return data, mime, ""
+    fmt = im.format if im.format in ("JPEG", "WEBP") else "PNG"
+    scale = min(1.0, _IMAGE_MAX_PX / max(w, h))
+    for _ in range(10):
+        size = (max(1, int(w * scale)), max(1, int(h * scale)))
+        frame = im.resize(size, Image.LANCZOS) if scale < 1.0 else im.copy()
+        buf = io.BytesIO()
+        if fmt == "JPEG":
+            frame.convert("RGB").save(buf, "JPEG", quality=92)
+        elif fmt == "WEBP":
+            frame.save(buf, "WEBP", quality=92)
+        else:
+            frame.save(buf, "PNG", optimize=True)
+        out = buf.getvalue()
+        if len(out) <= _IMAGE_SEND_MAX:
+            new_mime = {"JPEG": "image/jpeg", "WEBP": "image/webp"}.get(fmt, "image/png")
+            return out, new_mime, f"made smaller: {w}x{h} → {size[0]}x{size[1]}"
+        scale *= min(0.9, (_IMAGE_SEND_MAX / len(out)) ** 0.5)
+    return b"", "", "could not be made small enough"
+
+
+def _file_attachments(text: str, cwd: str, max_file: int = 0) -> tuple[str, list[str], list[dict]]:
+    """What a message's "@" mentions and [Image #N] tags attach:
+    - text files and folder listings: blocks appended to the text;
+    - images and PDF/Office files (v1.24.49): files sent beside it, when
+      the server takes them (max_file > 0), up to max_file bytes; one
+      document per message.
+    Returns (blocks, one note per item for the screen, files)."""
+    blocks, notes, files, seen, total = [], [], [], set(), 0
+    docs = 0
+
+    def _add_file(label, name, data, mime, kind, path):
+        nonlocal docs
+        if not max_file:
+            notes.append(f"{label}: not sent, the server is too old for files (run syne update there)")
+            return
+        if len(data) > max_file:
+            notes.append(f"{label}: too large ({_human_size(len(data))}, at most {_human_size(max_file)})")
+            return
+        note = ""
+        if kind == "image":
+            data, mime, note = _prepare_image(data, mime)
+            if not data:
+                notes.append(f"{label}: not sent, {note}")
+                return
+        elif docs:
+            notes.append(f"{label}: not sent, one document per message")
+            return
+        else:
+            docs += 1
+        files.append({"name": name, "mime": mime, "kind": kind, "path": path, "data": data})
+        notes.append(f"{label}: attached ({_human_size(len(data))}{', ' + note if note else ''})")
+
+    for m in _IMAGE_TAG_RE.finditer(text):
+        n = int(m.group(1))
+        if not 1 <= n <= len(_pasted_images) or f"img{n}" in seen:
+            continue
+        seen.add(f"img{n}")
+        data, mime = _pasted_images[n - 1]
+        ext = {"image/jpeg": "jpg"}.get(mime, mime.split("/")[-1])
+        _add_file(f"[Image #{n}]", f"pasted-image-{n}.{ext}", data, mime, "image", "")
+
+    for m in _MENTION_RE.finditer(text):
+        quoted = m.group(1) is not None
+        found = _resolve_mention(m.group(1) if quoted else m.group(2), cwd, quoted)
+        if not found:
+            continue
+        shown, path = found
+        if path in seen:
+            continue
+        seen.add(path)
+        ext = os.path.splitext(path)[1].lower()
+        if os.path.isfile(path) and (ext in _IMAGE_MIMES or ext in _DOC_MIMES):
+            if not max_file:
+                notes.append(f"@{shown}: not sent, the server is too old for files (run syne update there)")
+                continue
+            try:
+                if os.path.getsize(path) > max_file:
+                    notes.append(f"@{shown}: too large ({_human_size(os.path.getsize(path))}, "
+                                 f"at most {_human_size(max_file)})")
+                    continue
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                notes.append(f"@{shown}: cannot be read ({e.strerror})")
+                continue
+            kind = "image" if ext in _IMAGE_MIMES else "document"
+            mime = _IMAGE_MIMES.get(ext) or _DOC_MIMES[ext]
+            _add_file(f"@{shown}", os.path.basename(path), data, mime, kind, path)
+            continue
+        if os.path.isdir(path):
+            try:
+                names = sorted(os.listdir(path))
+            except OSError as e:
+                notes.append(f"@{shown}: cannot be read ({e.strerror})")
+                continue
+            body = "\n".join(n + ("/" if os.path.isdir(os.path.join(path, n)) else "")
+                             for n in names[:300])
+            if len(names) > 300:
+                body += f"\n… and {len(names) - 300} more"
+            note = f"@{shown}: folder listing ({len(names)} entries)"
+        else:
+            try:
+                size = os.path.getsize(path)
+                with open(path, "rb") as f:
+                    raw = f.read(_FILE_MAX * 4 + 1)
+            except OSError as e:
+                notes.append(f"@{shown}: cannot be read ({e.strerror})")
+                continue
+            if b"\x00" in raw[:8192]:
+                notes.append(f"@{shown}: binary file, not attached")
+                continue
+            body = raw.decode("utf-8", errors="replace")
+            cut = len(body) > _FILE_MAX
+            if cut:
+                body = body[:_FILE_MAX] + "\n… (rest of the file not attached)"
+            note = f"@{shown}: attached ({_human_size(size)}{', cut' if cut else ''})"
+        if total + len(body) > _FILES_TOTAL_MAX:
+            notes.append(f"@{shown}: not attached, the attachments are too large")
+            continue
+        total += len(body)
+        notes.append(note)
+        blocks.append(f'\n\n<syne-file path="{_attr(shown)}">\n{body}\n</syne-file>')
+    return "".join(blocks), notes, files
+
+
+async def _run_bang(command: str, cwd: str) -> tuple[int, str]:
+    """Run a "!" command on this machine, its output shown as it comes.
+    Ctrl+C stops it. Returns (exit code, output)."""
+    lines: list[str] = []
+    _start_busy("Running…")
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            command, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env={**os.environ, "NO_COLOR": "1"}, limit=1 << 20,
+        )
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "",
+                          raw.decode("utf-8", errors="replace")).rstrip("\n")
+            line = line.rsplit("\r", 1)[-1] if "\r" in line else line
+            lines.append(line)
+            _out(f"  {line}\n")
+        code = await proc.wait()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        if proc and proc.returncode is None:
+            proc.kill()
+        _out(f"  {_DIM_YELLOW}(stopped){_RESET}\n")
+        lines.append("(stopped)")
+        code = 130
+    except Exception as e:
+        _out(f"  {_FG_ERROR}{e}{_RESET}\n")
+        lines.append(str(e))
+        code = 127
+    finally:
+        _stop_busy()
+    return code, "\n".join(lines)
+
+
+def _code_blocks(text: str) -> list[tuple[str, str]]:
+    return [(m.group(1).strip(), m.group(2).rstrip("\n"))
+            for m in re.finditer(r"```([^\n`]*)\n(.*?)```", text, re.S)]
+
+
+def _copy_to_clipboard(text: str) -> str:
+    """Put text on the clipboard; returns how, or "" when nothing worked.
+    Desktop tools first, then OSC 52 (the terminal's own clipboard)."""
+    import base64
+    import shutil
+    import subprocess
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard", "-i"],
+                ["xsel", "-b", "-i"], ["pbcopy"]):
+        if shutil.which(cmd[0]):
+            try:
+                r = subprocess.run(cmd, input=text.encode(), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=3)
+                if r.returncode == 0:
+                    return cmd[0]
+            except Exception:
+                continue
+    data = base64.b64encode(text.encode()).decode()
+    if len(data) <= 100_000:
+        _write(f"\033]52;c;{data}\a")
+        return "terminal"
+    return ""
+
+
+def _node_cli_copy(arg: str) -> None:
+    """/copy: the last answer, or /copy N: its Nth code block."""
+    if not _last_answer.strip():
+        _write(f"  {_DIM}Nothing to copy yet.{_RESET}\n\n")
+        return
+    blocks = _code_blocks(_last_answer)
+    arg = arg.strip()
+    if arg:
+        if not arg.isdigit() or not 1 <= int(arg) <= len(blocks):
+            have = f"1 to {len(blocks)}" if blocks else "none"
+            _write(f"  {_FG_ERROR}No code block {arg} in the last answer (code blocks: {have}).{_RESET}\n\n")
+            return
+        lang, text = blocks[int(arg) - 1]
+        what = f"code block {arg}" + (f" ({lang})" if lang else "")
+    else:
+        text, what = _last_answer.strip(), "the last answer"
+    how = _copy_to_clipboard(text)
+    if not how:
+        _write(f"  {_FG_ERROR}No clipboard available (install wl-clipboard or xclip).{_RESET}\n\n")
+        return
+    _write(f"  {_DIM_GREEN}✓{_RESET} Copied {what} ({len(text):,} characters)\n")
+    if not arg and blocks:
+        listed = " · ".join(f"/copy {i} ({lang or 'text'}, {code.count(chr(10)) + 1} lines)"
+                            for i, (lang, code) in enumerate(blocks[:9], 1))
+        _write(f"  {_DIM}Code blocks only: {listed}{_RESET}\n")
+    _write("\n")
+
+
 def _remote_header(meta: dict, cwd: str) -> None:
     """Node CLI header: name, motto, versions, model, and the folder whose
     conversation this is (v1.24.48)."""
@@ -1238,6 +1663,7 @@ def _render_history(rows: list, total: int, history: list) -> None:
     """Show the conversation being resumed (v1.24.45): the user's messages
     with "> ", answers rendered as markdown with "● ", like a live turn.
     Fills the Up-arrow history with the user's messages."""
+    global _last_answer
     rows = [r for r in rows if (r.get("content") or "").strip() or r.get("role") == "command"]
     if not rows:
         return
@@ -1255,6 +1681,7 @@ def _render_history(rows: list, total: int, history: list) -> None:
                 _write(f"  {line}\n" if line else "\n")
             continue
         if r.get("role") == "user":
+            content = _strip_attachments(content).strip() or content
             if not content.startswith("/"):
                 history.append(content)
             for i, line in enumerate(content.split("\n")):
@@ -1262,6 +1689,7 @@ def _render_history(rows: list, total: int, history: list) -> None:
                 _write(f"\n{mark}\033[48;2;52;53;65m{line} \033[49m")
             _write("\n\n")
         else:
+            _last_answer = content
             _mark_answer_block()
             md.feed(content + "\n")
             md.flush()
@@ -1420,6 +1848,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
     remote_mode = node_client is not None
     if remote_mode:
         _SLASH_COMMANDS[:] = _REMOTE_SLASH_COMMANDS
+        global _remote_cli
+        _remote_cli = True
     if debug:
         logging.getLogger("syne").setLevel(logging.DEBUG)
     else:
@@ -1653,6 +2083,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
         # Load conversation history
         _history: list[str] = []
+        _pending_terminal: list[str] = []   # "!" output for the next message
         if remote_mode:
             # The laptop has no database: ask the server (v1.24.45).
             if not fresh:
@@ -1737,12 +2168,32 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
             # Clear input line
             _write(f"\033[{_input_row};1H\033[2K> ")
+            # Everything that follows (answers, tool boxes, command output)
+            # goes to the conversation area, not onto the "> " line the
+            # cursor was just left on. The old scroll-region spinner moved
+            # the cursor there as a side effect; without it (v1.24.46) the
+            # answer was written over and over on the prompt line (v1.24.49).
+            _to_output()
+
+            # ── "!" runs a command on this machine (v1.24.49) ──
+            if remote_mode and user_input.startswith("!"):
+                command = user_input[1:].strip()
+                if not command:
+                    _write(f"  {_DIM}Type a command after !, e.g. ! git status{_RESET}\n\n")
+                    _draw_prompt()
+                    continue
+                globals()["_cmd_rec"] = []
+                code, output = await _run_bang(command, cwd)
+                if code != 0:
+                    _out(f"  {_DIM}exit {code}{_RESET}\n")
+                _write("\n")
+                _pending_terminal.append(_terminal_block(command, code, output))
+                await _record_command(node_client, "!" + command, cwd)
+                _draw_prompt()
+                continue
 
             # ── Slash commands ──
             if user_input.startswith("/"):
-                # Command output goes to the conversation area, not onto the
-                # "> " input line the cursor was just left on (v1.24.43).
-                _to_output()
                 cmd_word = user_input.split()[0].lower()
                 if cmd_word in ("/exit", "/quit", "/q"):
                     break
@@ -1758,10 +2209,14 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                                f"  /help    — Show this help\n"
                                f"  /new     — Start a new session (clears this folder's conversation)\n"
                                f"  /cd      — Move to another folder and its conversation (Tab completes)\n"
+                               f"  /copy    — Copy the last answer (/copy 2 = its second code block)\n"
                                f"  /update  — Update Syne on this machine (syne update)\n"
                                f"  /token   — Replace this machine's node token (and address)\n"
                                f"  /cost    — Show session token usage\n"
                                f"  /exit    — Exit CLI\n\n"
+                               f"\n  ! command — Run it on this machine; Syne sees the output with your next message\n"
+                               f"  @path     — Attach a file, image, PDF/Office file or folder (Tab completes)\n"
+                               f"  Ctrl+V    — Paste a screenshot from the clipboard as [Image #1]; dragging a file here attaches it\n\n"
                                f"  {_DIM}Shift+Enter or \\+Enter for new line. Paste with Ctrl+Shift+V or Ctrl+V.{_RESET}\n\n")
                         await _record_command(node_client, user_input, cwd)
                         _draw_prompt()
@@ -1772,6 +2227,10 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                                f"  Output: {_format_tokens(_session_usage.total_out)}\n"
                                f"  Total:  {_format_tokens(_session_usage.total_in + _session_usage.total_out)}\n\n")
                         await _record_command(node_client, user_input, cwd)
+                        _draw_prompt()
+                        continue
+                    elif cmd_word == "/copy":
+                        _node_cli_copy(user_input[5:])
                         _draw_prompt()
                         continue
                     elif cmd_word == "/cd":
@@ -1789,6 +2248,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                             _draw_prompt()
                             continue
                         cwd = target
+                        _pending_terminal.clear()   # "!" output belonged to the old folder
                         _setup_screen()
                         _remote_header(node_client.server_meta, cwd)
                         _history.clear()
@@ -1845,13 +2305,25 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         listen_task = asyncio.create_task(node_client.listen())
                         _write(f"  {_DIM_GREEN}Reconnected.{_RESET}\n")
 
-                    await node_client.send_message(user_input, cwd=cwd)
+                    # "@" mentions attach files; earlier "!" output goes
+                    # first (v1.24.49). The screen shows what was attached.
+                    attached, notes, files = _file_attachments(user_input, cwd, node_client.max_file_size)
+                    if notes:
+                        for note in notes:
+                            _write(f"  {_DIM}↳ {note}{_RESET}\n")
+                        _write("\n")
+                    outgoing = "".join(_pending_terminal) + user_input + attached
+                    _pending_terminal.clear()
+                    _pasted_images.clear()   # [Image #N] counts again from 1
+                    await node_client.send_message(outgoing, cwd=cwd, attachments=files)
                     _stop_spinner()
                     _r_md.flush()
                     _r_md.reset()
                     _write(_RESET)
                     if _r_streamed_text:
                         _write("\n")
+                    if node_client._last_response.strip():
+                        globals()["_last_answer"] = node_client._last_response
                 except (KeyboardInterrupt, asyncio.CancelledError):
                     _stop_spinner()
                     _write(f"{_RESET}\n  {_DIM_YELLOW}Cancelled{_RESET}\n")

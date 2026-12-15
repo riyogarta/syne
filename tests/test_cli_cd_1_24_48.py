@@ -49,13 +49,13 @@ def test_cd_listed_and_described():
 def test_cd_handler_switches_session():
     src = inspect.getsource(C.run_cli)
     i = src.index('elif cmd_word == "/cd":')
-    block = src[i:i + 1800]
+    block = src[i:i + 2200]
     for part in ("_cd_target(user_input[3:], cwd)", "os.path.isdir(target)", "os.chdir(target)",
                  "cwd = target", "_setup_screen()", "_remote_header(node_client.server_meta, cwd)",
                  "_history.clear()", "node_client.fetch_history(cwd=cwd)", "_render_history("):
         assert part in block, part
     # chat messages use the same cwd variable, so they go to the new folder's session
-    assert "await node_client.send_message(user_input, cwd=cwd)" in src
+    assert "await node_client.send_message(outgoing, cwd=cwd, attachments=files)" in src
 
 
 def test_header_shows_folder(monkeypatch):

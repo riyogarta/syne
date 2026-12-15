@@ -19,14 +19,17 @@ class _WS:
         self.sent.append(json.loads(raw) if isinstance(raw, str) else raw)
 
 
-def test_server_sends_folder_history(monkeypatch):
-    rows = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(30)]
+def _fake_history_db(monkeypatch, rows_newest_first, total):
     seen = {}
 
     class _Conn:
-        async def fetch(self, sql, chat_id):
-            seen["sql"], seen["chat_id"] = sql, chat_id
-            return rows
+        async def fetchval(self, sql, chat_id):
+            seen["count_sql"], seen["chat_id"] = sql, chat_id
+            return total
+
+        async def fetch(self, sql, chat_id, limit, max_chars):
+            seen["sql"], seen["limit"], seen["max_chars"] = sql, limit, max_chars
+            return rows_newest_first[:limit]
 
     @contextlib.asynccontextmanager
     async def fake_conn():
@@ -34,6 +37,14 @@ def test_server_sends_folder_history(monkeypatch):
 
     import syne.db.connection as dbc
     monkeypatch.setattr(dbc, "get_connection", fake_conn)
+    return seen
+
+
+def test_server_sends_folder_history(monkeypatch):
+    # the database returns newest first, LIMIT applied there
+    rows = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}",
+             "full_len": len(f"m{i}"), "command": None} for i in reversed(range(30))]
+    seen = _fake_history_db(monkeypatch, rows, 30)
     gw = Gateway.__new__(Gateway)
     ws = _WS()
     node = NodeConnection(ws=ws, node_id="E14-riyo-1", display_name="E14-riyo", host="laptop")
@@ -41,9 +52,23 @@ def test_server_sends_folder_history(monkeypatch):
 
     assert seen["chat_id"] == _make_chat_id("E14-riyo-1", "/home/riyo/x", "laptop")
     assert "platform = 'node'" in seen["sql"] and "status = 'active'" in seen["sql"]
+    assert "LIMIT $2" in seen["sql"] and "DESC" in seen["sql"] and seen["limit"] == 20
+    assert seen["count_sql"].startswith("SELECT count(*)")
     out = ws.sent[-1]
     assert out["type"] == "history" and out["total"] == 30
     assert [m["content"] for m in out["messages"]] == [f"m{i}" for i in range(10, 30)]
+
+
+def test_server_marks_cut_messages(monkeypatch):
+    rows = [{"role": "assistant", "content": "x" * 8000, "full_len": 8500, "command": None}]
+    _fake_history_db(monkeypatch, rows, 1)
+    gw = Gateway.__new__(Gateway)
+    ws = _WS()
+    node = NodeConnection(ws=ws, node_id="n", display_name="n")
+    asyncio.run(gw._send_history(node, {"cwd": "/a"}))
+    content = ws.sent[-1]["messages"][0]["content"]
+    assert content.startswith("x" * 8000)
+    assert content.endswith("… (500 more characters not shown)")
 
 
 def _client():

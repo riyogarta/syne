@@ -13,9 +13,12 @@ import json
 import logging
 import os
 import platform
+import uuid
 from typing import Callable, Optional
 
 import websockets
+
+from ..gateway.protocol import FILE_FRAME_MAGIC, WS_MAX_SIZE
 
 logger = logging.getLogger("syne.node")
 
@@ -121,6 +124,7 @@ class NodeClient:
             open_timeout=30,
             ping_interval=20,
             ping_timeout=10,
+            max_size=WS_MAX_SIZE,
         )
 
         await self._ws.send(_connect_payload(self.token))
@@ -168,12 +172,23 @@ class NodeClient:
             self._ws = None
             self._connected.clear()
 
-    async def send_message(self, text: str, cwd: str = "") -> str:
+    @property
+    def max_file_size(self) -> int:
+        """Largest attachment the server takes; 0 = it takes none (older)."""
+        try:
+            return int(self.server_meta.get("max_file_size") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    async def send_message(self, text: str, cwd: str = "", attachments: Optional[list] = None) -> str:
         """Send a chat message and wait for the complete response.
 
         Args:
             text: Message text
             cwd: Current working directory
+            attachments: files to send with it (v1.24.49), each a dict with
+                name, mime, kind ("image" | "document"), path and data
+                (bytes). Each goes first as one binary frame, no base64.
 
         Returns:
             Complete response text
@@ -184,11 +199,18 @@ class NodeClient:
         self._last_response = ""
         self._response_done.clear()
 
-        await self._ws.send(json.dumps({
-            "type": "message",
-            "text": text,
-            "cwd": cwd or os.getcwd(),
-        }))
+        refs = []
+        for att in attachments or []:
+            file_id = uuid.uuid4().hex
+            await self._ws.send(FILE_FRAME_MAGIC + file_id.encode("ascii") + att["data"])
+            refs.append({"id": file_id, "name": att.get("name", "file"), "mime": att.get("mime", ""),
+                         "kind": att.get("kind", ""), "size": len(att["data"]),
+                         "path": att.get("path", "")})
+
+        payload = {"type": "message", "text": text, "cwd": cwd or os.getcwd()}
+        if refs:
+            payload["attachments"] = refs
+        await self._ws.send(json.dumps(payload))
 
         # Process messages until response is done (5 min timeout)
         try:

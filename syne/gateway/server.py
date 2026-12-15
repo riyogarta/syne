@@ -26,6 +26,10 @@ from . import auth
 from .protocol import (
     NODE_TOOLS,
     PROTOCOL_VERSION,
+    FILE_FRAME_MAGIC,
+    FILE_ID_LEN,
+    MAX_FILE_BYTES,
+    WS_MAX_SIZE,
     ConnectedMsg,
     ErrorMsg,
     HistoryMsg,
@@ -45,6 +49,10 @@ logger = logging.getLogger("syne.gateway")
 DEFAULT_PORT = 8443
 
 
+# Longest message text sent with the node CLI history (the rest is marked).
+_HISTORY_MAX_CHARS = 8000
+
+
 @dataclass
 class NodeConnection:
     """Represents a connected remote node."""
@@ -62,6 +70,21 @@ class NodeConnection:
     cid: str = field(default_factory=lambda: uuid.uuid4().hex[:6])
     # Pending tool requests: request_id → Future
     _pending_tools: dict[str, asyncio.Future] = field(default_factory=dict)
+    # Files received as binary frames, waiting for their message (v1.24.49)
+    _uploads: dict[str, bytes] = field(default_factory=dict)
+
+    def store_upload(self, frame: bytes) -> bool:
+        """Keep a file frame until the message that names it arrives. At
+        most 8 wait at once (the oldest goes)."""
+        head = len(FILE_FRAME_MAGIC)
+        file_id = frame[head:head + FILE_ID_LEN].decode("ascii", errors="replace")
+        data = frame[head + FILE_ID_LEN:]
+        if len(file_id) != FILE_ID_LEN or len(data) > MAX_FILE_BYTES:
+            return False
+        while len(self._uploads) >= 8:
+            self._uploads.pop(next(iter(self._uploads)))
+        self._uploads[file_id] = data
+        return True
 
     async def send(self, msg) -> None:
         """Send a protocol message to the node."""
@@ -149,6 +172,9 @@ class Gateway:
             ssl=ssl_context,
             ping_interval=20,
             ping_timeout=10,
+            # Files come as binary frames up to MAX_FILE_BYTES (v1.24.49);
+            # the library's default allows 1 MiB per message.
+            max_size=WS_MAX_SIZE,
         )
         proto = "wss" if ssl_context else "ws"
         logger.info(f"Gateway WebSocket server started on {proto}://{self.host}:{self.port}")
@@ -298,6 +324,7 @@ class Gateway:
                 tool_count=tool_count,
                 reasoning_visible=reasoning_visible,
                 version=__import__("syne").__version__,
+                max_file_size=MAX_FILE_BYTES,
             ))
         except Exception as e:
             logger.warning(f"Failed to send meta to {node.node_id}: {e}")
@@ -365,6 +392,10 @@ class Gateway:
 
             # Message loop
             async for raw_msg in ws:
+                if isinstance(raw_msg, bytes) and raw_msg.startswith(FILE_FRAME_MAGIC):
+                    if not node.store_upload(raw_msg):
+                        logger.warning(f"Node {node_id}: file frame refused (bad id or too large)")
+                    continue
                 try:
                     msg = decode(raw_msg)
                     await self._handle_node_message(node, msg)
@@ -426,6 +457,59 @@ class Gateway:
         else:
             await node.send(ErrorMsg(message=f"Unknown message type: {msg_type}", code="unknown_type"))
 
+    def _attachment_metadata(self, node: NodeConnection, attachments: list) -> tuple[dict, list[str]]:
+        """Files of a node message (v1.24.49) in the form Telegram gives
+        them: images as metadata image/images (the model sees them), the
+        first PDF/Office file as metadata document (its text is read by the
+        pdf/office ability). Each is saved under workspace/uploads like a
+        Telegram upload. Returns (metadata, one note line per file); the
+        note tells the model the name and where the file is on the node."""
+        import base64
+        uploads_dir = getattr(self.agent, "workspace_uploads", "") or ""
+        images, document, notes = [], None, []
+        for att in attachments[:8]:
+            if not isinstance(att, dict):
+                continue
+            name = os.path.basename(str(att.get("name") or "file"))[:120] or "file"
+            mime = str(att.get("mime") or "application/octet-stream")[:100]
+            kind = att.get("kind")
+            where = str(att.get("path") or "")[:300]
+            data = node._uploads.pop(str(att.get("id", "")), None)
+            if data is None:
+                notes.append(f"[Attachment missing: {name} did not arrive]")
+                continue
+            saved = ""
+            if uploads_dir:
+                try:
+                    os.makedirs(uploads_dir, exist_ok=True)
+                    safe = name.replace("/", "_").replace("..", "_")
+                    saved = os.path.join(uploads_dir, f"node_{uuid.uuid4().hex[:8]}_{safe}")
+                    with open(saved, "wb") as f:
+                        f.write(data)
+                except OSError as e:
+                    logger.warning(f"Saving attachment {name} failed: {e}")
+                    saved = ""
+            size = f"{len(data) / 1048576:.1f} MB" if len(data) >= 1048576 else f"{max(1, len(data) // 1024)} KB"
+            origin = f"on the user's machine at {where}" if where else "pasted from the clipboard"
+            if kind == "image":
+                images.append({"mime_type": mime, "base64": base64.b64encode(data).decode("ascii"),
+                               "path": saved, "filename": name})
+            elif kind == "document" and document is None:
+                document = {"path": saved, "filename": name, "mime_type": mime, "size": len(data),
+                            "base64": base64.b64encode(data).decode("ascii")}
+            else:
+                notes.append(f"[Attachment skipped: {name}, one document per message]")
+                continue
+            notes.append(f"[Attachment: {name} ({mime}, {size}), {origin}]")
+        meta: dict = {}
+        if len(images) == 1:
+            meta["image"] = images[0]
+        elif images:
+            meta["images"] = images
+        if document:
+            meta["document"] = document
+        return meta, notes
+
     async def _send_history(self, node: NodeConnection, msg: dict) -> None:
         """Send the last messages of this folder's session (v1.24.45), so
         the node CLI shows the conversation it resumes, like syne cli."""
@@ -439,21 +523,29 @@ class Gateway:
         messages, total = [], 0
         try:
             from ..db.connection import get_connection
-            async with get_connection() as conn:
-                rows = await conn.fetch("""
-                    SELECT m.role, m.content, m.metadata->>'command' AS command
+            # Only the last `limit` rows are read; the total is counted
+            # apart (a long session is not loaded whole, v1.24.49).
+            where = """
                     FROM messages m
                     JOIN sessions s ON m.session_id = s.id
                     WHERE s.platform = 'node' AND s.platform_chat_id = $1 AND s.status = 'active'
                       AND (m.role = 'command'
                            OR (m.role IN ('user', 'assistant')
-                               AND COALESCE(btrim(m.content), '') <> ''))
-                    ORDER BY m.created_at ASC, m.id ASC
-                """, chat_id)
-            total = len(rows)
+                               AND COALESCE(btrim(m.content), '') <> ''))"""
+            async with get_connection() as conn:
+                total = await conn.fetchval("SELECT count(*)" + where, chat_id) or 0
+                rows = await conn.fetch(
+                    "SELECT m.role, left(m.content, $3) AS content, length(m.content) AS full_len,"
+                    " m.metadata->>'command' AS command" + where
+                    + " ORDER BY m.created_at DESC, m.id DESC LIMIT $2",
+                    chat_id, limit, _HISTORY_MAX_CHARS)
             messages = []
-            for r in rows[-limit:]:
-                item = {"role": r["role"], "content": (r["content"] or "")[:8000]}
+            for r in reversed(rows):
+                content = r["content"] or ""
+                cut = (r["full_len"] or 0) - len(content)
+                if cut > 0:
+                    content += f"\n\n… ({cut} more characters not shown)"
+                item = {"role": r["role"], "content": content}
                 if r["role"] == "command":
                     item["command"] = r["command"] or ""
                 messages.append(item)
@@ -471,7 +563,7 @@ class Gateway:
         cwd = msg.get("cwd", node.cwd) or ""
         command = str(msg.get("command", ""))[:200]
         output = str(msg.get("output", "")).replace("\x00", "")[:8000]
-        if not command.startswith("/"):
+        if not command.startswith(("/", "!")):
             return
         chat_id = _make_chat_id(node.node_id, cwd, node.host)
         try:
@@ -510,6 +602,9 @@ class Gateway:
             if handled:
                 return
 
+        extra_meta, notes = self._attachment_metadata(node, msg.get("attachments") or [])
+        if notes:
+            text = "\n".join(notes) + "\n\n" + text
         try:
             from .conversation_remote import handle_remote_message
             await handle_remote_message(
@@ -517,6 +612,7 @@ class Gateway:
                 node=node,
                 message=text,
                 cwd=cwd,
+                extra_metadata=extra_meta,
             )
 
             # Content was already streamed via callbacks; send completion signal

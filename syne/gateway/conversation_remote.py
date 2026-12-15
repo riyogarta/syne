@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from ..db.models import create_user, get_user
 from .auth import get_node
@@ -71,6 +71,7 @@ async def handle_remote_message(
     node: "NodeConnection",
     message: str,
     cwd: str,
+    extra_metadata: Optional[dict] = None,
 ) -> str:
     """Handle a chat message from a remote node.
 
@@ -155,6 +156,7 @@ async def handle_remote_message(
             user=user,
             message=message,
             message_metadata={
+                **(extra_metadata or {}),   # attached image(s) / document (v1.24.49)
                 "cwd": cwd,
                 "inbound": inbound,
                 **({"node_model_override": node_model} if node_model else {}),

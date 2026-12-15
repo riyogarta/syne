@@ -197,7 +197,7 @@ class ToolRegistry:
         _agent = None
         if conv is not None and getattr(conv, "_mgr", None) is not None:
             _agent = getattr(conv._mgr, "_agent", None)
-        if name == "exec" and str((arguments or {}).get("dry_run", "")).strip().lower() \
+        if name in ("shell", "exec") and str((arguments or {}).get("dry_run", "")).strip().lower() \
                 in ("true", "1", "yes"):
             # v1.23.93: a dry run only classifies the command and never runs
             # it; asking the owner to approve it ran nothing on "ya".

@@ -88,8 +88,8 @@ def test_command_output_goes_to_conversation_area(monkeypatch):
     import asyncio
     import inspect
     src = inspect.getsource(C.run_cli)
-    i = src.index('if user_input.startswith("/"):')
-    assert src.index("_to_output()", i) < src.index('if cmd_word in ("/exit", "/quit", "/q"):', i)
+    i = src.index('# Clear input line')
+    assert src.index("_to_output()", i) < src.index('if user_input.startswith("/"):', i)
     out = []
     monkeypatch.setattr(C, "_write", out.append)
     monkeypatch.setattr(C, "_sr_end", 20)
@@ -106,3 +106,14 @@ def test_turn_shows_working_only_on_separator():
     src = inspect.getsource(C.run_cli)
     assert "await _start_spinner()" not in src
     assert "_start_busy()" in src
+
+
+def test_answer_goes_to_conversation_area_not_prompt_line():
+    # v1.24.49: chat answers too, not only /commands; with the scroll-region
+    # spinner gone nothing else moved the cursor off the prompt line
+    import inspect
+    src = inspect.getsource(C.run_cli)
+    i = src.index('# Clear input line')
+    j = src.index("_to_output()", i)
+    assert j < src.index("# ── Process message ──", i)
+    assert j < src.index("_start_busy()", i)

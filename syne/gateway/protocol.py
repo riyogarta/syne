@@ -6,6 +6,15 @@ import json
 from dataclasses import dataclass, field, asdict
 from typing import Any, Optional
 
+# File attachments (v1.24.49): the node sends each file as one binary
+# WebSocket frame, FILE_FRAME_MAGIC + 32-char hex id + the file's bytes (no
+# base64), then the "message" that lists the ids under "attachments". A
+# server that can take them says so with MetaMsg.max_file_size.
+MAX_FILE_BYTES = 20 * 1024 * 1024
+WS_MAX_SIZE = MAX_FILE_BYTES + 256 * 1024     # one frame: header + file
+FILE_FRAME_MAGIC = b"SYNEFILE"
+FILE_ID_LEN = 32
+
 # Protocol version — increment when breaking changes are made
 # 3 (v1.24.30): token-only auth (API-key style), no pairing step.
 PROTOCOL_VERSION = 3
@@ -28,9 +37,12 @@ class ConnectMsg:
 
 @dataclass
 class ChatMsg:
-    """User typed a message in the node CLI."""
+    """User typed a message in the node CLI. attachments (v1.24.49): files
+    sent just before as binary frames, [{"id", "name", "mime", "kind"
+    ("image" | "document"), "size", "path"}]."""
     text: str
     cwd: str = ""
+    attachments: list = field(default_factory=list)
     type: str = field(default="message", init=False)
 
 
@@ -111,6 +123,7 @@ class MetaMsg:
     tool_count: int = 0
     reasoning_visible: bool = False
     version: str = ""  # server's Syne version (v1.24.42; shown in the CLI header)
+    max_file_size: int = 0  # >0: the server takes file attachments up to this size (v1.24.49)
     type: str = field(default="meta", init=False)
 
 
