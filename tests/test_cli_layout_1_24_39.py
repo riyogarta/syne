@@ -98,3 +98,11 @@ def test_command_output_goes_to_conversation_area(monkeypatch):
     # the busy label is the only "Checking for updates" (no duplicate line)
     upd = inspect.getsource(C._node_cli_update)
     assert '_write(f"  {_DIM}Checking for updates...' not in upd
+
+
+def test_turn_shows_working_only_on_separator():
+    # v1.24.46: no second "Working..." in the conversation area
+    import inspect
+    src = inspect.getsource(C.run_cli)
+    assert "await _start_spinner()" not in src
+    assert "_start_busy()" in src

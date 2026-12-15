@@ -1688,7 +1688,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         continue
 
             # ── Process message ──
-            await _start_spinner()
+            # Only the separator shows "Working…" (v1.24.46); the old
+            # scroll-region spinner showed the same text a second time.
             _start_busy()
 
             if remote_mode:
@@ -1704,7 +1705,6 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         await node_client.connect()
                         listen_task = asyncio.create_task(node_client.listen())
                         _write(f"  {_DIM_GREEN}Reconnected.{_RESET}\n")
-                        await _start_spinner()
 
                     await node_client.send_message(user_input, cwd=cwd)
                     _stop_spinner()
