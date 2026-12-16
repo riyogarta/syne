@@ -82,3 +82,11 @@ def test_20mb_file_after_auth_taken(monkeypatch):
     reply, n = asyncio.run(run())
     assert reply["code"] == "unknown_type"
     assert n == P.MAX_FILE_BYTES
+
+
+
+def test_websockets_16_required():
+    # v1.24.66: max_message_size, used after auth, exists from websockets 16
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    assert '"websockets>=16.0"' in (root / "pyproject.toml").read_text()

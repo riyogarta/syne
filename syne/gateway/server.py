@@ -226,7 +226,7 @@ class Gateway:
         next message."""
         proto = getattr(ws, "protocol", None)
         if proto is not None and hasattr(proto, "max_message_size"):
-            proto.max_message_size = WS_MAX_SIZE
+            proto.max_message_size = WS_MAX_SIZE   # websockets>=16 (pyproject, v1.24.66)
         elif hasattr(ws, "max_size"):   # legacy websockets implementation
             ws.max_size = WS_MAX_SIZE
 
