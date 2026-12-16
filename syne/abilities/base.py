@@ -353,6 +353,47 @@ def _cleanup_node_tmp() -> None:
         shutil.rmtree(_node_tmp_session, ignore_errors=True)
 
 
+def _pid_alive(pid: int):
+    """True/False whether process ``pid`` still runs; None = cannot tell.
+    Windows: os.kill(pid, 0) there ends the process (TerminateProcess), so
+    the process is opened read-only and its exit code checked (v1.24.73)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                err = ctypes.get_last_error()
+                if err == 87:   # ERROR_INVALID_PARAMETER: no such process
+                    return False
+                if err == 5:    # ERROR_ACCESS_DENIED: it exists
+                    return True
+                return None
+            try:
+                code = wintypes.DWORD()
+                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return None
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:
+            return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return None
+    return True
+
+
 def _sweep_stale_node_tmp() -> None:
     import shutil
     import time as _time
@@ -364,15 +405,12 @@ def _sweep_stale_node_tmp() -> None:
         path = os.path.join(_NODE_TMP_ROOT, name)
         if not (name.startswith("cli_") and os.path.isdir(path)):
             continue
-        stale = False
-        if os.name == "posix":
-            try:
-                os.kill(int(name[4:]), 0)
-            except ProcessLookupError:
-                stale = True
-            except (ValueError, OSError):
-                pass
-        else:  # no safe process check here (os.kill would end the process)
+        try:
+            alive = _pid_alive(int(name[4:]))
+        except ValueError:
+            alive = None
+        stale = alive is False
+        if alive is None:  # cannot tell: only a folder older than a day goes
             try:
                 stale = _time.time() - os.path.getmtime(path) > 86400
             except OSError:
