@@ -106,8 +106,13 @@ async def run_ability(args: dict) -> tuple[str, bool]:
         context = dict(args.get("context") or {})
         context["config"] = dict(args.get("config") or {})
         context["node_dir"] = cwd
-        result = await asyncio.wait_for(
-            inst.execute(dict(args.get("params") or {}), context), timeout=timeout)
+        from ..abilities import _relay
+        token = _relay.ACTIVE.set(True)  # v1.24.71: model/API calls go to the server
+        try:
+            result = await asyncio.wait_for(
+                inst.execute(dict(args.get("params") or {}), context), timeout=timeout)
+        finally:
+            _relay.ACTIVE.reset(token)
     except asyncio.TimeoutError:
         return _answer(False, error=f"Ability timed out after {timeout:g}s.")
     except Exception as e:

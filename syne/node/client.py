@@ -60,6 +60,7 @@ def _connect_payload(token: str) -> str:
         "cwd": os.getcwd(),
         "protocol_version": PROTOCOL_VERSION,
         "can_run_abilities": True,  # v1.24.69
+        "can_relay": True,  # v1.24.71
     })
 
 
@@ -121,6 +122,8 @@ class NodeClient:
         self.server_meta: dict = {}  # stores meta info from server
         self._pending_msg: Optional[dict] = None  # message consumed during connect()
         self._history_future: Optional[asyncio.Future] = None
+        self._relay_futures: dict[str, asyncio.Future] = {}  # v1.24.71
+        self._tasks: set = set()  # tool requests running in the background
 
     async def connect(self) -> None:
         """Connect to the gateway and authenticate with the node token."""
@@ -150,6 +153,8 @@ class NodeClient:
 
         self._connected.set()
         logger.info(f"Connected to gateway as {self.display_name}")
+        from ..abilities import _relay
+        _relay.set_client(self)  # v1.24.71
 
         # Check if server sent a meta message right after connect ack
         # (non-blocking — the listen loop will catch it if it arrives later)
@@ -253,6 +258,26 @@ class NodeClient:
             "command": command, "output": output,
         }))
 
+    async def request_relay(self, op: str, args: dict, timeout: float = 3600) -> dict:
+        """Ask the server for a model/API call of the ability running here
+        (v1.24.71). The answer comes as relay_result."""
+        if not self._ws:
+            return {"success": False, "error": "not connected to the server"}
+        request_id = uuid.uuid4().hex
+        fut = asyncio.get_running_loop().create_future()
+        self._relay_futures[request_id] = fut
+        try:
+            await self._ws.send(json.dumps({"type": "relay", "request_id": request_id,
+                                            "op": op, "args": args}))
+            return await asyncio.wait_for(fut, timeout=timeout)
+        finally:
+            self._relay_futures.pop(request_id, None)
+
+    def _fail_relays(self, error: str) -> None:
+        for fut in list(self._relay_futures.values()):
+            if not fut.done():
+                fut.set_result({"success": False, "error": error})
+
     async def _dispatch(self, msg: dict) -> None:
         """Dispatch a single incoming message by type."""
         msg_type = msg.get("type", "")
@@ -289,6 +314,12 @@ class NodeClient:
                 "success": success,
             }))
 
+        elif msg_type == "relay_result":
+            fut = self._relay_futures.get(str(msg.get("request_id", "")))
+            if fut and not fut.done():
+                res = msg.get("result")
+                fut.set_result(res if isinstance(res, dict) else {"success": False, "error": "empty answer"})
+
         elif msg_type == "thinking_chunk":
             if self._on_thinking:
                 self._on_thinking(msg.get("text", ""))
@@ -320,6 +351,11 @@ class NodeClient:
             if fut and not fut.done():
                 fut.set_result({"messages": msg.get("messages") or [],
                                 "total": msg.get("total", 0)})
+
+        elif (msg_type == "error" and msg.get("code") == "unknown_type"
+              and msg.get("message", "").endswith(": relay")):
+            self._fail_relays("the server is older and cannot make model calls for this machine: "
+                              "update the server")
 
         elif (msg_type == "error" and msg.get("code") == "unknown_type"
               and self._history_future and not self._history_future.done()):
@@ -387,9 +423,17 @@ class NodeClient:
 
             async for raw in self._ws:
                 msg = json.loads(raw)
-                await self._dispatch(msg)
+                if msg.get("type") == "tool_request":
+                    # v1.24.71: in the background, so the answer to a relay
+                    # call of the running ability can still arrive
+                    task = asyncio.create_task(self._dispatch(msg))
+                    self._tasks.add(task)
+                    task.add_done_callback(self._tasks.discard)
+                else:
+                    await self._dispatch(msg)
 
         except websockets.exceptions.ConnectionClosed:
             logger.info("Disconnected from gateway")
             self._connected.clear()
             self._response_done.set()  # Unblock any waiting send_message
+            self._fail_relays("disconnected from the server")

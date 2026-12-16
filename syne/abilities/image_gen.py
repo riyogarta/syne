@@ -29,6 +29,7 @@ import time
 import httpx
 
 from .base import Ability
+from ._relay import available as _relay_on, call as _relay_call
 
 logger = logging.getLogger("syne.abilities.image_gen")
 
@@ -132,7 +133,7 @@ class ImageGenAbility(Ability):
     """Generate images from text prompts using configurable providers."""
 
     name = "image_gen"
-    server_only = True  # server models/keys (v1.24.69)
+    needs_relay = True  # the model call goes through the server (v1.24.71)
     description = "Generate images from text descriptions using AI"
     version = "2.2"
     # 0o440: owner + family may use it; public may not (paid API).
@@ -142,6 +143,32 @@ class ImageGenAbility(Ability):
     execute_timeout = 300
 
     async def execute(self, params: dict, context: dict) -> dict:
+        if _relay_on():  # v1.24.71: on the node; the server makes the image
+            r = await _relay_call("image_gen", {k: params.get(k) for k in ("prompt", "style", "size")})
+            if not r.get("success"):
+                return r
+            try:
+                image_bytes = base64.b64decode(r.get("image_base64") or "", validate=True)
+            except ValueError as e:
+                return {"success": False, "error": f"bad image from the server: {e}"}
+            result = r.get("result", "")
+        else:
+            r = await self.generate(params, context)
+            if not r.get("success"):
+                return r
+            image_bytes, result = r["bytes"], r["result"]
+
+        # Save to the output folder (the CLI folder on a node)
+        session_id = context.get("session_id", int(time.time()))
+        outdir = self.get_output_dir()
+        filepath = os.path.join(outdir, f"syne_image_{session_id}_{int(time.time())}.png")
+        with open(filepath, "wb") as f:
+            f.write(image_bytes)
+        return {"success": True, "result": result, "media": filepath}
+
+    async def generate(self, params: dict, context: dict) -> dict:
+        """Make the image in memory: {"success", "bytes", "result"} or an
+        error dict. Nothing is written here (v1.24.71)."""
         prompt = params.get("prompt", "")
         if not prompt:
             return {"success": False, "error": "Prompt is required"}
@@ -203,19 +230,8 @@ class ImageGenAbility(Ability):
 
         if isinstance(image_bytes, dict):
             return image_bytes  # error dict
-
-        # Save to workspace/outputs/
-        session_id = context.get("session_id", int(time.time()))
-        outdir = self.get_output_dir()
-        filepath = os.path.join(outdir, f"syne_image_{session_id}_{int(time.time())}.png")
-        with open(filepath, "wb") as f:
-            f.write(image_bytes)
-
-        return {
-            "success": True,
-            "result": f"Generated image for: {prompt}{size_note}",
-            "media": filepath,
-        }
+        return {"success": True, "bytes": image_bytes,
+                "result": f"Generated image for: {prompt}{size_note}"}
 
     async def _gen_vertex(self, prompt: str, model: str, api_key: str = "", region: str = "", project_id: str = "") -> bytes | dict:
         """Generate image via Vertex AI.

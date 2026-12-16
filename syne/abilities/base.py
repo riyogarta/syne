@@ -97,6 +97,10 @@ class Ability(ABC):
     # works on the server's own devices or connections (TV, WhatsApp), or
     # still needs the server's models, keys or database.
     server_only: bool = False
+    # v1.24.71: runs on the node, but its model/API calls go through the
+    # server (syne/abilities/_relay.py). A node without relay support gets
+    # it run on the server instead.
+    needs_relay: bool = False
     # Set on the node: the folder the CLI runs in. get_output_dir() returns
     # it, so output files land next to the user's files.
     node_dir: str = ""

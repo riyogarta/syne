@@ -14,6 +14,7 @@ import httpx
 from typing import Optional
 
 from .base import Ability, AbilityError
+from ._relay import available as _relay_on, call as _relay_call
 
 logger = logging.getLogger("syne.abilities.image_analysis")
 
@@ -22,7 +23,7 @@ class ImageAnalysisAbility(Ability):
     """Analyze images using whatever vision provider the owner configured."""
 
     name = "image_analysis"
-    server_only = True  # server models/keys (v1.24.69)
+    needs_relay = True  # the model call goes through the server (v1.24.71)
     description = "Analyze and describe images using AI vision"
     version = "2.0"
     # 0o444 — everyone may invoke; r-only (image → text), no side effect.
@@ -142,6 +143,21 @@ class ImageAnalysisAbility(Ability):
         image_base64 = params.get("image_base64", "")
         prompt = params.get("prompt", "Describe this image in detail.")
         image_path = params.get("image_path", "")
+        if _relay_on():  # v1.24.71: on the node; the server calls the vision model
+            import base64 as _b64
+            import mimetypes as _mt
+            mime = params.get("mime_type", "")
+            if image_path and not image_url and not image_base64:
+                try:
+                    image_base64 = _b64.b64encode(self.read_local_file(image_path)).decode("ascii")
+                except ValueError as e:
+                    return {"success": False, "error": str(e)}
+                mime = mime or _mt.guess_type(image_path)[0] or "image/png"
+            if not image_url and not image_base64:
+                return {"success": False, "error": "Either image_url, image_base64 or image_path is required"}
+            return await _relay_call("vision", {
+                "image_url": image_url, "image_base64": image_base64,
+                "mime_type": mime or "image/jpeg", "prompt": prompt})
         if image_path and not image_url and not image_base64:
             try:
                 image_base64 = page_image_b64(

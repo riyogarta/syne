@@ -2754,6 +2754,8 @@ class Conversation:
                                   ok=False, error_type="unknown")
             args["source"] = source
             args["source_hash"] = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        # v1.24.71: what this ability may ask the server for while it runs
+        node_conn.relay_ctx = {"ability": name, "context": dict(context)}
         try:
             res = await node_conn.request_tool("ability", args, timeout=timeout + 30)
         except asyncio.TimeoutError:
@@ -2761,6 +2763,8 @@ class Conversation:
         except ConnectionError:
             return ToolResult(f"Error: the node disconnected while running '{name}'",
                               ok=False, error_type="disconnected")
+        finally:
+            node_conn.relay_ctx = None
         raw = str(res.get("result", ""))
         try:
             out = json.loads(raw)
@@ -3779,7 +3783,10 @@ class Conversation:
                     _node = self._get_node_connection()
                     _reg = self.abilities.get(t_name)
                     if _node and getattr(_node, "can_run_abilities", False) and _reg:
-                        if not getattr(_reg.instance, "server_only", False):
+                        _inst = _reg.instance
+                        if not getattr(_inst, "server_only", False) and (
+                                not getattr(_inst, "needs_relay", False)
+                                or getattr(_node, "can_relay", False)):
                             return await self._execute_ability_on_node(_node, t_name, t_args, ability_context)
                         # v1.24.70: needs the server's models/keys: runs here,
                         # files come from and go to the node, none is kept

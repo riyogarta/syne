@@ -65,6 +65,8 @@ class NodeConnection:
     cwd: str = ""
     host: str = ""  # machine hostname (several machines may share a node token)
     can_run_abilities: bool = False  # the node runs abilities itself (v1.24.69)
+    can_relay: bool = False  # it asks the server for model/API calls (v1.24.71)
+    relay_ctx: object = None  # the ability it runs for us now: what it may ask
     connected_at: float = field(default_factory=lambda: __import__("time").time())
     ip: str = ""  # where the machine connects from (shown in /nodes)
     # Short id of this connection (v1.24.34): tells two machines with the
@@ -400,6 +402,7 @@ class Gateway:
                 host=msg.get("host", ""),
                 ip=self._peer_ip(ws),
                 can_run_abilities=bool(msg.get("can_run_abilities")),
+                can_relay=bool(msg.get("can_relay")),
             )
             self._conns.setdefault(node_id, []).append(node)
             logger.info(f"Node connected: {node_id} ({node.display_name}) host={node.host or '?'}")
@@ -468,6 +471,9 @@ class Gateway:
             await self._send_history(node, msg)
         elif msg_type == "record":
             await self._record_command(node, msg)
+        elif msg_type == "relay":
+            # v1.24.71: a model/API call of the ability running on the node
+            asyncio.create_task(self._handle_relay(node, msg))
         elif msg_type == "tool_result":
             node.resolve_tool(
                 msg.get("request_id", ""),
@@ -476,6 +482,21 @@ class Gateway:
             )
         else:
             await node.send(ErrorMsg(message=f"Unknown message type: {msg_type}", code="unknown_type"))
+
+    async def _handle_relay(self, node: NodeConnection, msg: dict) -> None:
+        from .relay import run_relay
+        request_id = str(msg.get("request_id", ""))
+        try:
+            result = await run_relay(self.agent, node.relay_ctx, str(msg.get("op", "")),
+                                     msg.get("args") or {})
+        except Exception as e:
+            logger.error(f"Relay {msg.get('op')} for {node.node_id} failed: {e}", exc_info=True)
+            result = {"success": False, "error": f"{type(e).__name__}: {e}"}
+        try:
+            await node.ws.send(json.dumps({"type": "relay_result", "request_id": request_id,
+                                           "result": result}, default=str))
+        except Exception as e:
+            logger.warning(f"Relay answer to {node.node_id} not sent: {e}")
 
     def _attachment_metadata(self, node: NodeConnection, attachments: list) -> tuple[dict, list[str]]:
         """Files of a node message (v1.24.49) in the form Telegram gives

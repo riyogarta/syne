@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 
 from .base import Ability
+from ._relay import available as _relay_on, call as _relay_call
 
 _PLACES_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 _ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
@@ -215,7 +216,7 @@ class MapsAbility(Ability):
     """Search for places, get directions, and geocode addresses using Google Maps."""
 
     name = "maps"
-    server_only = True  # server models/keys (v1.24.69)
+    needs_relay = True  # the API key stays on the server (v1.24.71)
     description = "Search for nearby places (restaurants, cafes, etc.), get driving/motorbike/walking/transit directions between locations, convert addresses to coordinates or vice versa, and find a destination's drop-off points and nearby landmarks"
     version = "3.0"
     # 0o444 — everyone may invoke; r-only (geocode/search). Was 0o555 which
@@ -235,6 +236,8 @@ class MapsAbility(Ability):
 
     async def execute(self, params: dict, context: dict) -> dict:
         """Route to the appropriate sub-function based on 'action' parameter."""
+        if _relay_on():  # v1.24.71: on the node; the server calls Google with its key
+            return await _relay_call("maps", dict(params))
         action = params.get("action", "search")
         api_key = self._get_api_key(context)
 

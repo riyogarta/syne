@@ -86,7 +86,7 @@ def test_server_only_abilities():
     from syne.abilities.image_gen import ImageGenAbility
     from syne.abilities.office import OfficeAbility
     from syne.abilities.pdf import PdfAbility
-    assert ImageGenAbility.server_only
+    assert not ImageGenAbility.server_only and ImageGenAbility.needs_relay
     assert not OfficeAbility.server_only and not PdfAbility.server_only
 
 

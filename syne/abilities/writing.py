@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Optional
 
 from .base import Ability
+from ._relay import available as _relay_on, call as _relay_call
 
 logger = logging.getLogger("syne.abilities.writing")
 
@@ -189,7 +190,7 @@ class WritingAbility(Ability):
     """Write or edit text with a guide from the database and its own model."""
 
     name = "writing"
-    server_only = True  # server models/keys (v1.24.69)
+    needs_relay = True  # model, guides and chat history stay on the server (v1.24.71)
     description = "Write or edit text (news, novel, thesis, ...) by a stored writing guide"
     version = "1.0"
     permission = 0o640
@@ -303,6 +304,15 @@ class WritingAbility(Ability):
             "guide_delete": self._guide_delete,
             "guide_set_default": self._guide_set_default,
         }
+        if _relay_on() and action in handlers and action != "write":
+            # v1.24.71: guides are in the server's database
+            p = {k: v for k, v in params.items() if k not in ("file_path", "_node_text")}
+            if params.get("file_path"):
+                try:
+                    p["_node_text"] = self.read_local_file(params["file_path"]).decode("utf-8", "replace")
+                except ValueError as e:
+                    return {"success": False, "error": str(e)}
+            return await _relay_call("writing", p)
         handler = handlers.get(action)
         if handler is None:
             return {"success": False, "error": f"Unknown action: {action}"}
@@ -466,6 +476,86 @@ class WritingAbility(Ability):
         return body.strip()
 
     async def _write(self, params: dict, context: dict) -> dict:
+        session_id = context.get("session_id")
+        # v1.24.71: on a node the chat's last run is kept in the CLI folder
+        if self.node_dir:
+            last_dir = self.node_dir
+        else:
+            last_dir = self.get_output_dir(session_id=str(session_id)) if session_id else None
+        followup = bool(params.get("followup"))
+        last = load_last(last_dir) if followup else None
+        if followup and not last:
+            return {"success": False, "error": "No earlier writing result in this chat to follow up."}
+
+        if _relay_on():
+            # node: the model, the guide and the chat history stay on the server
+            p = {k: v for k, v in params.items() if k not in ("file_path", "_node_text")}
+            if params.get("file_path"):
+                p["_node_text"] = self.read_local_file(params["file_path"]).decode("utf-8", "replace")
+            r = await _relay_call("writing_compose", {"params": p, "last": last})
+        else:
+            r = await self._compose(params, context, last)
+        if not r.get("success"):
+            return r
+        text = str(r.get("text") or "")
+        guide_name = str(r.get("guide") or "")
+        instruction = str(r.get("instruction") or "")
+        material = str(r.get("material") or "")
+        complete = bool(r.get("complete", True))
+        n_sections = int(r.get("n_sections") or 1)
+
+        fmt = str(params.get("format") or "md").strip().lower()
+        if fmt not in FORMATS:
+            fmt = "md"
+        title = str(params.get("title") or "").strip() or guide_name
+        stem = f"{safe_stem(title)}_{datetime.now():%Y%m%d_%H%M%S}"
+        outdir = self.get_output_dir(session_id=session_id)
+        md_path = os.path.join(outdir, stem + ".md")
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+        if last_dir:
+            save_last(last_dir, next_last(last, guide_name, instruction, material, text))
+
+        media, note = md_path, ""
+        if fmt in ("docx", "pdf"):
+            target, p = (("office", {"action": "create_docx", "title": title, "content": text,
+                                     "out_name": stem + ".docx"})
+                         if fmt == "docx" else
+                         ("pdf", {"action": "make_from_text", "title": title, "text": text,
+                                  "out_name": stem + ".pdf"}))
+            res = await self._convert(target, p, context)
+            if res.get("success") and res.get("media"):
+                media = res["media"]
+            else:
+                note = f" The .{fmt} could not be made ({res.get('error', 'unknown error')}); the .md was sent."
+
+        words = len(text.split())
+        parts = f", {n_sections} sections" if n_sections > 1 else ""
+        warn = "" if complete else " WARNING: the model hit the continuation limit; the end may be cut."
+        return {
+            "success": True,
+            "result": (f"Done with guide '{guide_name}': {words} words{parts}. "
+                       f"The file is sent to the chat; do not repeat its text. If the user answers it "
+                       f"or asks for changes, call writing again with followup=true.{note}{warn}"),
+            "media": media,
+        }
+
+    async def _convert(self, target: str, p: dict, context: dict) -> dict:
+        """.docx/.pdf of the result: through the registry on the server, a
+        direct instance in the CLI folder on a node (v1.24.71)."""
+        if not self.node_dir:
+            return await self.call_ability(target, p, context)
+        if target == "office":
+            from .office import OfficeAbility as cls
+        else:
+            from .pdf import PdfAbility as cls
+        inst = cls()
+        inst.node_dir = self.node_dir
+        return await inst.execute(p, {"config": {}})
+
+    async def _compose(self, params: dict, context: dict, last: Optional[dict]) -> dict:
+        """The server half of write (v1.24.71): model, guide and material in,
+        text out. Writes no file."""
         cfg = context.get("config") or {}
         model_key = cfg.get("model_key")
         if not model_key:
@@ -474,13 +564,6 @@ class WritingAbility(Ability):
         if not entry:
             return {"success": False,
                     "error": f"Writing model '{model_key}' not found in /models. The owner picks one with /writing."}
-
-        session_id = context.get("session_id")
-        last_dir = self.get_output_dir(session_id=str(session_id)) if session_id else None
-        followup = bool(params.get("followup"))
-        last = load_last(last_dir) if followup else None
-        if followup and not last:
-            return {"success": False, "error": "No earlier writing result in this chat to follow up."}
 
         from ..db.connection import get_connection
         name = normalize_name(params.get("guide")) or normalize_name((last or {}).get("guide"))
@@ -500,10 +583,6 @@ class WritingAbility(Ability):
         instruction = str(params.get("instruction") or "").strip()
         if not material and not instruction:
             return {"success": False, "error": "Nothing to write from: no instruction and no material."}
-
-        fmt = str(params.get("format") or "md").strip().lower()
-        if fmt not in FORMATS:
-            fmt = "md"
         length = str(params.get("length") or "short").strip().lower()
 
         from ..llm.drivers import create_provider
@@ -531,39 +610,8 @@ class WritingAbility(Ability):
                 provider, model, system, user, max_tokens, max_parts, thinking_budget)
         if not text:
             return {"success": False, "error": f"{entry.get('label') or model_key} returned no text."}
-
-        title = str(params.get("title") or "").strip() or guide["name"]
-        stem = f"{safe_stem(title)}_{datetime.now():%Y%m%d_%H%M%S}"
-        outdir = self.get_output_dir(session_id=context.get("session_id"))
-        md_path = os.path.join(outdir, stem + ".md")
-        with open(md_path, "w", encoding="utf-8") as f:
-            f.write(text + "\n")
-        if last_dir:
-            save_last(last_dir, next_last(last, guide["name"], instruction, material, text))
-
-        media, note = md_path, ""
-        if fmt in ("docx", "pdf"):
-            target, p = (("office", {"action": "create_docx", "title": title, "content": text,
-                                     "out_name": stem + ".docx"})
-                         if fmt == "docx" else
-                         ("pdf", {"action": "make_from_text", "title": title, "text": text,
-                                  "out_name": stem + ".pdf"}))
-            res = await self.call_ability(target, p, context)
-            if res.get("success") and res.get("media"):
-                media = res["media"]
-            else:
-                note = f" The .{fmt} could not be made ({res.get('error', 'unknown error')}); the .md was sent."
-
-        words = len(text.split())
-        parts = f", {n_sections} sections" if n_sections > 1 else ""
-        warn = "" if complete else " WARNING: the model hit the continuation limit; the end may be cut."
-        return {
-            "success": True,
-            "result": (f"Done with guide '{guide['name']}': {words} words{parts}. "
-                       f"The file is sent to the chat; do not repeat its text. If the user answers it "
-                       f"or asks for changes, call writing again with followup=true.{note}{warn}"),
-            "media": media,
-        }
+        return {"success": True, "text": text, "complete": complete, "n_sections": n_sections,
+                "guide": guide["name"], "instruction": instruction, "material": material}
 
     async def _write_long(self, provider, model, system, user, max_tokens,
                           max_parts, max_sections, thinking_budget) -> tuple[str, bool, int]:

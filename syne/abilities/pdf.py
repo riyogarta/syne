@@ -1453,3 +1453,7 @@ class PdfAbility(Ability):
 
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+
+# v1.24.71: scanned pages are read by the vision model through the server
+PdfAbility.needs_relay = True
