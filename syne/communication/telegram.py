@@ -308,6 +308,8 @@ class TelegramChannel(WebSearchMenuMixin):
         """Register all Telegram handlers on self.app."""
         # Command handlers
         # Must run before every other handler: blocks all updates while /restore runs
+        # Logs every reaction update on arrival, before any gate (v1.24.65)
+        self.app.add_handler(TypeHandler(Update, self._trace_reaction_update), group=-2)
         self.app.add_handler(TypeHandler(Update, self._restore_gate), group=-1)
         self.app.add_handler(CommandHandler("start", self._cmd_start))
         self.app.add_handler(CommandHandler("help", self._cmd_help))
@@ -5834,6 +5836,29 @@ Or just send me a message!"""
             f"Select backup to restore ({len(backups)} available):",
             reply_markup=InlineKeyboardMarkup(buttons),
         )
+
+    async def _trace_reaction_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Log a reaction update the moment Telegram delivers it (v1.24.65).
+
+        Runs in handler group -2, before the restore gate and every other
+        handler, and never stops the update. Reactions in Telegram groups
+        never reached _handle_reaction_update ("Reaction received" only from
+        DMs, Riyo 16 Dec 2026); this line shows whether Telegram sends them
+        at all, and who the sender is (user, or actor_chat for an anonymous
+        admin, where user is None).
+        """
+        r = getattr(update, "message_reaction", None)
+        if r is None:
+            return
+        try:
+            logger.info(
+                f"Reaction update in: chat={r.chat.id} type={r.chat.type} "
+                f"user={r.user.id if r.user else None} "
+                f"actor_chat={r.actor_chat.id if r.actor_chat else None} "
+                f"msg={r.message_id}"
+            )
+        except Exception as e:
+            logger.info(f"Reaction update in (unreadable: {e})")
 
     async def _restore_gate(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """While /restore replaces the database, nothing else may touch it.
