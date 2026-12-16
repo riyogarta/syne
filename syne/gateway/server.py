@@ -517,6 +517,11 @@ class Gateway:
             else:
                 notes.append(f"[Attachment skipped: {name}, one document per message]")
                 continue
+            # Where the server keeps it (v1.24.67), written as Telegram and
+            # WhatsApp write it: tools such as idealis need a path inside
+            # workspace/, not the path on the user's machine.
+            if saved:
+                origin += f", saved at: {saved}"
             notes.append(f"[Attachment: {name} ({mime}, {size}), {origin}]")
         meta: dict = {}
         if len(images) == 1:

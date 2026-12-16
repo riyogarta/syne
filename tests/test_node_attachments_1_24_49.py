@@ -79,7 +79,7 @@ def test_attachment_metadata_image_and_document(tmp_path):
     doc = meta["document"]
     assert doc["filename"] == "lap.pdf" and base64.b64decode(doc["base64"]) == b"%PDF-1.4"
     assert open(doc["path"], "rb").read() == b"%PDF-1.4"
-    assert notes[0].startswith("[Attachment: ss.png (image/png, 1 KB), pasted from the clipboard]")
+    assert notes[0].startswith("[Attachment: ss.png (image/png, 1 KB), pasted from the clipboard, saved at: ")
     assert "on the user's machine at /home/riyo/lap.pdf" in notes[1]
     assert notes[2] == "[Attachment skipped: b.pdf, one document per message]"
     assert notes[3] == "[Attachment missing: lost.png did not arrive]"
