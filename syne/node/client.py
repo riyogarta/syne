@@ -9,6 +9,8 @@ be used on several machines.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import os
@@ -110,6 +112,8 @@ class NodeClient:
         self._on_tool_activity: Optional[Callable] = None  # callback(name, args, result_preview)
         self._on_status: Optional[Callable] = None  # callback(message)
         self._on_meta: Optional[Callable] = None  # callback(info_dict)
+        self._on_file: Optional[Callable] = None  # callback(saved_path, name, error) (v1.24.68)
+        self._cwd = ""  # folder of the last message: where received files go
         self._connected = asyncio.Event()
         self._response_done = asyncio.Event()
         self._last_response = ""
@@ -207,7 +211,8 @@ class NodeClient:
                          "kind": att.get("kind", ""), "size": len(att["data"]),
                          "path": att.get("path", "")})
 
-        payload = {"type": "message", "text": text, "cwd": cwd or os.getcwd()}
+        self._cwd = cwd or os.getcwd()
+        payload = {"type": "message", "text": text, "cwd": self._cwd}
         if refs:
             payload["attachments"] = refs
         await self._ws.send(json.dumps(payload))
@@ -299,6 +304,11 @@ class NodeClient:
             if self._on_status:
                 self._on_status(msg.get("message", ""))
 
+        elif msg_type == "file":
+            path, err = self._save_file(msg)
+            if self._on_file:
+                self._on_file(path, str(msg.get("name") or ""), err)
+
         elif msg_type == "meta":
             self.server_meta = msg
             if self._on_meta:
@@ -327,6 +337,30 @@ class NodeClient:
             if self._on_response:
                 self._on_response(f"\nError: {error_msg}\n", True)
             self._response_done.set()
+
+    def _save_file(self, msg: dict) -> tuple[str, str]:
+        """Save a file the server sent (v1.24.68) in the folder of the last
+        message. Never overwrites: a taken name gets " (1)", " (2)", ...
+        Returns (path, "") or ("", error)."""
+        name = os.path.basename(str(msg.get("name") or "").replace("\\", "/")).strip()
+        if name in ("", ".", ".."):
+            name = "file"
+        try:
+            data = base64.b64decode(msg.get("data") or "", validate=True)
+        except (binascii.Error, ValueError) as e:
+            return "", f"bad data: {e}"
+        folder = self._cwd or os.getcwd()
+        stem, ext = os.path.splitext(name)
+        path, n = os.path.join(folder, name), 1
+        while os.path.exists(path):
+            path = os.path.join(folder, f"{stem} ({n}){ext}")
+            n += 1
+        try:
+            with open(path, "xb") as f:
+                f.write(data)
+        except OSError as e:
+            return "", str(e)
+        return path, ""
 
     async def listen(self) -> None:
         """Listen for messages from the gateway. Runs until disconnected.

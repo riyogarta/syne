@@ -337,6 +337,10 @@ class Conversation:
         self.chat_id: Optional[str] = inbound.chat_id if inbound else None
         self.model_params: dict = {}  # Per-model LLM params (all 8: temperature, max_tokens, thinking_budget, top_p, top_k, frequency_penalty, presence_penalty, chars_per_token)
         self.reasoning_visible: bool = False  # Per-model reasoning visibility
+        # Tool display callbacks of this turn (v1.24.68), set per turn by
+        # ConversationManager._callbacks_for: only the chat that asked for them.
+        self.tool_callback = None
+        self.tool_detail_callback = None
         self.stream_callbacks: Optional[StreamCallbacks] = None  # Set by ConversationManager for CLI streaming
         self._message_cache: list[ChatMessage] = []
         self._processing: bool = False
@@ -3447,11 +3451,11 @@ class Conversation:
                     )
 
                 # Notify channel about tool activity (before execution for fast typing indicator)
-                if self._mgr and self._mgr._tool_callback:
+                if getattr(self, "tool_callback", None):
                     import time as _time
                     _tcb = _time.monotonic()
                     try:
-                        await self._mgr._tool_callback(name)
+                        await self.tool_callback(name)
                     except Exception:
                         pass
                     _tcb_el = _time.monotonic() - _tcb
@@ -3801,10 +3805,10 @@ class Conversation:
                     result_str = self._ts_gate_m(name, result_str)
 
                 # Notify CLI about tool execution details
-                if self._mgr and self._mgr._tool_detail_callback:
+                if getattr(self, "tool_detail_callback", None):
                     try:
                         preview = result_str[:200]
-                        await self._mgr._tool_detail_callback(name, args, preview)
+                        await self.tool_detail_callback(name, args, preview)
                     except Exception:
                         pass
 
@@ -4269,6 +4273,8 @@ class ConversationManager:
         self._tool_callback = None  # Single-slot (CLI only, per-cycle)
         self._stream_callbacks: Optional[StreamCallbacks] = None  # CLI streaming
         self._tool_detail_callback = None  # async (name, args, result_preview) — CLI tool display
+        # session key -> {stream, tool, tool_detail} of one chat (v1.24.68)
+        self._session_callbacks: dict[str, dict] = {}
         self._node_connections: dict[str, object] = {}  # chat_id → NodeConnection (remote nodes)
 
         # Wire up sub-agent completion callback
@@ -4399,6 +4405,29 @@ class ConversationManager:
         callback(tool_name: str, args: dict, result_preview: str) -> Awaitable
         """
         self._tool_detail_callback = callback
+
+    def set_session_callbacks(self, platform: str, chat_id: str, *, stream=None,
+                              tool=None, tool_detail=None) -> None:
+        """Streaming and tool display for ONE chat (v1.24.68). A node CLI
+        session registers its own here; other chats never see them."""
+        self._session_callbacks[self._session_key(platform, chat_id)] = {
+            "stream": stream, "tool": tool, "tool_detail": tool_detail}
+
+    def clear_session_callbacks(self, platform: str, chat_id: str) -> None:
+        self._session_callbacks.pop(self._session_key(platform, chat_id), None)
+
+    def _callbacks_for(self, platform: str, chat_id: str) -> tuple:
+        """(stream, tool, tool_detail) for a turn of this chat. The
+        manager-wide slots belong to the in-process CLI (platform "cli").
+        They used to go to every turn, so a WhatsApp reply typed while a
+        node CLI was waiting streamed into that terminal."""
+        scoped = getattr(self, "_session_callbacks", {}).get(self._session_key(platform, chat_id))
+        if scoped is not None:
+            return scoped.get("stream"), scoped.get("tool"), scoped.get("tool_detail")
+        if platform == "cli":
+            return (getattr(self, "_stream_callbacks", None), getattr(self, "_tool_callback", None),
+                    getattr(self, "_tool_detail_callback", None))
+        return None, None, None
 
     def _session_key(self, platform: str, chat_id: str) -> str:
         return f"{platform}:{chat_id}"
@@ -4732,7 +4761,8 @@ class ConversationManager:
                 logger.info(f"Node model override for {chat_id}: {node_override} (ctx={_ctx}, cpt={_cpt_node})")
 
         # Apply streaming callbacks (CLI only — None for Telegram/WA)
-        conv.stream_callbacks = self._stream_callbacks
+        (conv.stream_callbacks, conv.tool_callback,
+         conv.tool_detail_callback) = self._callbacks_for(platform, chat_id)
 
         # Embedding gate (syne.embed_health): while the embedding service is
         # down no turn is processed, for every sender on every channel. DMs

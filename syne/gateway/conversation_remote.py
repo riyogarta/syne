@@ -10,15 +10,19 @@ This module does NOT modify conversation.py. Instead, it:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import logging
+import os
 from typing import TYPE_CHECKING, Optional
 
 from ..db.models import create_user, get_user
 from .auth import get_node
 from ..communication.inbound import InboundContext
+from ..communication.outbound import extract_all_media
 from ..llm.provider import StreamCallbacks
-from .protocol import NODE_TOOLS, ResponseChunkMsg, StatusMsg, ThinkingChunkMsg, ToolActivityMsg
+from .protocol import (NODE_TOOLS, FileMsg, ResponseChunkMsg, StatusMsg, ThinkingChunkMsg,
+                       ToolActivityMsg)
 
 if TYPE_CHECKING:
     from ..agent import SyneAgent
@@ -42,6 +46,39 @@ def _make_chat_id(node_id: str, cwd: str, host: str = "") -> str:
     key = f"{host}\n{cwd}" if host else cwd
     cwd_hash = hashlib.sha256(key.encode()).hexdigest()[:8]
     return f"node:{node_id}:{cwd_hash}"
+
+
+# Largest file sent to a node (v1.24.68): its base64 must fit the node's
+# WS_MAX_SIZE (20 MB + 256 KB).
+SEND_FILE_MAX = 15 * 1024 * 1024
+
+
+async def send_file_to_node(node, path: str, workspace: str) -> bool:
+    """Send one file of this turn to the node (v1.24.68). Only files inside
+    the server workspace go; anything else is refused."""
+    name = os.path.basename(path) or "file"
+    root = os.path.realpath(workspace) if workspace else ""
+    real = os.path.realpath(path)
+    if not root or not real.startswith(root + os.sep):
+        logger.warning(f"Not sending {path} to node {node.node_id}: outside the workspace")
+        return False
+    try:
+        size = os.path.getsize(real)
+        if size > SEND_FILE_MAX:
+            await node.send(ResponseChunkMsg(
+                text=f"\n\n[File {name} not sent: {size / 1048576:.1f} MB, "
+                     f"limit {SEND_FILE_MAX // 1048576} MB]"))
+            return False
+        with open(real, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        logger.warning(f"Reading {path} for node {node.node_id} failed: {e}")
+        await node.send(ResponseChunkMsg(text=f"\n\n[File {name} not sent: {e}]"))
+        return False
+    await node.send(FileMsg(name=name, size=len(data),
+                            data=base64.b64encode(data).decode("ascii")))
+    logger.info(f"Sent file to node {node.node_id}: {real} ({len(data)} bytes)")
+    return True
 
 
 async def _get_node_user(node_id: str, display_name: str) -> dict:
@@ -140,14 +177,10 @@ async def handle_remote_message(
 
     stream_cbs = StreamCallbacks(on_text=_on_text, on_thinking=_on_thinking)
 
-    # Save previous callbacks so we can restore them after (manager is shared)
-    prev_stream = agent.conversations._stream_callbacks
-    prev_tool_detail = agent.conversations._tool_detail_callback
-    prev_tool = agent.conversations._tool_callback
-
-    agent.conversations.set_stream_callbacks(stream_cbs)
-    agent.conversations.set_tool_detail_callback(_on_tool_detail)
-    agent.conversations.set_tool_callback(_on_tool_start)
+    # Only this chat's turns stream to the node (v1.24.68). The manager-wide
+    # slots used before reached every chat handled meanwhile.
+    agent.conversations.set_session_callbacks(
+        "node", chat_id, stream=stream_cbs, tool=_on_tool_start, tool_detail=_on_tool_detail)
 
     try:
         response = await agent.conversations.handle_message(
@@ -164,16 +197,18 @@ async def handle_remote_message(
         )
         # The first draft was streamed via callbacks. When the checks
         # rewrote or tagged it, send the reply that was actually kept.
+        # The turn's files (MEDIA: trailers) never stream: send them to the
+        # node, which saves them in its folder (v1.24.68).
+        text, media = extract_all_media(response or "")
         conv = agent.conversations._active.get(f"node:{chat_id}")
-        if response and getattr(conv, "_last_reply_revised", False):
+        if text and getattr(conv, "_last_reply_revised", False):
             await node.send(ResponseChunkMsg(
-                text=f"\n\n[Revised reply (after checks)]\n{response}"))
+                text=f"\n\n[Revised reply (after checks)]\n{text}"))
+        for path in media:
+            await send_file_to_node(node, path, getattr(agent, "workspace", ""))
         return None
     finally:
-        # Restore previous callbacks and clean up node connection
-        agent.conversations.set_stream_callbacks(prev_stream)
-        agent.conversations.set_tool_detail_callback(prev_tool_detail)
-        agent.conversations.set_tool_callback(prev_tool)
+        agent.conversations.clear_session_callbacks("node", chat_id)
         agent.conversations._node_connections.pop(chat_id, None)
 
 
@@ -221,13 +256,7 @@ async def handle_remote_message_for_telegram(
     agent.conversations._node_connections[chat_id] = node
 
     # No streaming callbacks needed — Telegram sends the full response at once
-    prev_stream = agent.conversations._stream_callbacks
-    prev_tool_detail = agent.conversations._tool_detail_callback
-    prev_tool = agent.conversations._tool_callback
-
-    agent.conversations.set_stream_callbacks(None)
-    agent.conversations.set_tool_detail_callback(None)
-    agent.conversations.set_tool_callback(None)
+    # (nothing registered for this chat: no streaming, v1.24.68)
 
     try:
         response = await agent.conversations.handle_message(
@@ -243,7 +272,4 @@ async def handle_remote_message_for_telegram(
         )
         return response
     finally:
-        agent.conversations.set_stream_callbacks(prev_stream)
-        agent.conversations.set_tool_detail_callback(prev_tool_detail)
-        agent.conversations.set_tool_callback(prev_tool)
         agent.conversations._node_connections.pop(chat_id, None)

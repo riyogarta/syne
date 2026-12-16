@@ -118,6 +118,17 @@ class StatusMsg:
 
 
 @dataclass
+class FileMsg:
+    """A file for the user (v1.24.68): a tool's output (MEDIA:) sent to the
+    node, which saves it in the folder the CLI runs in. data is base64.
+    An older node ignores the type."""
+    name: str
+    size: int = 0
+    data: str = ""
+    type: str = field(default="file", init=False)
+
+
+@dataclass
 class MetaMsg:
     """Server metadata sent on connection (agent name, model, etc.)."""
     agent_name: str = ""

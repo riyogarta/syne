@@ -2605,6 +2605,15 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             node_client._on_thinking = _remote_on_thinking
             node_client._on_tool_activity = _remote_on_tool_activity
             node_client._on_status = _remote_on_status
+
+            def _remote_on_file(path: str, name: str, error: str):
+                _remote_on_status("")
+                if path:
+                    _write(f"\n  \U0001f4ce Saved: {path}\n")
+                else:
+                    _write(f"\n  \U0001f4ce {name} not saved: {error}\n")
+
+            node_client._on_file = _remote_on_file
             node_client._on_tool_request = execute_tool
         else:
             cwd = agent._cli_cwd or os.getcwd()
