@@ -127,6 +127,11 @@ class Ability(ABC):
         os.makedirs(base, exist_ok=True)
         return base
 
+    def node_temp_dir(self, prefix: str) -> str:
+        """A scratch folder on the user's machine (v1.24.72), kept while the
+        CLI runs and removed when it closes (see _node_session_tmp)."""
+        return _node_session_tmp(prefix)
+
     def read_local_file(self, path: str, max_bytes: int = 50 * 1024 * 1024) -> bytes:
         """Bytes of a file on the user's machine (v1.24.70). Only on the node
         (node_dir set): on the server a path would reach the server's disk."""
@@ -332,3 +337,60 @@ class Ability(ABC):
             if key not in config or not config[key]:
                 return False, f"Missing required config: {key}"
         return True, ""
+
+
+# ── v1.24.72: scratch files of a node CLI session ──
+# ~/.syne/tmp/cli_<pid>/ holds what an ability keeps for later in the session
+# (PDF page images). It goes when the CLI exits; folders of a CLI that died
+# without exiting are swept the next time one is made.
+_NODE_TMP_ROOT = os.path.expanduser("~/.syne/tmp")
+_node_tmp_session = ""
+
+
+def _cleanup_node_tmp() -> None:
+    import shutil
+    if _node_tmp_session:
+        shutil.rmtree(_node_tmp_session, ignore_errors=True)
+
+
+def _sweep_stale_node_tmp() -> None:
+    import shutil
+    import time as _time
+    try:
+        names = os.listdir(_NODE_TMP_ROOT)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(_NODE_TMP_ROOT, name)
+        if not (name.startswith("cli_") and os.path.isdir(path)):
+            continue
+        stale = False
+        if os.name == "posix":
+            try:
+                os.kill(int(name[4:]), 0)
+            except ProcessLookupError:
+                stale = True
+            except (ValueError, OSError):
+                pass
+        else:  # no safe process check here (os.kill would end the process)
+            try:
+                stale = _time.time() - os.path.getmtime(path) > 86400
+            except OSError:
+                pass
+        if stale:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def _node_session_tmp(prefix: str) -> str:
+    global _node_tmp_session
+    import uuid
+    if not _node_tmp_session:
+        import atexit
+        os.makedirs(_NODE_TMP_ROOT, exist_ok=True)
+        _sweep_stale_node_tmp()
+        _node_tmp_session = os.path.join(_NODE_TMP_ROOT, f"cli_{os.getpid()}")
+        atexit.register(_cleanup_node_tmp)
+    safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in str(prefix))[:60] or "tmp"
+    path = os.path.join(_node_tmp_session, f"{safe}_{uuid.uuid4().hex[:8]}")
+    os.makedirs(path, exist_ok=True)
+    return path

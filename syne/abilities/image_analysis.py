@@ -509,7 +509,8 @@ class ImageAnalysisAbility(Ability):
                         "image_path": {
                             "type": "string",
                             "description": (
-                                "A PDF page image saved by the pdf ability "
+                                "A PDF page image saved by the pdf ability (in a node CLI "
+                                "session: any image file on the user's machine) "
                                 "(workspace/temp/pdfpages_*/page<N>.png); other paths are refused"
                             ),
                         },

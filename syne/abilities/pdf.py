@@ -1410,10 +1410,10 @@ class PdfAbility(Ability):
                 # rendered pages stay on disk so a page can be re-read closer.
                 image_dir = ""
                 try:
-                    if self.node_dir:  # v1.24.70: no page images kept on a node
-                        raise OSError("node")
                     stem = _safe_filename(os.path.splitext(filename)[0]) or "pdf"
-                    image_dir = os.path.join(
+                    # v1.24.72: on a node they stay on the user's machine
+                    # until the CLI closes
+                    image_dir = self.node_temp_dir(f"pdfpages_{stem}") if self.node_dir else os.path.join(
                         _get_workspace_root(), "temp",
                         # v1.23.93: the session is in the name, so only that
                         # session (or the owner) can read the pages back.
