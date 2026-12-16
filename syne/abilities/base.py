@@ -123,6 +123,24 @@ class Ability(ABC):
         os.makedirs(base, exist_ok=True)
         return base
 
+    def read_local_file(self, path: str, max_bytes: int = 50 * 1024 * 1024) -> bytes:
+        """Bytes of a file on the user's machine (v1.24.70). Only on the node
+        (node_dir set): on the server a path would reach the server's disk."""
+        if not self.node_dir:
+            raise ValueError("'path' works only in a node CLI session (the file is on the user's machine)")
+        p = os.path.expanduser(str(path or "").strip())
+        if not p:
+            raise ValueError("path is empty")
+        if not os.path.isabs(p):
+            p = os.path.join(self.node_dir, p)
+        if not os.path.isfile(p):
+            raise ValueError(f"File not found: {p}")
+        size = os.path.getsize(p)
+        if size > max_bytes:
+            raise ValueError(f"{p} is {size / 1048576:.1f} MB, at most {max_bytes // 1048576} MB")
+        with open(p, "rb") as f:
+            return f.read()
+
     @staticmethod
     def get_uploads_dir() -> str:
         """Return the uploads directory (files received from users).

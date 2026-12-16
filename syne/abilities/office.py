@@ -326,6 +326,11 @@ class OfficeAbility(Ability):
                             "type": "string",
                             "description": "For read_* actions: base64-encoded file bytes.",
                         },
+                        "path": {
+                            "type": "string",
+                            "description": ("For read_* actions in a node CLI session, instead of "
+                                            "file_base64: path of the file on the user's machine."),
+                        },
                     },
                     "required": ["action"],
                 },
@@ -429,10 +434,13 @@ class OfficeAbility(Ability):
 
             if action in ("read_docx", "read_xlsx", "read_pptx"):
                 b64 = params.get("file_base64") or ""
-                if not b64:
-                    raise ValueError("file_base64 is required")
                 import base64 as _b64
-                content = _b64.b64decode(b64)
+                if b64:
+                    content = _b64.b64decode(b64)
+                elif params.get("path"):  # v1.24.70: a file on the user's machine
+                    content = self.read_local_file(params["path"])
+                else:
+                    raise ValueError("file_base64 or path is required")
                 if action == "read_docx":
                     text, meta = _read_docx_bytes(content)
                 elif action == "read_xlsx":

@@ -1242,6 +1242,7 @@ class PdfAbility(Ability):
                     },
                     "url": {"type": "string"},
                     "pdf_base64": {"type": "string", "description": "Base64-encoded PDF (for read_from_base64)"},
+                    "path": {"type": "string", "description": "read_from_base64 in a node CLI session, instead of pdf_base64: path of the PDF on the user's machine"},
                     "prompt": {"type": "string", "description": "For read_from_base64: what to look for; scanned pages are transcribed with this in focus"},
                     "out_name": {"type": "string"},
                     "timeout_s": {"type": "integer", "default": 20},
@@ -1381,8 +1382,12 @@ class PdfAbility(Ability):
 
             if action == "read_from_base64":
                 pdf_b64 = params.get("pdf_base64") or ""
+                if not pdf_b64 and params.get("path"):  # v1.24.70: file on the user's machine
+                    import base64 as _b64p
+                    pdf_b64 = _b64p.b64encode(self.read_local_file(params["path"])).decode("ascii")
+                    params = {**params, "filename": params.get("filename") or os.path.basename(params["path"])}
                 if not pdf_b64:
-                    raise ValueError("pdf_base64 is required")
+                    raise ValueError("pdf_base64 or path is required")
                 cfg = context.get("config")
                 if cfg is None:
                     cfg = await self._load_config_from_db()
@@ -1405,6 +1410,8 @@ class PdfAbility(Ability):
                 # rendered pages stay on disk so a page can be re-read closer.
                 image_dir = ""
                 try:
+                    if self.node_dir:  # v1.24.70: no page images kept on a node
+                        raise OSError("node")
                     stem = _safe_filename(os.path.splitext(filename)[0]) or "pdf"
                     image_dir = os.path.join(
                         _get_workspace_root(), "temp",

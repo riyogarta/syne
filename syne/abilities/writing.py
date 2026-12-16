@@ -365,12 +365,15 @@ class WritingAbility(Ability):
         name = normalize_name(params.get("guide"))
         if not name:
             return {"success": False, "error": "guide (name) is required."}
-        path = params.get("file_path") or await self._latest_upload(context.get("session_id"))
-        real = resolve_upload(path, self.get_uploads_dir()) if path else None
-        if not real:
-            return {"success": False,
-                    "error": "No uploaded .md/.txt guide file found. Ask the owner to upload it in this chat."}
-        content = read_text_file(real)
+        if params.get("_node_text") is not None:  # v1.24.70: file from the user's machine
+            content = str(params["_node_text"]).strip()
+        else:
+            path = params.get("file_path") or await self._latest_upload(context.get("session_id"))
+            real = resolve_upload(path, self.get_uploads_dir()) if path else None
+            if not real:
+                return {"success": False,
+                        "error": "No uploaded .md/.txt guide file found. Ask the owner to upload it in this chat."}
+            content = read_text_file(real)
         if not content:
             return {"success": False, "error": "The guide file is empty."}
         from ..db.connection import get_connection
@@ -432,6 +435,8 @@ class WritingAbility(Ability):
     async def _material(self, params: dict, context: dict) -> str:
         """The user's draft: an uploaded .md/.txt (file_path) or the text of
         a user message (message_offset), plus a .md/.txt attached to it."""
+        if params.get("_node_text") is not None:  # v1.24.70: file from the user's machine
+            return str(params["_node_text"]).strip()
         uploads = self.get_uploads_dir()
         fp = params.get("file_path")
         if fp:

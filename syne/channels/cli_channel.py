@@ -2044,29 +2044,19 @@ def _file_attachments(text: str, cwd: str, max_file: int = 0) -> tuple[str, list
     return "".join(blocks), notes, files
 
 
-async def _local_documents(files: list[dict]) -> str:
-    """v1.24.69: abilities run on this machine, so a PDF/Office file is not
-    sent. Its text is read here (pdf / office ability) and goes as a block
-    with its full path, which tools such as idealis are called with."""
-    from ..abilities.office import OfficeAbility
-    from ..abilities.pdf import PdfAbility
+def _document_paths(files: list[dict]) -> str:
+    """v1.24.70: abilities run on this machine, so a PDF/Office file is not
+    sent and not read here: only its location goes. The model reads it when
+    needed with office/pdf (path=...) or hands the path to a tool (idealis)."""
     blocks = []
     for f in files:
         if f.get("kind") != "document":
             continue
-        data = {"path": f.get("path", ""), "filename": f.get("name", ""), "mime_type": f.get("mime", "")}
-        text = ""
-        for cls in (PdfAbility, OfficeAbility):
-            try:
-                text = await cls().pre_process("document", data, "", None) or ""
-            except Exception as e:
-                text = f"(the text could not be read here: {type(e).__name__}: {e})"
-            if text:
-                break
-        text = text or "(no text could be read here)"
-        if len(text) > _FILE_MAX:
-            text = text[:_FILE_MAX] + "\n… (rest of the text not attached)"
-        blocks.append(f'\n\n<syne-file path="{_attr(f.get("path", ""))}">\n{text}\n</syne-file>')
+        blocks.append(
+            f'\n\n<syne-file path="{_attr(f.get("path", ""))}" location="user-machine">'
+            "This file is on the user's machine; its content was not sent. Read it with "
+            "office (read_docx/read_xlsx/read_pptx, path=...) or pdf (read_from_base64, "
+            "path=...), or pass this path to a tool such as idealis.</syne-file>")
     return "".join(blocks)
 
 
@@ -2962,8 +2952,8 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     # first (v1.24.49). The screen shows what was attached.
                     attached, notes, files = _file_attachments(user_input, cwd, node_client.max_file_size)
                     if node_client.server_meta.get("abilities_on_node"):
-                        # v1.24.69: the document stays here, only its text goes
-                        attached += await _local_documents(files)
+                        # v1.24.70: the document stays here, only its location goes
+                        attached += _document_paths(files)
                         files = [f for f in files if f.get("kind") != "document"]
                     if notes:
                         # Right under the message (v1.24.52): the echo left

@@ -2774,6 +2774,55 @@ class Conversation:
             text += f"\n[File saved on the user's machine: {out['media']}]"
         return ToolResult(text, ok=True)
 
+    async def _execute_ability_relayed(self, node_conn, name: str, params: dict, context: dict):
+        """A server-only ability (server models, keys, database) for a node CLI
+        session (v1.24.70). A file it reads (image_path, writing file_path) is
+        fetched from the node and only passed on in memory; a file it makes is
+        sent to the node's folder at once and removed here."""
+        import base64 as _b64
+        import mimetypes as _mt
+        import os as _os
+        params = dict(params)
+        cwd = getattr(node_conn, "cwd", "") or ""
+
+        async def _fetch(path: str) -> bytes:
+            p = str(path).strip()
+            if cwd and not (p.startswith("/") or p.startswith("~")):
+                p = _os.path.join(cwd, p)
+            r = await node_conn.request_tool("file_fetch", {"path": p}, timeout=120)
+            if not r.get("success"):
+                raise ValueError(str(r.get("result", "")))
+            return _b64.b64decode(str(r.get("result", "")))
+
+        try:
+            if params.get("image_path") and not params.get("image_base64"):
+                data = await _fetch(params.pop("image_path"))
+                params["image_base64"] = _b64.b64encode(data).decode("ascii")
+                params["mime_type"] = _mt.guess_type(str(params.get("image_url") or "x.png"))[0] or "image/png"
+            if name == "writing" and params.get("file_path"):
+                params["_node_text"] = (await _fetch(params.pop("file_path"))).decode("utf-8", "replace")
+        except (asyncio.TimeoutError, ConnectionError, ValueError) as e:
+            return ToolResult(f"Error: the file could not be read from the user's machine: {e}",
+                              ok=False, error_type="node_error")
+        result = await self.abilities.execute(name, params, context)
+        if not result.get("success"):
+            return ToolResult(f"Error: {result.get('error', 'Unknown error')}", ok=False, error_type="unknown")
+        out = result.get("result", "")
+        text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
+        media = result.get("media")
+        if media:
+            from .abilities.base import _get_workspace_root
+            from .gateway.conversation_remote import send_file_to_node
+            sent = await send_file_to_node(node_conn, media, _get_workspace_root())
+            try:
+                _os.remove(media)
+            except OSError as e:
+                logger.warning(f"Removing {media} after sending it failed: {e}")
+            name_ = _os.path.basename(media)
+            text += (f"\n[File saved on the user's machine, in the CLI folder: {name_}]" if sent
+                     else f"\n[File {name_} could not be sent to the user's machine]")
+        return ToolResult(text, ok=True)
+
     async def _gate_shell_for_node(self, command: str, tool_name: str):
         """Run shell_guard against a command about to be forwarded to a node.
 
@@ -3729,9 +3778,12 @@ class Conversation:
                     # user's machine; checks and consent stay here.
                     _node = self._get_node_connection()
                     _reg = self.abilities.get(t_name)
-                    if (_node and getattr(_node, "can_run_abilities", False) and _reg
-                            and not getattr(_reg.instance, "server_only", False)):
-                        return await self._execute_ability_on_node(_node, t_name, t_args, ability_context)
+                    if _node and getattr(_node, "can_run_abilities", False) and _reg:
+                        if not getattr(_reg.instance, "server_only", False):
+                            return await self._execute_ability_on_node(_node, t_name, t_args, ability_context)
+                        # v1.24.70: needs the server's models/keys: runs here,
+                        # files come from and go to the node, none is kept
+                        return await self._execute_ability_relayed(_node, t_name, t_args, ability_context)
                     ability_result = await self.abilities.execute(t_name, t_args, ability_context)
                     if ability_result.get("success"):
                         content = ability_result.get("result", "")

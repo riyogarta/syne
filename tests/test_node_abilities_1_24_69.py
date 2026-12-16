@@ -90,18 +90,33 @@ def test_server_only_abilities():
     assert not OfficeAbility.server_only and not PdfAbility.server_only
 
 
-def test_document_stays_on_the_machine(tmp_path):
-    docx = pytest.importorskip("docx")
+def test_document_sends_only_its_location(tmp_path):
+    from syne.channels.cli_channel import _document_paths
     path = tmp_path / "naskah_x.docx"
+    files = [{"name": "naskah_x.docx", "kind": "document", "path": str(path)}]
+    block = _document_paths(files)
+    assert f'path="{path}"' in block and "content was not sent" in block
+
+
+def test_office_reads_a_path_only_on_the_node(tmp_path):
+    docx = pytest.importorskip("docx")
+    path = tmp_path / "n.docx"
     d = docx.Document()
     d.add_paragraph("Isi naskah percobaan")
     d.save(str(path))
-    from syne.channels.cli_channel import _local_documents
-    files = [{"name": "naskah_x.docx", "kind": "document", "path": str(path),
-              "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}]
-    block = asyncio.run(_local_documents(files))
-    assert f'<syne-file path="{path}">' in block
-    assert "Isi naskah percobaan" in block
+    from syne.abilities.office import OfficeAbility
+    o = OfficeAbility()
+    out = asyncio.run(o.execute({"action": "read_docx", "path": str(path)}, {}))
+    assert not out["success"]                      # server: refused
+    o.node_dir = str(tmp_path)
+    out = asyncio.run(o.execute({"action": "read_docx", "path": "n.docx"}, {}))
+    assert out["success"] and "Isi naskah percobaan" in json.dumps(out["result"])
+
+
+def test_writing_takes_node_text():
+    from syne.abilities.writing import WritingAbility
+    w = WritingAbility()
+    assert asyncio.run(w._material({"_node_text": " draf "}, {})) == "draf"
 
 
 def test_registry_check_stops_unknown():
