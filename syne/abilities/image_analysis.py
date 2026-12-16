@@ -22,6 +22,7 @@ class ImageAnalysisAbility(Ability):
     """Analyze images using whatever vision provider the owner configured."""
 
     name = "image_analysis"
+    server_only = True  # server models/keys (v1.24.69)
     description = "Analyze and describe images using AI vision"
     version = "2.0"
     # 0o444 — everyone may invoke; r-only (image → text), no side effect.

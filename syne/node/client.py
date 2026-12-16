@@ -59,6 +59,7 @@ def _connect_payload(token: str) -> str:
         "host": platform.node(),
         "cwd": os.getcwd(),
         "protocol_version": PROTOCOL_VERSION,
+        "can_run_abilities": True,  # v1.24.69
     })
 
 

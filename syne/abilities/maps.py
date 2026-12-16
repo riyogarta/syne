@@ -215,6 +215,7 @@ class MapsAbility(Ability):
     """Search for places, get directions, and geocode addresses using Google Maps."""
 
     name = "maps"
+    server_only = True  # server models/keys (v1.24.69)
     description = "Search for nearby places (restaurants, cafes, etc.), get driving/motorbike/walking/transit directions between locations, convert addresses to coordinates or vice versa, and find a destination's drop-off points and nearby landmarks"
     version = "3.0"
     # 0o444 — everyone may invoke; r-only (geocode/search). Was 0o555 which

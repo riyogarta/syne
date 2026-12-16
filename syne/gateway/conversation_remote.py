@@ -205,7 +205,13 @@ async def handle_remote_message(
             await node.send(ResponseChunkMsg(
                 text=f"\n\n[Revised reply (after checks)]\n{text}"))
         for path in media:
-            await send_file_to_node(node, path, getattr(agent, "workspace", ""))
+            sent = await send_file_to_node(node, path, getattr(agent, "workspace", ""))
+            # v1.24.69: the user's copy is on the node; none stays here
+            if sent and getattr(node, "can_run_abilities", False):
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    logger.warning(f"Removing {path} after sending it failed: {e}")
         return None
     finally:
         agent.conversations.clear_session_callbacks("node", chat_id)

@@ -64,6 +64,7 @@ class NodeConnection:
     platform: str = "linux"
     cwd: str = ""
     host: str = ""  # machine hostname (several machines may share a node token)
+    can_run_abilities: bool = False  # the node runs abilities itself (v1.24.69)
     connected_at: float = field(default_factory=lambda: __import__("time").time())
     ip: str = ""  # where the machine connects from (shown in /nodes)
     # Short id of this connection (v1.24.34): tells two machines with the
@@ -340,6 +341,7 @@ class Gateway:
                 reasoning_visible=reasoning_visible,
                 version=__import__("syne").__version__,
                 max_file_size=MAX_FILE_BYTES,
+                abilities_on_node=True,
             ))
         except Exception as e:
             logger.warning(f"Failed to send meta to {node.node_id}: {e}")
@@ -397,6 +399,7 @@ class Gateway:
                 cwd=msg.get("cwd", ""),
                 host=msg.get("host", ""),
                 ip=self._peer_ip(ws),
+                can_run_abilities=bool(msg.get("can_run_abilities")),
             )
             self._conns.setdefault(node_id, []).append(node)
             logger.info(f"Node connected: {node_id} ({node.display_name}) host={node.host or '?'}")
@@ -496,7 +499,9 @@ class Gateway:
                 notes.append(f"[Attachment missing: {name} did not arrive]")
                 continue
             saved = ""
-            if uploads_dir:
+            # v1.24.69: a node that runs abilities keeps its files; an image
+            # only passes through to the model and is not saved here.
+            if uploads_dir and not (kind == "image" and node.can_run_abilities):
                 try:
                     os.makedirs(uploads_dir, exist_ok=True)
                     safe = name.replace("/", "_").replace("..", "_")

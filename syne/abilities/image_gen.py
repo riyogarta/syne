@@ -132,6 +132,7 @@ class ImageGenAbility(Ability):
     """Generate images from text prompts using configurable providers."""
 
     name = "image_gen"
+    server_only = True  # server models/keys (v1.24.69)
     description = "Generate images from text descriptions using AI"
     version = "2.2"
     # 0o440: owner + family may use it; public may not (paid API).

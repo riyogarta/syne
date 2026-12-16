@@ -91,6 +91,15 @@ class Ability(ABC):
     # v1.24.03: seconds the registry waits for execute(). None = registry
     # default (EXECUTE_TIMEOUT, 120s). Override for slow abilities.
     execute_timeout: Optional[float] = None
+
+    # v1.24.69: in a node CLI session every ability runs on the user's
+    # machine (syne/node/abilities.py). True keeps it on the server: it
+    # works on the server's own devices or connections (TV, WhatsApp), or
+    # still needs the server's models, keys or database.
+    server_only: bool = False
+    # Set on the node: the folder the CLI runs in. get_output_dir() returns
+    # it, so output files land next to the user's files.
+    node_dir: str = ""
     
     def get_output_dir(self, session_id: Optional[str] = None) -> str:
         """Return the output directory for this ability.
@@ -106,6 +115,8 @@ class Ability(ABC):
         Returns:
             Absolute path to the output directory
         """
+        if self.node_dir:
+            return self.node_dir
         base = os.path.join(_get_workspace_root(), "outputs")
         if session_id:
             base = os.path.join(base, f"session_{session_id}")

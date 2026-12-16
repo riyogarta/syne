@@ -2725,6 +2725,55 @@ class Conversation:
                 ok=False, error_type="disconnected",
             )
 
+    async def _execute_ability_on_node(self, node_conn, name: str, params: dict, context: dict):
+        """Run an ability on the node of this CLI session (v1.24.69).
+        Permission, consent and config are checked here first. A custom
+        ability's code goes with the call (it is not in the Syne package on
+        the node). Its files are read and written in the folder the CLI
+        runs in; nothing comes back but the result text."""
+        import inspect as _inspect
+        from .abilities.registry import ability_timeout
+        stop = await self.abilities.check(name, params, context)
+        if stop is not None:
+            if stop.get("success"):
+                return ToolResult(str(stop.get("result", "")), ok=True)
+            return ToolResult(f"Error: {stop.get('error', 'Unknown error')}", ok=False, error_type="unknown")
+        reg = self.abilities.get(name)
+        timeout = ability_timeout(reg.instance)
+        args = {
+            "name": name, "params": params, "config": reg.config or {},
+            "context": {k: context.get(k) for k in ("user_id", "session_id", "access_level")},
+            "cwd": getattr(node_conn, "cwd", "") or "", "timeout": timeout,
+        }
+        if reg.source != "bundled":
+            try:
+                with open(_inspect.getsourcefile(type(reg.instance)), encoding="utf-8") as f:
+                    source = f.read()
+            except (OSError, TypeError) as e:
+                return ToolResult(f"Error: the code of ability '{name}' cannot be read: {e}",
+                                  ok=False, error_type="unknown")
+            args["source"] = source
+            args["source_hash"] = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        try:
+            res = await node_conn.request_tool("ability", args, timeout=timeout + 30)
+        except asyncio.TimeoutError:
+            return ToolResult(f"Error: ability '{name}' timed out on the node", ok=False, error_type="timeout")
+        except ConnectionError:
+            return ToolResult(f"Error: the node disconnected while running '{name}'",
+                              ok=False, error_type="disconnected")
+        raw = str(res.get("result", ""))
+        try:
+            out = json.loads(raw)
+        except ValueError:
+            return ToolResult(f"Error (node): {raw}", ok=False, error_type="node_error")
+        if not out.get("success"):
+            return ToolResult(f"Error (node): {out.get('error') or 'Unknown error'}",
+                              ok=False, error_type="node_error")
+        text = str(out.get("result", ""))
+        if out.get("media"):
+            text += f"\n[File saved on the user's machine: {out['media']}]"
+        return ToolResult(text, ok=True)
+
     async def _gate_shell_for_node(self, command: str, tool_name: str):
         """Run shell_guard against a command about to be forwarded to a node.
 
@@ -3587,6 +3636,22 @@ class Conversation:
                     # uploaded a file in this turn. LLM can call with just
                     # content+category; we fill file_base64/filename/mime_type
                     # from the message metadata.
+                    if t_name == "memory_store_file" and t_args.get("file_path") and not t_args.get("file_base64"):
+                        # v1.24.69: in a node CLI session the file is on the
+                        # user's machine; the node sends it to be stored.
+                        _fnode = self._get_node_connection()
+                        if _fnode and getattr(_fnode, "can_run_abilities", False):
+                            try:
+                                _fr = await _fnode.request_tool("file_fetch", {"path": t_args["file_path"]}, timeout=120)
+                            except (asyncio.TimeoutError, ConnectionError) as e:
+                                return ToolResult(f"Error: the file could not be fetched from the node: {e or type(e).__name__}",
+                                                  ok=False, error_type="node_error")
+                            if not _fr.get("success"):
+                                return ToolResult(f"Error (node): {_fr.get('result', '')}", ok=False, error_type="node_error")
+                            import os as _os
+                            t_args.setdefault("filename", _os.path.basename(t_args["file_path"]))
+                            t_args["file_base64"] = str(_fr.get("result", ""))
+                            t_args.pop("file_path", None)
                     if t_name == "memory_store_file":
                         meta = self._message_metadata or {}
                         if not t_args.get("file_base64") and not t_args.get("file_path"):
@@ -3660,6 +3725,13 @@ class Conversation:
                     # gate for any destructive action later in this turn.
                     if t_name in _UNTRUSTED_TOOLS:
                         self._turn_untrusted = True
+                    # v1.24.69: a node CLI session runs the ability on the
+                    # user's machine; checks and consent stay here.
+                    _node = self._get_node_connection()
+                    _reg = self.abilities.get(t_name)
+                    if (_node and getattr(_node, "can_run_abilities", False) and _reg
+                            and not getattr(_reg.instance, "server_only", False)):
+                        return await self._execute_ability_on_node(_node, t_name, t_args, ability_context)
                     ability_result = await self.abilities.execute(t_name, t_args, ability_context)
                     if ability_result.get("success"):
                         content = ability_result.get("result", "")

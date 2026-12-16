@@ -158,22 +158,11 @@ class AbilityRegistry:
                 logger.error(f"Failed to get schema for {ability.name}: {e}")
         return schemas
 
-    async def execute(
-        self,
-        name: str,
-        params: dict,
-        context: dict,
-    ) -> dict:
-        """Execute an ability by name.
-
-        Args:
-            name: Ability name
-            params: Parameters from LLM function call
-            context: Execution context (user_id, session_id, access_level, etc.)
-
-        Returns:
-            Execution result dict with success, result, error, media keys
-        """
+    async def check(self, name: str, params: dict, context: dict) -> Optional[dict]:
+        """What execute() checks before running an ability (v1.24.69):
+        found, enabled, permission, consent, config. None = it may run;
+        otherwise the result to give back. A node CLI session runs these on
+        the server, then the ability itself on the node."""
         ability = self.get(name)
         if not ability:
             return {"success": False, "error": f"Ability '{name}' not found."}
@@ -215,6 +204,34 @@ class AbilityRegistry:
             # the message rather than triggering an error/retry loop.
             return {"success": True, "result": gate_prompt or ""}
 
+        # Validate config
+        is_valid, error = await ability.instance.validate_config(ability.config)
+        if not is_valid:
+            return {"success": False, "error": error}
+
+        return None
+
+    async def execute(
+        self,
+        name: str,
+        params: dict,
+        context: dict,
+    ) -> dict:
+        """Execute an ability by name.
+
+        Args:
+            name: Ability name
+            params: Parameters from LLM function call
+            context: Execution context (user_id, session_id, access_level, etc.)
+
+        Returns:
+            Execution result dict with success, result, error, media keys
+        """
+        stop = await self.check(name, params, context)
+        if stop is not None:
+            return stop
+        ability = self.get(name)
+
         # Lazy dependency install — runs once per process per ability.
         # Bundled abilities are enabled-by-default in DB so enable() is
         # never called for them; this ensures deps are installed on first use.
@@ -231,11 +248,6 @@ class AbilityRegistry:
             except Exception as e:
                 logger.exception(f"ensure_dependencies() crashed for '{name}'")
                 return {"success": False, "error": f"Dependency check error: {e}"}
-
-        # Validate config
-        is_valid, error = await ability.instance.validate_config(ability.config)
-        if not is_valid:
-            return {"success": False, "error": error}
 
         # Add config to context for ability use
         exec_context = {**context, "config": ability.config}

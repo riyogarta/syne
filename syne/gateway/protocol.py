@@ -138,6 +138,7 @@ class MetaMsg:
     reasoning_visible: bool = False
     version: str = ""  # server's Syne version (v1.24.42; shown in the CLI header)
     max_file_size: int = 0  # >0: the server takes file attachments up to this size (v1.24.49)
+    abilities_on_node: bool = False  # abilities run on the node: documents stay there (v1.24.69)
     type: str = field(default="meta", init=False)
 
 

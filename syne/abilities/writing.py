@@ -189,6 +189,7 @@ class WritingAbility(Ability):
     """Write or edit text with a guide from the database and its own model."""
 
     name = "writing"
+    server_only = True  # server models/keys (v1.24.69)
     description = "Write or edit text (news, novel, thesis, ...) by a stored writing guide"
     version = "1.0"
     permission = 0o640

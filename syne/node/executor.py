@@ -59,6 +59,11 @@ async def execute_tool(request_id: str, tool_name: str, args: dict) -> tuple[str
             return await _file_write(args)
         elif tool_name == "read_source":
             return await _read_source(args)
+        elif tool_name == "file_fetch":  # v1.24.69
+            return await _file_fetch(args)
+        elif tool_name == "ability":  # v1.24.69
+            from .abilities import run_ability
+            return await run_ability(args)
         else:
             return f"Unknown node tool: {tool_name}", False
     except Exception as e:
@@ -129,6 +134,23 @@ async def _file_read(args: dict) -> tuple[str, bool]:
         return content, True
     except Exception as e:
         return f"Error reading {path}: {e}", False
+
+
+# base64 of a fetched file must fit one WebSocket message (WS_MAX_SIZE)
+FETCH_MAX = 15 * 1024 * 1024
+
+
+async def _file_fetch(args: dict) -> tuple[str, bool]:
+    """A file of this machine as base64 (v1.24.69), for memory_store_file."""
+    import base64
+    path = os.path.abspath(os.path.expanduser(args.get("path", "")))
+    if not os.path.isfile(path):
+        return f"Error: File not found: {path}", False
+    size = os.path.getsize(path)
+    if size > FETCH_MAX:
+        return f"Error: {path} is {size / 1048576:.1f} MB, at most {FETCH_MAX // 1048576} MB", False
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode("ascii"), True
 
 
 async def _file_write(args: dict) -> tuple[str, bool]:
