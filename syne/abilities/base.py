@@ -354,35 +354,7 @@ def _cleanup_node_tmp() -> None:
 
 
 def _pid_alive(pid: int):
-    """True/False whether process ``pid`` still runs; None = cannot tell.
-    Windows: os.kill(pid, 0) there ends the process (TerminateProcess), so
-    the process is opened read-only and its exit code checked (v1.24.73)."""
-    if os.name == "nt":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-            k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not handle:
-                err = ctypes.get_last_error()
-                if err == 87:   # ERROR_INVALID_PARAMETER: no such process
-                    return False
-                if err == 5:    # ERROR_ACCESS_DENIED: it exists
-                    return True
-                return None
-            try:
-                code = wintypes.DWORD()
-                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                    return None
-                return code.value == 259  # STILL_ACTIVE
-            finally:
-                k32.CloseHandle(handle)
-        except Exception:
-            return None
+    """True/False whether process ``pid`` still runs; None = cannot tell."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

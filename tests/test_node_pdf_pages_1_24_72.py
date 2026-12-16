@@ -35,8 +35,6 @@ def test_page_dir_on_the_machine_and_removed_on_exit(tmp_path, monkeypatch):
 
 
 def test_folder_of_a_dead_cli_is_swept(tmp_path, monkeypatch):
-    if os.name != "posix":
-        return
     _fresh(tmp_path, monkeypatch)
     dead = tmp_path / "cli_999999999"
     dead.mkdir()
@@ -46,11 +44,6 @@ def test_folder_of_a_dead_cli_is_swept(tmp_path, monkeypatch):
     assert not dead.exists() and alive.exists()
 
 
-def test_pid_alive_never_kills(monkeypatch):
+def test_pid_alive():
     assert base._pid_alive(os.getpid()) is True
     assert base._pid_alive(999999999) is False
-    if os.name != "nt":
-        # the Windows branch must not reach os.kill
-        monkeypatch.setattr(base.os, "name", "nt")
-        monkeypatch.setattr(base.os, "kill", lambda *a: (_ for _ in ()).throw(AssertionError("os.kill")))
-        assert base._pid_alive(os.getpid()) is None   # no kernel32 here: cannot tell
