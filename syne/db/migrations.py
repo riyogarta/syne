@@ -1980,6 +1980,21 @@ async def _m79_wa_numbers(conn) -> None:
     )
 
 
+async def _m80_wa_proxy_per_investigator(conn) -> None:
+    """WA proxy per investigator (v1.24.81, Riyo 17 Dec 2026). Idempotent.
+    Open tasks from before belong to the owner and their primary number."""
+    await conn.execute("ALTER TABLE wa_proxy_tasks ADD COLUMN IF NOT EXISTS investigator_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;")
+    await conn.execute("ALTER TABLE wa_proxy_tasks ADD COLUMN IF NOT EXISTS number_id INTEGER REFERENCES wa_numbers(id) ON DELETE SET NULL;")
+    await conn.execute("DROP INDEX IF EXISTS idx_wa_proxy_one_open;")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_proxy_one_open_number ON wa_proxy_tasks (COALESCE(number_id, 0), phone) WHERE status IN ('active', 'paused');")
+    await conn.execute(
+        "UPDATE wa_proxy_tasks t SET investigator_user_id = o.id, number_id = ("
+        "SELECT n.id FROM wa_numbers n WHERE n.user_id = o.id AND n.is_primary LIMIT 1) "
+        "FROM (SELECT id FROM users WHERE platform = 'telegram' AND access_level = 'owner' "
+        "ORDER BY id LIMIT 1) o WHERE t.investigator_user_id IS NULL"
+    )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2060,6 +2075,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (77, _m77_drop_whatsapp_reply_prefix, "transactional"),
     (78, _m78_wa_proxy_tasks, "transactional"),
     (79, _m79_wa_numbers, "transactional"),
+    (80, _m80_wa_proxy_per_investigator, "transactional"),
 ]
 
 

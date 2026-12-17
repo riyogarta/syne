@@ -239,6 +239,14 @@ class ToolRegistry:
                 # Cross-channel limits depend on who is asking (owner vs
                 # family), which the handler cannot see on its own.
                 call_args["_access_level"] = access_level
+            if name == "wa_proxy":
+                # v1.24.81: the caller decides the WhatsApp number used and
+                # who gets the reports. Set here, never by the model.
+                call_args["_caller"] = dict(getattr(conv, "user", None) or {}) if conv is not None else {}
+                call_args["_access_level"] = access_level
+                _inb_fn = getattr(conv, "_inb", None)
+                _inb_ctx = _inb_fn() if callable(_inb_fn) else None
+                call_args["_chat_type"] = str(getattr(_inb_ctx, "chat_type", "") or "")
             # Deterministic relay attribution: for a non-scheduled send_message
             # whose destination is a DIFFERENT chat than the current user (a
             # relay to someone else), auto-fill relay_from with the sender's

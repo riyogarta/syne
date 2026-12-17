@@ -1642,7 +1642,6 @@ CREATE TABLE IF NOT EXISTS wa_proxy_tasks (
     last_inbound_at TIMESTAMPTZ DEFAULT NOW(),
     ended_at TIMESTAMPTZ
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_proxy_one_open ON wa_proxy_tasks (phone) WHERE status IN ('active', 'paused');
 
 CREATE TABLE IF NOT EXISTS wa_proxy_messages (
     id SERIAL PRIMARY KEY,
@@ -1668,3 +1667,9 @@ CREATE TABLE IF NOT EXISTS wa_numbers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_numbers_one_primary ON wa_numbers (user_id) WHERE is_primary;
 CREATE INDEX IF NOT EXISTS idx_wa_numbers_user ON wa_numbers (user_id);
+
+-- WA proxy per investigator (v1.24.81): who runs the task and from which number.
+ALTER TABLE wa_proxy_tasks ADD COLUMN IF NOT EXISTS investigator_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE wa_proxy_tasks ADD COLUMN IF NOT EXISTS number_id INTEGER REFERENCES wa_numbers(id) ON DELETE SET NULL;
+DROP INDEX IF EXISTS idx_wa_proxy_one_open;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_proxy_one_open_number ON wa_proxy_tasks (COALESCE(number_id, 0), phone) WHERE status IN ('active', 'paused');

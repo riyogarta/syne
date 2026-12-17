@@ -37,21 +37,24 @@ def test_untagged_output_is_empty():
 
 
 def test_prompt_carries_goal_prior_and_rules():
-    task = {"goal": "cari harga kursi kantor", "prior_chat": "Lawan bicara: pagi pak"}
+    task = {"goal": "cari harga kursi kantor", "prior_chat": "Lawan bicara: pagi pak",
+            "investigator_name": "Agha"}
     hist = [{"role": "them", "content": "ada yang bisa dibantu?"},
             {"role": "owner", "content": "tanya garansi"}]
     system, user = wp.build_prompt(task, hist)
     assert "cari harga kursi kantor" in system
-    assert "area Park Serpong, Curug" in system
+    assert "sebagai Agha" in system
+    assert "Park Serpong" not in system and "Riyo" not in system
+    assert "usulan jawaban" in system
     assert "Lawan bicara: pagi pak" in user
     assert "Lawan bicara: ada yang bisa dibantu?" in user
-    assert "Arahan Riyo" in user
+    assert "Arahan Agha" in user
 
 
-def test_permission_owner_only():
+def test_permission_owner_and_family():
     perm = TOOL_PERMISSIONS["wa_proxy"]
-    assert perm == 0o600
-    assert get_permission_digit(perm, "family") == 0
+    assert perm == 0o660
+    assert get_permission_digit(perm, "family") == 6
     assert get_permission_digit(perm, "public") == 0
     assert required_flag("wa_proxy", {"action": "start"}) == "w"
     assert required_flag("wa_proxy", {"action": "status"}) == "r"

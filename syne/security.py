@@ -75,7 +75,7 @@ TOOL_PERMISSIONS: dict[str, int] = {
     "update_ability":      0o600,
     "manage_group":        0o600,   # taint-gated
     "manage_user":         0o600,   # delete is always-gated
-    "wa_proxy":            0o600,   # owner only: chats on WhatsApp AS the owner
+    "wa_proxy":            0o660,   # owner + family: chats from the caller's own WA number
 
     # ─── Execute (x): consent gate ─────────────────────────────────────
     "shell":               0o700,

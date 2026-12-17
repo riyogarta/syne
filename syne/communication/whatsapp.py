@@ -1496,7 +1496,8 @@ class WhatsAppChannel:
         # send, never a trigger, so Syne cannot answer itself as Molt there.
         if not is_group:
             from . import wa_proxy
-            proxy_task = await wa_proxy.find_task(chat_jid, alt_pn)
+            proxy_task = await wa_proxy.find_task(
+                chat_jid, alt_pn, (getattr(self, "number", None) or {}).get("id"))
             if proxy_task is not None:
                 if not from_me:
                     await wa_proxy.handle_inbound(
