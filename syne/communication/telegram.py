@@ -354,6 +354,13 @@ class TelegramChannel(WebSearchMenuMixin):
         self.app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, self._handle_voice))
         self.app.add_handler(MessageHandler(filters.Document.ALL, self._handle_document))
         self.app.add_handler(MessageHandler(filters.LOCATION | filters.Regex(r'^/location'), self._handle_location))
+        # v1.24.76: a slash command no CommandHandler above claimed (a typo
+        # such as /wamember for /wamembers) was dropped without a word,
+        # because the text handler excludes filters.COMMAND. Hand it to the
+        # text handler so Molt reads it as chat. Registered commands still
+        # win: a handler group stops at its first match, and every
+        # CommandHandler is added before this line.
+        self.app.add_handler(MessageHandler(filters.TEXT & filters.COMMAND, self._handle_message))
         # Reaction handler
         self.app.add_handler(MessageReactionHandler(self._handle_reaction_update))
         # Chat member handler
