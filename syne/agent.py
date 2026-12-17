@@ -796,6 +796,16 @@ class SyneAgent:
             permission=SEND_MESSAGE_TOOL["permission"],
         )
 
+        # ── WA proxy (Core): WhatsApp investigation as the owner ──
+        from .tools.wa_proxy import WA_PROXY_TOOL
+        self.tools.register(
+            name=WA_PROXY_TOOL["name"],
+            description=WA_PROXY_TOOL["description"],
+            parameters=WA_PROXY_TOOL["parameters"],
+            handler=WA_PROXY_TOOL["handler"],
+            permission=WA_PROXY_TOOL["permission"],
+        )
+
         # ── Send Reaction (Core) ──
         from .tools.reactions import SEND_REACTION_TOOL
         self.tools.register(

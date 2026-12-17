@@ -75,6 +75,7 @@ TOOL_PERMISSIONS: dict[str, int] = {
     "update_ability":      0o600,
     "manage_group":        0o600,   # taint-gated
     "manage_user":         0o600,   # delete is always-gated
+    "wa_proxy":            0o600,   # owner only: chats on WhatsApp AS the owner
 
     # ─── Execute (x): consent gate ─────────────────────────────────────
     "shell":               0o700,
@@ -100,6 +101,7 @@ TOOL_ACTION_BITS: dict[str, dict[str, str]] = {
     "update_ability":    {"create": "w", "enable": "w", "disable": "w", "config": "w"},
     "manage_group":      {"add": "w", "update": "w", "remove": "w"},
     "manage_user":       {"update": "w", "delete": "w"},
+    "wa_proxy":          {"start": "w", "resume": "w", "stop": "w"},
 }
 
 # Action bits declared by abilities (``action_bits`` class attribute),

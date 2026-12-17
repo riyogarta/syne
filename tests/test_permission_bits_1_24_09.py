@@ -18,7 +18,7 @@ PLANNED = {
     "memory_store": 0o660, "memory_store_file": 0o660, "memory_update": 0o660,
     "memory_delete": 0o600, "history_judge": 0o666, "manage_schedule": 0o660,
     "update_config": 0o600, "update_soul": 0o600, "update_ability": 0o600,
-    "manage_group": 0o600, "manage_user": 0o600,
+    "manage_group": 0o600, "manage_user": 0o600, "wa_proxy": 0o600,
     "shell": 0o700, "exec": 0o700, "spawn_subagent": 0o700,
 }
 

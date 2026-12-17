@@ -18,7 +18,7 @@ def test_migration_77_registered():
     from syne.db import migrations as M
 
     assert (77, M._m77_drop_whatsapp_reply_prefix, "transactional") in M.MIGRATIONS
-    assert M.CURRENT_SCHEMA_VERSION == 77
+    assert M.CURRENT_SCHEMA_VERSION >= 77
 
 
 async def test_migration_77_drops_the_key():

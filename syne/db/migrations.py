@@ -1913,6 +1913,31 @@ async def _m77_drop_whatsapp_reply_prefix(conn) -> None:
     await conn.execute("DELETE FROM config WHERE key = 'whatsapp.reply_prefix'")
 
 
+async def _m78_wa_proxy_tasks(conn) -> None:
+    """WA proxy tables (v1.24.75, Riyo 17 Dec 2026). Idempotent."""
+    await conn.execute("""CREATE TABLE IF NOT EXISTS wa_proxy_tasks (
+    id SERIAL PRIMARY KEY,
+    phone VARCHAR(32) NOT NULL,            -- digits only, e.g. 628980500114
+    chat_jid VARCHAR(100) NOT NULL,
+    goal TEXT NOT NULL,
+    prior_chat TEXT,                       -- earlier chat the owner pasted / read from a screenshot
+    status VARCHAR(16) NOT NULL DEFAULT 'active',  -- active, paused, done, stopped
+    summary TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    last_inbound_at TIMESTAMPTZ DEFAULT NOW(),
+    ended_at TIMESTAMPTZ
+);""")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_proxy_one_open ON wa_proxy_tasks (phone) WHERE status IN ('active', 'paused');")
+    await conn.execute("""CREATE TABLE IF NOT EXISTS wa_proxy_messages (
+    id SERIAL PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES wa_proxy_tasks(id) ON DELETE CASCADE,
+    role VARCHAR(10) NOT NULL,             -- them, me, owner
+    content TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);""")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_wa_proxy_messages_task ON wa_proxy_messages (task_id, id);")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -1991,6 +2016,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (75, _m75_writing_guides, "transactional"),
     (76, _m76_reply_prefix_follows_identity, "transactional"),
     (77, _m77_drop_whatsapp_reply_prefix, "transactional"),
+    (78, _m78_wa_proxy_tasks, "transactional"),
 ]
 
 

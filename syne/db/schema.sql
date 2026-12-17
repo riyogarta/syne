@@ -1627,3 +1627,28 @@ INSERT INTO config (key, value, description) VALUES
     ('web_search.providers', '[]', 'Web search providers (managed via /search): list of {key, label, driver, credential_key, params}; list order = fallback order'),
     ('web_search.active', '""', 'Key of the default web search provider (set via /search)')
 ON CONFLICT (key) DO NOTHING;
+
+-- v1.24.75: WA proxy (investigation). Molt chats on WhatsApp as the owner
+-- with one number (syne/communication/wa_proxy.py, tool wa_proxy).
+CREATE TABLE IF NOT EXISTS wa_proxy_tasks (
+    id SERIAL PRIMARY KEY,
+    phone VARCHAR(32) NOT NULL,            -- digits only, e.g. 628980500114
+    chat_jid VARCHAR(100) NOT NULL,
+    goal TEXT NOT NULL,
+    prior_chat TEXT,                       -- earlier chat the owner pasted / read from a screenshot
+    status VARCHAR(16) NOT NULL DEFAULT 'active',  -- active, paused, done, stopped
+    summary TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    last_inbound_at TIMESTAMPTZ DEFAULT NOW(),
+    ended_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_proxy_one_open ON wa_proxy_tasks (phone) WHERE status IN ('active', 'paused');
+
+CREATE TABLE IF NOT EXISTS wa_proxy_messages (
+    id SERIAL PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES wa_proxy_tasks(id) ON DELETE CASCADE,
+    role VARCHAR(10) NOT NULL,             -- them, me, owner
+    content TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_wa_proxy_messages_task ON wa_proxy_messages (task_id, id);

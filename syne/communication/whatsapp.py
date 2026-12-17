@@ -399,6 +399,9 @@ class WhatsAppChannel:
         # chat_jid -> recent from_me trigger times, for _from_me_braked.
         self._from_me_hits: dict[str, list[float]] = {}
 
+        # wa_proxy idle sweeper (closes silent tasks), started on first connect.
+        self._wa_proxy_sweeper: Optional[asyncio.Task] = None
+
     # ── Lifecycle ────────────────────────────────────────────
 
     async def start(self) -> None:
@@ -433,6 +436,9 @@ class WhatsAppChannel:
         """Disconnect and drop the registry entry."""
         self._running = False
         unregister_channel(CHANNEL_WHATSAPP)
+        sweeper, self._wa_proxy_sweeper = getattr(self, "_wa_proxy_sweeper", None), None
+        if sweeper:
+            sweeper.cancel()
 
         if self.agent and self.agent.conversations:
             self.agent.conversations.remove_delivery_callback(
@@ -492,6 +498,10 @@ class WhatsAppChannel:
 
             # Only advertise the channel once it can actually send.
             register_channel(CHANNEL_WHATSAPP, self)
+
+            if getattr(self, "_wa_proxy_sweeper", None) is None:
+                from . import wa_proxy
+                self._wa_proxy_sweeper = asyncio.create_task(wa_proxy.sweeper_loop(self))
 
             if self.agent and self.agent.conversations:
                 self.agent.conversations.add_delivery_callback(
@@ -1383,6 +1393,20 @@ class WhatsAppChannel:
                 logger.debug("[whatsapp] echo suppressed: %s", probe[:60])
                 return
 
+        # WA proxy (Riyo, 17 Dec 2026): a DM with an open investigation task
+        # is handled by wa_proxy, which answers as the owner without trigger
+        # word, reply marker or 👀. from_me there is the owner or our own
+        # send, never a trigger, so Syne cannot answer itself as Molt there.
+        if not is_group:
+            from . import wa_proxy
+            proxy_task = await wa_proxy.find_task(chat_jid, alt_pn)
+            if proxy_task is not None:
+                if not from_me:
+                    await wa_proxy.handle_inbound(
+                        self, proxy_task, chat_jid, text, caption, media_kind,
+                    )
+                return
+
         # The trigger word is MANDATORY everywhere — group and DM alike. The
         # groups row is read ONLY to honour `enabled`; require_mention
         # deliberately does NOT relax the trigger requirement.
@@ -1882,6 +1906,30 @@ class WhatsAppChannel:
         if _sent:
             from ..sent_ids import record_sent_ids
             await record_sent_ids("whatsapp", chat_jid, _sent)
+
+    async def send_plain(self, chat_jid: str, text: str) -> bool:
+        """Send text exactly as written: no reply marker, no markdown
+        conversion, no tags. Used by wa_proxy, where Syne writes as the owner.
+
+        The id is kept for dedup and the text for echo suppression, but NOT in
+        _sent_ids: once the task is over, a quote-reply to it must not count
+        as a reply to the bot.
+        """
+        if not self.client or not (text or "").strip():
+            return False
+        target = self._to_jid(chat_jid)
+        try:
+            for chunk in split_message(text.strip(), max_length=WHATSAPP_MAX_MESSAGE):
+                if not chunk.strip():
+                    continue
+                resp = await self.client.send_message(target, chunk)
+                self._remember_id(str(getattr(resp, "ID", "") or ""))
+                self._record_echo(chat_jid, chunk)
+                await asyncio.sleep(0.3)
+            return True
+        except Exception as e:
+            logger.error("WhatsApp send_plain failed: %s: %s", type(e).__name__, e)
+            return False
 
     async def _reply_prefix(self) -> str:
         """Marker for outgoing messages: the bot's own emoji (identity.emoji).
