@@ -235,9 +235,10 @@ async def run():
                     "WhatsApp channel disabled (whatsapp.enabled is not true)."
                 )
             else:
-                from .communication.whatsapp import WhatsAppChannel
+                from .communication.wa_hub import WhatsAppHub
 
-                whatsapp_ch = WhatsAppChannel(agent)
+                # One client per number in wa_numbers (v1.24.79).
+                whatsapp_ch = WhatsAppHub(agent)
                 await whatsapp_ch.start()
                 # Appended so the existing `finally` drain calls .stop().
                 channels.append(whatsapp_ch)

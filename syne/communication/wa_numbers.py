@@ -218,3 +218,12 @@ async def remove(user_id: int, number_id: int) -> Optional[dict]:
                     user_id,
                 )
     return dict(row)
+
+
+async def set_status(number_id: int, status: str) -> None:
+    """'active' or 'disabled' (session gone; /wapair re-activates it)."""
+    async with get_connection() as conn:
+        await conn.execute(
+            "UPDATE wa_numbers SET status = $2, updated_at = NOW() WHERE id = $1",
+            number_id, status,
+        )

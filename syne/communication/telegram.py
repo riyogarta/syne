@@ -584,7 +584,7 @@ class TelegramChannel(WebSearchMenuMixin):
             )
         return int(row["platform_id"]) if row else None
 
-    async def notify_owner(self, text: str) -> bool:
+    async def notify_owner(self, text: str, chat_id: Optional[int] = None) -> bool:
         """Send a plain-text notice to the owner on behalf of another channel.
 
         Plain text on purpose: callers pass device names and error strings,
@@ -593,7 +593,8 @@ class TelegramChannel(WebSearchMenuMixin):
         if not self.app or not self.app.bot:
             logger.warning("notify_owner called before Telegram was ready")
             return False
-        owner_id = await self._owner_chat_id()
+        # chat_id: another user's DM (v1.24.79, WhatsApp numbers per user).
+        owner_id = chat_id or await self._owner_chat_id()
         if owner_id is None:
             logger.warning("notify_owner: no owner on Telegram")
             return False
@@ -663,6 +664,7 @@ class TelegramChannel(WebSearchMenuMixin):
         path: str,
         caption: str,
         replace_message_id: Optional[int] = None,
+        chat_id: Optional[int] = None,
     ) -> Optional[int]:
         """Send a photo to the owner, or swap the image of an earlier one.
 
@@ -675,7 +677,7 @@ class TelegramChannel(WebSearchMenuMixin):
         if not self.app or not self.app.bot:
             logger.warning("send_owner_photo called before Telegram was ready")
             return None
-        owner_id = await self._owner_chat_id()
+        owner_id = chat_id or await self._owner_chat_id()
         if owner_id is None:
             logger.warning("send_owner_photo: no owner on Telegram")
             return None

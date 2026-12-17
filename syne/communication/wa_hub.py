@@ -1,0 +1,404 @@
+"""WhatsApp hub: one neonize client per paired number (v1.24.79, Riyo 17 Dec 2026).
+
+Every number in wa_numbers runs its own WhatsAppChannel. The hub is what
+the channel registry holds under "whatsapp": it routes outbound sends to the
+right number and makes sure one inbound message is answered once, even when
+several Syne numbers sit in the same group.
+
+Device selection (verified in neonize goneonize/main.go, Neonize()):
+  * JID given          -> container.GetDevice(jid): that exact session
+  * new_device != 0    -> container.NewDevice(): blank device, fresh QR
+  * neither            -> container.GetFirstDevice(): the old single-number path
+Each number is resumed by its device JID (wa_numbers.device_jid), so two
+clients can never pick up the same session. GetFirstDevice is used only when
+wa_numbers is still empty (fresh install), and the number it pairs becomes
+the owner's primary.
+
+Session ids: a DM on a number other than the default one (the owner's
+primary) is kept under "<jid>~<own number>", so two family members talking
+to the same friend never share one conversation. Outbound sends understand
+that suffix and go out from that number. Group sessions keep the bare JID.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import OrderedDict
+from typing import Any, Optional
+
+from . import wa_numbers as wn
+from .registry import CHANNEL_WHATSAPP, register_channel, unregister_channel
+from .whatsapp import WhatsAppChannel, _default_store, _with_sslmode
+
+logger = logging.getLogger("syne.whatsapp.hub")
+
+_CLAIMS_MAX = 2000
+
+
+def split_session_chat(chat_id: str) -> tuple:
+    """'628x@s.whatsapp.net~62811' -> ('628x@s.whatsapp.net', '62811')."""
+    raw, _, suffix = str(chat_id or "").strip().partition("~")
+    return raw, suffix
+
+
+class WhatsAppHub:
+    """Runs and routes every WhatsApp number."""
+
+    def __init__(self, agent: Any, store: Optional[str] = None):
+        self.agent = agent
+        self.store = _with_sslmode(store or _default_store(agent))
+        self._channels: dict = {}      # own phone -> WhatsAppChannel
+        self._pending: set = set()     # channels still pairing
+        self._claims: OrderedDict = OrderedDict()
+        self._members_lock = asyncio.Lock()
+        self._owner_user_id: Optional[int] = None
+        self._sweeper: Optional[asyncio.Task] = None
+        self._registered = False
+        self._callbacks = False
+        self._bg: set = set()
+
+    # ── Delegation ───────────────────────────────────────────
+
+    def __getattr__(self, name: str):
+        # Anything the hub does not define (client, _load_members, ...) is the
+        # default channel's, so existing callers of the registry keep working.
+        if name.startswith("__"):
+            raise AttributeError(name)
+        chans = self.__dict__.get("_channels")
+        if chans is None:
+            raise AttributeError(name)
+        ch = self.default()
+        if ch is None:
+            raise AttributeError(name)
+        return getattr(ch, name)
+
+    # ── Lookup ───────────────────────────────────────────────
+
+    def channels(self) -> list:
+        return list(self._channels.values())
+
+    def default(self) -> Optional[WhatsAppChannel]:
+        chans = list(self._channels.values())
+        owner = self._owner_user_id
+        for ch in chans:
+            n = ch.number or {}
+            if owner is not None and n.get("user_id") == owner and n.get("is_primary"):
+                return ch
+        for ch in chans:
+            if owner is not None and (ch.number or {}).get("user_id") == owner:
+                return ch
+        if chans:
+            return chans[0]
+        return next(iter(self._pending), None)
+
+    def is_default(self, ch: Any) -> bool:
+        return ch is self.default()
+
+    def channel_for_phone(self, phone: str) -> Optional[WhatsAppChannel]:
+        return self._channels.get(wn.normalize_phone(phone)) if phone else None
+
+    def channel_for_number(self, number_id: int) -> Optional[WhatsAppChannel]:
+        for ch in self._channels.values():
+            if (ch.number or {}).get("id") == number_id:
+                return ch
+        return None
+
+    def route(self, chat_id: str) -> tuple:
+        raw, suffix = split_session_chat(chat_id)
+        if suffix:
+            return self._channels.get(suffix), raw
+        return self.default(), raw
+
+    # ── Inbound arbitration ──────────────────────────────────
+
+    def admit(self, ch: Any, chat_jid: str, msg_id: str, sender_pn: str,
+              from_me: bool) -> bool:
+        """Should this channel handle this inbound event?
+
+        A message SENT by another Syne number belongs to that number's
+        channel (its owner typed it, or it is a Syne reply). Otherwise the
+        first channel to see a (chat, id) pair takes it: a group message
+        reaches every Syne number in the group with the same id.
+        """
+        if not from_me and sender_pn:
+            other = self._channels.get(sender_pn)
+            if other is not None and other is not ch:
+                return False
+        if not msg_id:
+            return True
+        key = f"{chat_jid}|{msg_id}"
+        holder = self._claims.get(key)
+        if holder is None:
+            self._claims[key] = ch
+            while len(self._claims) > _CLAIMS_MAX:
+                self._claims.popitem(last=False)
+            return True
+        return holder is ch
+
+    # ── Lifecycle ────────────────────────────────────────────
+
+    async def _load_owner(self) -> Optional[dict]:
+        from ..db.connection import get_connection
+        async with get_connection() as conn:
+            row = await conn.fetchrow(
+                "SELECT id, name, display_name, platform, platform_id, access_level FROM users "
+                "WHERE platform = 'telegram' AND access_level = 'owner' ORDER BY id LIMIT 1"
+            )
+        return dict(row) if row else None
+
+    async def _device_for(self, n: dict) -> Optional[str]:
+        """The whatsmeow_device row of this number, or None when the session is gone."""
+        from ..db.connection import get_connection
+        dj = n.get("device_jid") or ""
+        try:
+            async with get_connection() as conn:
+                found = None
+                if dj:
+                    found = await conn.fetchval("SELECT jid FROM whatsmeow_device WHERE jid = $1", dj)
+                if not found:
+                    found = await conn.fetchval(
+                        "SELECT jid FROM whatsmeow_device WHERE jid LIKE $1 ORDER BY jid LIMIT 1",
+                        f"{n['phone']}:%",
+                    )
+        except Exception as e:
+            logger.warning("[whatsapp] device lookup failed for %s: %s", n.get("phone"), e)
+            return None
+        if found and found != dj:
+            await wn.set_device(n["id"], found)
+        return found
+
+    async def start(self) -> None:
+        owner = None
+        try:
+            owner = await self._load_owner()
+        except Exception as e:
+            logger.warning("[whatsapp] owner lookup failed: %s", e)
+        self._owner_user_id = (owner or {}).get("id")
+
+        try:
+            numbers = await wn.list_active()
+        except Exception as e:
+            logger.error("[whatsapp] wa_numbers unavailable: %s: %s", type(e).__name__, e)
+            numbers = []
+
+        if not numbers:
+            # Fresh install: the old single-number path. Whatever it pairs (or
+            # already holds) becomes the owner's primary number on connect.
+            ch = WhatsAppChannel(self.agent, self.store, hub=self, pair_user=owner)
+            self._pending.add(ch)
+            await ch.start()
+            return
+
+        for n in numbers:
+            dj = await self._device_for(n)
+            if not dj:
+                logger.error("[whatsapp] no whatsmeow session for %s, skipped", n["phone"])
+                await wn.set_status(n["id"], "disabled")
+                tmp = WhatsAppChannel(self.agent, self.store, hub=self, number=n)
+                await tmp._notify_user(
+                    f"⚠️ Sesi WhatsApp {n['phone']} tidak ditemukan di server, nomor ini "
+                    "tidak aktif. Pasang ulang lewat /wapair."
+                )
+                continue
+            n = {**n, "device_jid": dj}
+            ch = WhatsAppChannel(self.agent, self.store, hub=self, number=n)
+            self._channels[n["phone"]] = ch
+            try:
+                await ch.start()
+            except Exception as e:
+                logger.error("[whatsapp] %s failed to start: %s: %s",
+                             n["phone"], type(e).__name__, e, exc_info=True)
+
+    async def stop(self) -> None:
+        unregister_channel(CHANNEL_WHATSAPP)
+        self._registered = False
+        if self._sweeper is not None:
+            self._sweeper.cancel()
+            self._sweeper = None
+        convs = getattr(self.agent, "conversations", None)
+        if self._callbacks and convs is not None:
+            convs.remove_delivery_callback(self._deliver_subagent_result)
+            convs.remove_status_callback(self._send_status_message)
+            self._callbacks = False
+        for ch in list(self._channels.values()) + list(self._pending):
+            try:
+                await ch.stop()
+            except Exception as e:
+                logger.debug("[whatsapp] stop failed: %s", e)
+
+    async def refresh_numbers(self) -> None:
+        """Reload is_primary / labels after /wapair changes them."""
+        try:
+            rows = {n["phone"]: n for n in await wn.list_active()}
+        except Exception as e:
+            logger.debug("[whatsapp] refresh failed: %s", e)
+            return
+        for pn, ch in self._channels.items():
+            if pn in rows:
+                ch.number = {**(ch.number or {}), **rows[pn]}
+
+    # ── Events from channels ─────────────────────────────────
+
+    async def on_channel_up(self, ch: Any, me: Any) -> None:
+        if ch.number is None and not await self._adopt(ch, me):
+            return
+        if not self._registered:
+            register_channel(CHANNEL_WHATSAPP, self)
+            self._registered = True
+        if self._sweeper is None:
+            from . import wa_proxy
+            self._sweeper = asyncio.create_task(wa_proxy.sweeper_loop(self))
+        convs = getattr(self.agent, "conversations", None)
+        if not self._callbacks and convs is not None:
+            convs.add_delivery_callback(self._deliver_subagent_result)
+            convs.add_status_callback(self._send_status_message)
+            self._callbacks = True
+
+    async def _adopt(self, ch: Any, me: Any) -> bool:
+        """A just-paired device: record it as its owner's number."""
+        pn = ch._own_pn
+        user = ch.pair_user or {}
+        if not pn or not user.get("id"):
+            logger.error("[whatsapp] paired device without number or owner, ignored")
+            return False
+        jid = getattr(me, "JID", None)
+        dev = int(getattr(jid, "Device", 0) or 0)
+        server = str(getattr(jid, "Server", "") or "") or "s.whatsapp.net"
+        device_jid = f"{pn}:{dev}@{server}" if dev else f"{pn}@{server}"
+
+        existing = self._channels.get(pn)
+        if existing is not None and existing is not ch:
+            await ch._notify_user(f"⚠️ Nomor {pn} sudah tersambung ke Syne. Perangkat baru ini dilepas lagi.")
+            self._spawn(self._drop(ch, logout=True))
+            return False
+        try:
+            row = await wn.add(user["id"], pn, device_jid)
+        except ValueError:
+            await ch._notify_user(f"⚠️ Nomor {pn} sudah terdaftar atas nama pengguna lain. "
+                                  "Perangkat baru ini dilepas lagi.")
+            self._spawn(self._drop(ch, logout=True))
+            return False
+        ch.number = {
+            **row,
+            "user_name": user.get("name"),
+            "user_display_name": user.get("display_name"),
+            "user_platform": user.get("platform"),
+            "user_platform_id": user.get("platform_id"),
+            "user_access_level": user.get("access_level"),
+        }
+        self._pending.discard(ch)
+        self._channels[pn] = ch
+        ch._qr_msg_id = None
+        await ch._notify_user(
+            f"✅ WhatsApp {pn} tersambung" + (" sebagai nomor utama." if row.get("is_primary") else ".")
+        )
+        return True
+
+    async def on_channel_down(self, ch: Any, logged_out: bool = False) -> None:
+        pn = ch._own_pn or (ch.number or {}).get("phone") or ""
+        if self._channels.get(pn) is ch:
+            del self._channels[pn]
+        self._pending.discard(ch)
+        if logged_out and ch.number:
+            try:
+                await wn.set_status(ch.number["id"], "disabled")
+            except Exception as e:
+                logger.debug("[whatsapp] disable %s failed: %s", pn, e)
+            await ch._notify_user(
+                f"⚠️ Sesi WhatsApp {pn} terlepas (perangkat tertaut dihapus atau kedaluwarsa). "
+                "Pasang ulang lewat /wapair."
+            )
+        if not self._channels and self._registered:
+            unregister_channel(CHANNEL_WHATSAPP)
+            self._registered = False
+
+    def _spawn(self, coro) -> None:
+        t = asyncio.create_task(coro)
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
+
+    async def _drop(self, ch: Any, logout: bool = False) -> None:
+        if logout and ch.client is not None:
+            try:
+                await ch.client.logout()
+            except Exception as e:
+                logger.debug("[whatsapp] logout failed: %s", e)
+        try:
+            await ch.stop()
+        except Exception as e:
+            logger.debug("[whatsapp] stop failed: %s", e)
+        self._pending.discard(ch)
+        for pn, c in list(self._channels.items()):
+            if c is ch:
+                del self._channels[pn]
+
+    # ── Pairing (used by /wapair) ────────────────────────────
+
+    async def start_pairing(self, user: dict) -> WhatsAppChannel:
+        """Start a blank device for this user; the QR goes to their Telegram."""
+        ch = WhatsAppChannel(self.agent, self.store, hub=self, new_device=True, pair_user=user)
+        self._pending.add(ch)
+        await ch.start()
+        return ch
+
+    async def cancel_pairing(self, ch: Any) -> None:
+        if ch in self._pending:
+            await self._drop(ch, logout=False)
+
+    async def unpair(self, number: dict) -> bool:
+        """Log the device out and forget the number."""
+        ch = self.channel_for_number(number["id"])
+        if ch is not None:
+            await self._drop(ch, logout=True)
+        if not self._channels and self._registered:
+            unregister_channel(CHANNEL_WHATSAPP)
+            self._registered = False
+        return ch is not None
+
+    # ── Outbound (registry API) ──────────────────────────────
+
+    async def send_to_chat(self, chat_id: str, text: str) -> bool:
+        ch, raw = self.route(chat_id)
+        if ch is None:
+            logger.warning("[whatsapp] no number to send %s from", chat_id)
+            return False
+        return await ch.send_to_chat(raw, text)
+
+    async def send_plain(self, chat_id: str, text: str) -> bool:
+        ch, raw = self.route(chat_id)
+        if ch is None:
+            return False
+        return await ch.send_plain(raw, text)
+
+    async def is_known_chat(self, chat_id: str) -> bool:
+        ch, raw = self.route(chat_id)
+        ch = ch or self.default()
+        if ch is None:
+            return False
+        return await ch.is_known_chat(raw)
+
+    async def leave_group(self, group_jid: str) -> tuple:
+        ch = self.default()
+        if ch is None:
+            return False, "WhatsApp is not connected."
+        return await ch.leave_group(group_jid)
+
+    # ── Sub-agent callbacks (routed to the number the chat lives on) ──
+
+    async def _send_to_session(self, session_id: int, message: str) -> None:
+        convs = getattr(self.agent, "conversations", None)
+        for key, conv in list(getattr(convs, "_active", {}).items()):
+            if conv.session_id == session_id:
+                plat, _, chat = key.partition(":")
+                if plat == "whatsapp":
+                    ch, raw = self.route(chat)
+                    if ch is not None:
+                        await ch.send_response(raw, message)
+                    return
+
+    async def _deliver_subagent_result(self, message: str, parent_session_id: int):
+        await self._send_to_session(parent_session_id, message)
+
+    async def _send_status_message(self, session_id: int, message: str):
+        await self._send_to_session(session_id, message)

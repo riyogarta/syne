@@ -347,8 +347,18 @@ def _default_store(agent: SyneAgent) -> str:
 class WhatsAppChannel:
     """WhatsApp adapter driving the neonize (whatsmeow) client in-process."""
 
-    def __init__(self, agent: SyneAgent, store: Optional[str] = None):
+    def __init__(self, agent: SyneAgent, store: Optional[str] = None,
+                 hub: Any = None, number: Optional[dict] = None,
+                 new_device: bool = False, pair_user: Optional[dict] = None):
         self.agent = agent
+        # Multi-number (v1.24.79): the hub (wa_hub.WhatsAppHub) runs one
+        # channel per wa_numbers row. number = that row plus its owner's
+        # users fields; new_device/pair_user = a fresh pairing from /wapair.
+        # hub None = the old single-number channel.
+        self._hub = hub
+        self.number = number
+        self.new_device = new_device
+        self.pair_user = pair_user
         # Where whatsmeow keeps the device state and the Signal keys. Defaults
         # to Syne's own database; see _default_store. whatsmeow owns these
         # tables and prefixes every one of them whatsmeow_*, so they cannot
@@ -384,7 +394,7 @@ class WhatsAppChannel:
         # messages from different new contacts arriving together would each
         # load the list, add themselves, and save -- the second save erasing
         # the first registration.
-        self._members_lock = asyncio.Lock()
+        self._members_lock = hub._members_lock if hub is not None else asyncio.Lock()
 
         # lid local-part -> phone number, filled from whatsmeow_lid_map on
         # first miss. Only HITS are cached: a miss can become a hit later once
@@ -420,7 +430,7 @@ class WhatsAppChannel:
         # string otherwise (client.py: `uuid or name`). With a DSN that would
         # make the database password both the client identifier and the
         # ContactStore key; a fixed id keeps the credential out of both.
-        self.client = NewAClient(name=self.store, uuid="syne")
+        self.client = self._make_client()
         self._register_handlers()
         self._running = True
 
@@ -432,15 +442,55 @@ class WhatsAppChannel:
         # it; hold the reference so stop() can cancel deterministically.
         self._connect_task = await self.client.connect()
 
+    def _make_client(self) -> NewAClient:
+        """The neonize client for this channel's device.
+
+        neonize's Go side (goneonize Neonize()) picks the device like this:
+        a JID -> container.GetDevice(jid); new_device -> NewDevice(), a blank
+        device with a fresh QR; neither -> GetFirstDevice(). A known number
+        is therefore always resumed by its own device JID, so two numbers in
+        one store never share a session.
+        """
+        dj = (self.number or {}).get("device_jid") or ""
+        if dj:
+            from .wa_numbers import device_parts
+            phone, dev, server = device_parts(dj)
+            if phone:
+                jid = build_jid(phone, server or _SERVER_DM)
+                jid.Device = dev
+                return NewAClient(name=self.store, jid=jid)
+        if self.new_device:
+            import secrets
+            return NewAClient(name=self.store, uuid=f"syne-pair-{secrets.token_hex(4)}",
+                              new_device=True)
+        # uuid is passed explicitly because neonize derives it from the store
+        # string otherwise; a fixed id keeps the DSN credential out of it.
+        return NewAClient(name=self.store, uuid="syne")
+
+    def _restricted(self) -> bool:
+        """True on a number other than the owner's primary: there only the
+        number's own user (from_me) can call Syne."""
+        hub = getattr(self, "_hub", None)
+        return hub is not None and not hub.is_default(self)
+
+    def _session_chat(self, chat_jid: str) -> str:
+        """Session id of a chat: chats on a non-default number get a
+        ~<own number> suffix, so the same friend talking to two Syne numbers
+        has two separate conversations. wa_hub.route() reads it back."""
+        if self._restricted() and self._own_pn:
+            return f"{chat_jid}~{self._own_pn}"
+        return chat_jid
+
     async def stop(self) -> None:
         """Disconnect and drop the registry entry."""
         self._running = False
-        unregister_channel(CHANNEL_WHATSAPP)
+        if getattr(self, "_hub", None) is None:
+            unregister_channel(CHANNEL_WHATSAPP)
         sweeper, self._wa_proxy_sweeper = getattr(self, "_wa_proxy_sweeper", None), None
         if sweeper:
             sweeper.cancel()
 
-        if self.agent and self.agent.conversations:
+        if getattr(self, "_hub", None) is None and self.agent and self.agent.conversations:
             self.agent.conversations.remove_delivery_callback(
                 self._deliver_subagent_result
             )
@@ -487,6 +537,9 @@ class WhatsAppChannel:
             me = getattr(_client, "me", None)
             self._own_pn = self._own_number(me)
             logger.info("WhatsApp connected (own number: %s)", self._own_pn or "?")
+            if self._hub is not None:
+                await self._hub.on_channel_up(self, me)
+                return
 
             # A QR was out, so this connect is the end of a pairing.
             if self._qr_msg_id is not None:
@@ -523,6 +576,9 @@ class WhatsAppChannel:
                 "WhatsApp session logged out — the pairing is gone. Re-pair by "
                 "scanning the QR again."
             )
+            if self._hub is not None:
+                await self._hub.on_channel_down(self, logged_out=True)
+                return
             unregister_channel(CHANNEL_WHATSAPP)
             # whatsmeow does not reconnect a logged-out device, so nothing
             # happens until a restart produces a fresh QR. Without this the
@@ -562,7 +618,8 @@ class WhatsAppChannel:
 
             out_dir = os.path.expanduser("~/.syne")
             os.makedirs(out_dir, exist_ok=True)
-            png_path = os.path.join(out_dir, "whatsapp_qr.png")
+            png_path = os.path.join(
+                out_dir, f"whatsapp_qr_{id(self)}.png" if self.new_device else "whatsapp_qr.png")
             txt = qr.decode("utf-8", errors="replace") if isinstance(qr, bytes) else str(qr)
             segno.make(txt).save(png_path, scale=6, border=2)
             logger.warning(
@@ -588,11 +645,36 @@ class WhatsAppChannel:
                 "Link a device. The code refreshes itself a few times; if it "
                 "stops refreshing before you scan, send /restart.",
                 self._qr_msg_id,
+                **self._tg_target(),
             )
             if msg_id is not None:
                 self._qr_msg_id = msg_id
         except Exception as e:
             logger.debug("[whatsapp] QR delivery to Telegram failed: %s", e)
+
+    def _tg_target(self) -> dict:
+        """Telegram chat of the person this number (or pairing) belongs to;
+        {} = the owner."""
+        for u, plat, pid in ((self.pair_user or {}, "platform", "platform_id"),
+                             (self.number or {}, "user_platform", "user_platform_id")):
+            if u.get(plat) == "telegram" and u.get(pid):
+                try:
+                    return {"chat_id": int(u[pid])}
+                except (TypeError, ValueError):
+                    pass
+        return {}
+
+    async def _notify_user(self, text: str) -> None:
+        """Best-effort notice to this number's user on Telegram."""
+        telegram = get_channel(CHANNEL_TELEGRAM)
+        notify = getattr(telegram, "notify_owner", None)
+        if notify is None:
+            logger.warning("[whatsapp] cannot notify: Telegram not available")
+            return
+        try:
+            await notify(text, **self._tg_target())
+        except Exception as e:
+            logger.debug("[whatsapp] user notice failed: %s", e)
 
     async def _notify_owner(self, text: str) -> None:
         """Best-effort plain-text notice to the owner over Telegram."""
@@ -1085,7 +1167,7 @@ class WhatsAppChannel:
         try:
             response = await self.agent.handle_message(
                 platform="whatsapp",
-                chat_id=chat_jid,
+                chat_id=self._session_chat(chat_jid),
                 user_name=name,
                 user_platform_id=sender_pn,
                 message=event_text,
@@ -1307,10 +1389,19 @@ class WhatsAppChannel:
         is_group = bool(src.IsGroup)
         msg_id = ev.Info.ID
 
+        # Several Syne numbers can see the same message (a shared group, or a
+        # DM between two of them); the hub lets exactly one handle it.
+        hub = getattr(self, "_hub", None)
+        if hub is not None and not hub.admit(
+                self, chat_jid, msg_id, alt_pn or self._local(sender_jid), from_me):
+            return
+
         # A reaction carries no text, so it must be caught before the
         # protocol-only early return below.
         reaction = self._extract_reaction(ev)
         if reaction is not None:
+            if not from_me and self._restricted():
+                return
             if not self._is_duplicate(msg_id):
                 await self._handle_reaction(
                     ev, chat_jid, sender_jid, alt_pn, from_me, is_group, *reaction
@@ -1406,6 +1497,13 @@ class WhatsAppChannel:
                         self, proxy_task, chat_jid, text, caption, media_kind,
                     )
                 return
+
+        # A number other than the owner's primary answers only its own user
+        # (from_me): Riyo, 17 Dec 2026, owner and family call Molt in their
+        # own WhatsApp. Someone else writing "Molt" to that number gets
+        # nothing, so the number never turns into a public bot.
+        if not from_me and self._restricted():
+            return
 
         # The trigger word is MANDATORY everywhere — group and DM alike. The
         # groups row is read ONLY to honour `enabled`; require_mention
@@ -1724,6 +1822,11 @@ class WhatsAppChannel:
                     _u = None
                 inbound.sender_access = (_u or {}).get("access_level", "public")
 
+        # from_me is the number's own user: their Syne access, not whatever
+        # the WhatsApp users row says.
+        if from_me and (self.number or {}).get("user_access_level"):
+            inbound.sender_access = self.number["user_access_level"]
+
         original_text = text
         if edited_of:
             text = f"{edit_marker(edited_of)}\n\n{text}"
@@ -1769,7 +1872,7 @@ class WhatsAppChannel:
         try:
             response = await self.agent.handle_message(
                 platform="whatsapp",
-                chat_id=chat_jid,
+                chat_id=self._session_chat(chat_jid),
                 user_name=sender_name,
                 user_platform_id=sender_pn,
                 message=text,
@@ -1804,7 +1907,7 @@ class WhatsAppChannel:
                 _access = (_u or {}).get("access_level") or "public"
             _model = ""
             try:
-                _conv = self.agent.conversations._active.get(f"whatsapp:{chat_jid}")
+                _conv = self.agent.conversations._active.get(f"whatsapp:{self._session_chat(chat_jid)}")
                 if _conv:
                     _model = model_tag(_conv.provider)
             except Exception:
