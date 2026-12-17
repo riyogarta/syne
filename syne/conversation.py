@@ -236,9 +236,10 @@ CURRENT_CONVERSATION: contextvars.ContextVar = contextvars.ContextVar(
     "syne_current_conversation", default=None)
 
 CONSENT_APPROVED_PREFIX = "[Consent: the user pressed Yes on the confirmation button"
+SCRIPTED_NOTHING_LEFT = "NO_REPLY"
 
 
-def consent_approved_result(hash_hex: str, result: str) -> str:
+def consent_approved_result(hash_hex: str, result: str, sent_reply: str = "") -> str:
     """Tool result as stored in the transcript after a held call is approved.
 
     The held row originally carried the Yes/No prompt. Transcript surgery
@@ -249,13 +250,26 @@ def consent_approved_result(hash_hex: str, result: str) -> str:
     needed approving". Keep the approval visible in the record.
     """
     tag = f" (consent {hash_hex})" if hash_hex else ""
+    if sent_reply:
+        # v1.24.77: a scripted line already answered the press. The model
+        # only finishes what is left of the earlier request.
+        tail = (
+            f"This line was already sent to the user as the reply to that "
+            f"press: \"{sent_reply}\". Do not repeat it and do not report "
+            f"the update again. Continue only with what is still left of the "
+            f"user's earlier request (the answer, the next step, the question "
+            f"that needs their decision). If nothing is left, reply with "
+            f"exactly {SCRIPTED_NOTHING_LEFT}.]\n"
+        )
+    else:
+        tail = "Just report the result.]\n"
     return (
         f"{CONSENT_APPROVED_PREFIX}{tag}; the action below ran after that "
         f"approval. The user's following \"ya\" message is that button press. "
         f"Any earlier assistant message saying the action was waiting for "
         f"confirmation was correct at that moment: do not correct, retract or "
-        f"comment on it, and do not explain the button or the approval. Just "
-        f"report the result.]\n"
+        f"comment on it, and do not explain the button or the approval. "
+        f"{tail}"
         f"{result}"
     )
 
@@ -282,10 +296,22 @@ def held_turn_transcript_text(content: str, pending_hash: str) -> str:
     return HELD_TURN_NOTE
 
 
-# Tools whose Yes-button result is answered by script, not by the LLM.
-# Nothing follows these actions, so an LLM continuation only adds risk:
-# it re-reads the transcript and narrates about the button itself.
+# Tools whose Yes-button result is announced by a fixed scripted line.
+# v1.24.77: the LLM still gets one continuation after it, told that the
+# line was sent, so work that was cut by the button (the rest of the reply,
+# the next step) is finished. Before, the script ended the turn and that
+# rest was lost. With nothing left the LLM answers SCRIPTED_NOTHING_LEFT
+# and only the scripted line goes out.
 SCRIPTED_CONSENT_TOOLS = frozenset({"memory_update"})
+
+
+def merge_scripted_continuation(scripted: str, llm_response) -> str:
+    """Reply after Yes on a scripted tool: the fixed line, then whatever
+    the continuation still had to say (nothing for empty or NO_REPLY)."""
+    rest = (llm_response or "").strip()
+    if not rest or rest.upper() == SCRIPTED_NOTHING_LEFT:
+        return scripted
+    return f"{scripted}\n\n{rest}"
 
 
 def scripted_consent_reply(tool_name: str, result: str, args: Optional[dict] = None):
@@ -1840,11 +1866,13 @@ class Conversation:
         # session (bypass ran less than TTL seconds after the hold), so
         # this heuristic is robust in practice. If no match is found we
         # fall back to appending a fresh tool message.
+        _scripted = scripted_consent_reply(pending_tool, result_str, pending_args)
         _patched = False
         try:
             _patched = await self._patch_held_tool_result(
                 pending_tool, pending_hash,
-                consent_approved_result(pending_hash, result_str),
+                consent_approved_result(pending_hash, result_str,
+                                        sent_reply=_scripted or ""),
             )
         except Exception as e:
             logger.warning(f"Consent bypass: patch_held_tool_result failed: {e}")
@@ -1862,15 +1890,12 @@ class Conversation:
             )
 
         # Scripted reply (Riyo, 6 Des 2026): for SCRIPTED_CONSENT_TOOLS the
-        # Yes click is answered by code with a fixed message. No LLM turn.
-        _scripted = scripted_consent_reply(pending_tool, result_str, pending_args)
+        # Yes click is announced by code with a fixed line. v1.24.77: the
+        # LLM continuation below still runs (the tool row tells it the line
+        # was sent) so the rest of the earlier request is not lost; the
+        # line is put in front of whatever it adds.
         if _scripted is not None:
-            try:
-                await self.save_message("assistant", _scripted)
-            except Exception as e:
-                logger.warning(f"Consent bypass: save scripted reply failed: {e}")
-            logger.info(f"Consent bypass: scripted reply for {pending_tool}, no LLM turn")
-            return _scripted
+            logger.info(f"Consent bypass: scripted line for {pending_tool}, continuing")
 
         # ─── LLM continuation ───────────────────────────────────────────────
         # This is what makes multi-step workflows finish. After surgery,
@@ -1909,6 +1934,8 @@ class Conversation:
             self._tool_trace_carry = None
         try:
             llm_response = await self._chat_inner(user_message, message_metadata=None)
+            if _scripted is not None:
+                return merge_scripted_continuation(_scripted, llm_response)
             if llm_response:
                 _has_marker = "[[CONSENT_BUTTONS:hash=" in llm_response
                 _preview = llm_response[:200].replace("\n", " ⏎ ")
@@ -1927,6 +1954,14 @@ class Conversation:
             logger.error(
                 f"Consent bypass continuation failed: {e}", exc_info=True
             )
+
+        if _scripted is not None:
+            # Continuation crashed: the fixed line still reports the action.
+            try:
+                await self.save_message("assistant", _scripted)
+            except Exception as e:
+                logger.warning(f"Consent bypass: save scripted reply failed: {e}")
+            return _scripted
 
         # Fallback: LLM turn crashed or returned nothing — at least surface
         # the raw tool output so the owner still sees what actually ran.
