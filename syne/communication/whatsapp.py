@@ -469,8 +469,8 @@ class WhatsAppChannel:
         return NewAClient(name=self.store, uuid="syne")
 
     def _restricted(self) -> bool:
-        """True on a number other than the owner's primary: there only the
-        number's own user (from_me) can call Syne."""
+        """True on a number other than the owner's primary (its DM sessions
+        get a ~<own number> suffix)."""
         hub = getattr(self, "_hub", None)
         return hub is not None and not hub.is_default(self)
 
@@ -1398,16 +1398,21 @@ class WhatsAppChannel:
         # Several Syne numbers can see the same message (a shared group, or a
         # DM between two of them); the hub lets exactly one handle it.
         hub = getattr(self, "_hub", None)
-        if hub is not None and not hub.admit(
-                self, chat_jid, msg_id, alt_pn or self._local(sender_jid), from_me):
-            return
+        if hub is not None:
+            _qid = ""
+            if is_group:
+                try:
+                    _qid = self._extract_quote(ev)[0] or ""
+                except Exception:
+                    _qid = ""
+            if not hub.admit(self, chat_jid, msg_id, alt_pn or self._local(sender_jid),
+                             from_me, is_group, _qid):
+                return
 
         # A reaction carries no text, so it must be caught before the
         # protocol-only early return below.
         reaction = self._extract_reaction(ev)
         if reaction is not None:
-            if not from_me and self._restricted():
-                return
             if not self._is_duplicate(msg_id):
                 await self._handle_reaction(
                     ev, chat_jid, sender_jid, alt_pn, from_me, is_group, *reaction
@@ -1504,13 +1509,6 @@ class WhatsAppChannel:
                         self, proxy_task, chat_jid, text, caption, media_kind,
                     )
                 return
-
-        # A number other than the owner's primary answers only its own user
-        # (from_me): Riyo, 17 Dec 2026, owner and family call Molt in their
-        # own WhatsApp. Someone else writing "Molt" to that number gets
-        # nothing, so the number never turns into a public bot.
-        if not from_me and self._restricted():
-            return
 
         # The trigger word is MANDATORY everywhere — group and DM alike. The
         # groups row is read ONLY to honour `enabled`; require_mention

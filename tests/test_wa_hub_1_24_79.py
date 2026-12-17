@@ -12,7 +12,8 @@ from syne.communication.whatsapp import WhatsAppChannel  # noqa: E402
 
 def _hub():
     hub = WhatsAppHub.__new__(WhatsAppHub)
-    hub.__dict__.update(_channels={}, _pending=set(), _claims={}, _owner_user_id=1)
+    hub.__dict__.update(_channels={}, _pending=set(), _claims={}, _owner_user_id=1,
+                        _last_speaker={}, _group_seen={})
     from collections import OrderedDict
     hub._claims = OrderedDict()
     owner = SimpleNamespace(number={"id": 1, "user_id": 1, "is_primary": True}, name="owner")
@@ -101,3 +102,40 @@ def test_tg_target():
     assert ch._tg_target() == {"chat_id": 41005565}
     ch.number = {"user_platform": "whatsapp", "user_platform_id": "628"}
     assert ch._tg_target() == {}
+
+
+def test_group_last_syne_speaker_answers():
+    # Riyo, Budi, Yuli(=agha here), Rahmat: molt ... -> the last Syne number answers.
+    hub, owner, agha = _hub()
+    for c in (owner, agha):
+        hub.admit(c, "g@g.us", "A", "62811", c is owner, True)      # Riyo
+        hub.admit(c, "g@g.us", "B", "62899", False, True)           # Budi
+        hub.admit(c, "g@g.us", "C", "62822", c is agha, True)       # Yuli/Agha
+    assert hub.admit(owner, "g@g.us", "D", "62877", False, True) is False
+    assert hub.admit(agha, "g@g.us", "D", "62877", False, True) is True
+
+
+def test_group_reply_to_molt_goes_to_sender_number():
+    hub, owner, agha = _hub()
+    agha._sent_ids = {"X1"}
+    hub.admit(owner, "g@g.us", "A", "62811", True, True)            # owner spoke last
+    assert hub.admit(agha, "g@g.us", "R", "62877", False, True, "X1") is True
+    assert hub.admit(owner, "g@g.us", "R", "62877", False, True, "X1") is False
+
+
+def test_group_unknown_prefers_owner_primary_when_present():
+    hub, owner, agha = _hub()
+    hub.admit(owner, "g@g.us", "A", "62899", False, True)
+    hub.admit(agha, "g@g.us", "A", "62899", False, True)
+    assert hub.admit(agha, "g@g.us", "B", "62877", False, True) is False
+    assert hub.admit(owner, "g@g.us", "B", "62877", False, True) is True
+
+
+def test_group_without_owner_first_claim_answers():
+    hub, owner, agha = _hub()
+    assert hub.admit(agha, "h@g.us", "B", "62877", False, True) is True
+
+
+def test_family_number_answers_anyone_in_dm():
+    hub, owner, agha = _hub()
+    assert hub.admit(agha, "friend@s.whatsapp.net", "M", "62877", False) is True

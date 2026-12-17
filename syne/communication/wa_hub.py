@@ -14,6 +14,10 @@ clients can never pick up the same session. GetFirstDevice is used only when
 wa_numbers is still empty (fresh install), and the number it pairs becomes
 the owner's primary.
 
+Inbound: every number answers anyone who writes the trigger word, like
+the owner's number; in a group the Syne number that wrote last answers
+(see admit()).
+
 Session ids: a DM on a number other than the default one (the owner's
 primary) is kept under "<jid>~<own number>", so two family members talking
 to the same friend never share one conversation. Outbound sends understand
@@ -62,6 +66,10 @@ class WhatsAppHub:
         self._channels: dict = {}      # own phone -> WhatsAppChannel
         self._pending: set = set()     # channels still pairing
         self._claims: OrderedDict = OrderedDict()
+        # group jid -> phone of the Syne number that wrote there last
+        self._last_speaker: dict = {}
+        # group jid -> id() of channels that have seen a message there
+        self._group_seen: dict = {}
         self._members_lock = asyncio.Lock()
         self._owner_user_id: Optional[int] = None
         self._sweeper: Optional[asyncio.Task] = None
@@ -124,18 +132,31 @@ class WhatsAppHub:
     # ── Inbound arbitration ──────────────────────────────────
 
     def admit(self, ch: Any, chat_jid: str, msg_id: str, sender_pn: str,
-              from_me: bool) -> bool:
-        """Should this channel handle this inbound event?
+              from_me: bool, is_group: bool = False, quoted_id: str = "") -> bool:
+        """Should this channel handle this inbound event? (v1.24.82, Riyo 17 Dec 2026)
 
-        A message SENT by another Syne number belongs to that number's
-        channel (its owner typed it, or it is a Syne reply). Otherwise the
-        first channel to see a (chat, id) pair takes it: a group message
-        reaches every Syne number in the group with the same id.
+        Every Syne number behaves like the owner's: anyone can call Molt in
+        its chats. Exactly one number answers:
+          * written by a Syne number (its user, or a Molt reply): that number;
+          * group, a reply to a Molt message: the number that sent it;
+          * group: the Syne number that wrote there last ("Riyo, Budi, Yuli,
+            Rahmat: molt ..." -> Yuli's number answers);
+          * group, nobody known yet: the owner's primary when it is in the
+            group, else whichever number saw the message first;
+          * DM: whichever number saw it first (a DM lives on one number).
         """
-        if not from_me and sender_pn:
-            other = self._channels.get(sender_pn)
-            if other is not None and other is not ch:
-                return False
+        sender_ch = self._channels.get(sender_pn) if sender_pn else None
+        if is_group:
+            seen = self._group_seen.setdefault(chat_jid, set())
+            seen.add(id(ch))
+            if sender_ch is not None:
+                self._last_speaker[chat_jid] = sender_pn
+        if sender_ch is not None:
+            return sender_ch is ch
+        if is_group:
+            target = self._group_target(chat_jid, quoted_id)
+            if target is not None:
+                return target is ch
         if not msg_id:
             return True
         key = f"{chat_jid}|{msg_id}"
@@ -146,6 +167,19 @@ class WhatsAppHub:
                 self._claims.popitem(last=False)
             return True
         return holder is ch
+
+    def _group_target(self, chat_jid: str, quoted_id: str = "") -> Optional[Any]:
+        if quoted_id:
+            for c in self._channels.values():
+                if quoted_id in (getattr(c, "_sent_ids", None) or ()):
+                    return c
+        pn = self._last_speaker.get(chat_jid)
+        if pn and pn in self._channels:
+            return self._channels[pn]
+        d = self.default()
+        if d is not None and id(d) in self._group_seen.get(chat_jid, ()):
+            return d
+        return None
 
     # ── Lifecycle ────────────────────────────────────────────
 
