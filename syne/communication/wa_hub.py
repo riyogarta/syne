@@ -242,8 +242,8 @@ class WhatsAppHub:
                 await wn.set_status(n["id"], "disabled")
                 tmp = WhatsAppChannel(self.agent, self.store, hub=self, number=n)
                 await tmp._notify_user(
-                    f"⚠️ Sesi WhatsApp {n['phone']} tidak ditemukan di server, nomor ini "
-                    "tidak aktif. Pasang ulang lewat /wapair."
+                    f"⚠️ No WhatsApp session for {n['phone']} on the server, this number is "
+                    "now inactive. Pair it again with /wapair."
                 )
                 continue
             n = {**n, "device_jid": dj}
@@ -314,14 +314,14 @@ class WhatsAppHub:
 
         existing = self._channels.get(pn)
         if existing is not None and existing is not ch:
-            await ch._notify_user(f"⚠️ Nomor {pn} sudah tersambung ke Syne. Perangkat baru ini dilepas lagi.")
+            await ch._notify_user(f"⚠️ {pn} is already connected to Syne. The new device was unlinked.")
             self._spawn(self._drop(ch, logout=True))
             return False
         try:
             row = await wn.add(user["id"], pn, device_jid)
         except ValueError:
-            await ch._notify_user(f"⚠️ Nomor {pn} sudah terdaftar atas nama pengguna lain. "
-                                  "Perangkat baru ini dilepas lagi.")
+            await ch._notify_user(f"⚠️ {pn} is already registered to another user. "
+                                  "The new device was unlinked.")
             self._spawn(self._drop(ch, logout=True))
             return False
         ch.number = {
@@ -336,7 +336,7 @@ class WhatsAppHub:
         self._channels[pn] = ch
         ch._qr_msg_id = None
         await ch._notify_user(
-            f"✅ WhatsApp {pn} tersambung" + (" sebagai nomor utama." if row.get("is_primary") else ".")
+            f"✅ WhatsApp {pn} connected" + (" as your primary number." if row.get("is_primary") else ".")
         )
         return True
 
@@ -351,8 +351,8 @@ class WhatsAppHub:
             except Exception as e:
                 logger.debug("[whatsapp] disable %s failed: %s", pn, e)
             await ch._notify_user(
-                f"⚠️ Sesi WhatsApp {pn} terlepas (perangkat tertaut dihapus atau kedaluwarsa). "
-                "Pasang ulang lewat /wapair."
+                f"⚠️ WhatsApp session {pn} ended (linked device removed or expired). "
+                "Pair it again with /wapair."
             )
         if not self._channels and self._registered:
             unregister_channel(CHANNEL_WHATSAPP)
@@ -397,8 +397,8 @@ class WhatsAppHub:
         await asyncio.sleep(PAIR_TIMEOUT_S)
         if ch in self._pending:
             await self._drop(ch)
-            await ch._notify_user("⌛ Pemasangan WhatsApp dibatalkan: belum di-scan atau kodenya "
-                                  "belum dimasukkan dalam 3 menit. Ulangi lewat /wapair.")
+            await ch._notify_user("⌛ WhatsApp pairing cancelled: the QR was not scanned or the code "
+                                  "not entered within 3 minutes. Try again with /wapair.")
 
     async def request_code(self, ch: Any, phone: str, wait_s: float = 20.0) -> tuple:
         """(code, '') or ('', error). The fresh socket needs a moment before

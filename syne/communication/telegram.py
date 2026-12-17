@@ -7800,35 +7800,68 @@ Or just send me a message!"""
         bot = self.app.bot
         hub = get_hub()
         if hub is None:
-            await bot.send_message(chat_id=chat_id, text="⚠️ WhatsApp tidak aktif di server ini.")
+            await bot.send_message(chat_id=chat_id, text="⚠️ WhatsApp is not active on this server.")
             return
         if hub.pending_for(db_user["id"]):
             await bot.send_message(chat_id=chat_id, text=(
-                "⏳ Masih ada pemasangan yang berjalan. Selesaikan dulu, atau tunggu "
-                "3 menit sampai dibatalkan otomatis."))
+                "⏳ A pairing is still in progress. Finish it, or wait 3 minutes "
+                "until it is cancelled."))
             return
         p = normalize_phone(phone) if phone else ""
         if phone and len(p) < 10:
-            await bot.send_message(chat_id=chat_id, text="⚠️ Nomor tidak valid. Contoh: /wapair kode 081234567890")
+            await bot.send_message(chat_id=chat_id, text="⚠️ Invalid number. Example: 081234567890")
             return
         if p and hub.channel_for_phone(p) is not None:
-            await bot.send_message(chat_id=chat_id, text=f"⚠️ Nomor +{p} sudah tersambung ke Syne.")
+            await bot.send_message(chat_id=chat_id, text=f"⚠️ +{p} is already connected to Syne.")
             return
         ch = await hub.start_pairing(db_user, code_mode=bool(p))
         if not p:
             await bot.send_message(chat_id=chat_id, text=(
-                "QR dikirim sebentar lagi di chat ini. Scan dari WhatsApp nomor yang mau "
-                "dipasang: Perangkat tertaut › Tautkan perangkat."))
+                "The QR arrives in this chat shortly. Scan it from the WhatsApp of the "
+                "number to pair: Linked devices › Link a device."))
             return
         code, err = await hub.request_code(ch, p)
         if not code:
             await hub.cancel_pairing(ch)
-            await bot.send_message(chat_id=chat_id, text=f"❌ Kode gagal dibuat: {err}")
+            await bot.send_message(chat_id=chat_id, text=f"❌ Could not get a pairing code: {err}")
             return
         await bot.send_message(chat_id=chat_id, text=(
-            f"Kode: {code}\nNomor: +{p}\n\nDi WhatsApp nomor itu: Perangkat tertaut › "
-            "Tautkan perangkat › Tautkan dengan nomor telepon saja, lalu ketik kodenya. "
-            "Berlaku 3 menit."))
+            f"Code: {code}\nNumber: +{p}\n\nIn WhatsApp on that number: Linked devices › "
+            "Link a device › Link with phone number instead, then enter the code. "
+            "Valid for 3 minutes."))
+
+    def _wapair_expect_phone(self, tg_user_id: int, db_user: dict) -> str:
+        """v1.24.83: the next DM from this user is the number to pair by code
+        (3 minutes). Read by _handle_auth_input -> _process_wapair_phone."""
+        import time as _t
+        self._auth_state[tg_user_id] = {
+            "type": "wapair_phone",
+            "db_user": db_user,
+            "expires": _t.monotonic() + 180,
+        }
+        return "Send the WhatsApp number to pair, e.g. 081234567890.\n/cancel to stop."
+
+    async def _process_wapair_phone(self, user_id: int, chat_id: int, text: str, state: dict) -> bool:
+        """The number for Pair (code) (v1.24.83). Anything that is not a phone
+        number, or a reply after 3 minutes, drops the request and the message
+        goes on as normal chat."""
+        import time as _t
+        from .wa_numbers import looks_like_phone
+        self._auth_state.pop(user_id, None)
+        if _t.monotonic() > state.get("expires", 0):
+            return False
+        if not looks_like_phone(text):
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text="Pairing by code cancelled: that was not a phone number. "
+                     "Open /wapair to try again.")
+            return False
+        try:
+            await self._wapair_start(chat_id, state["db_user"], text.strip())
+        except Exception as e:
+            logger.error(f"/wapair code failed: {type(e).__name__}: {e}", exc_info=True)
+            await self.app.bot.send_message(chat_id=chat_id, text=f"❌ {type(e).__name__}: {e}")
+        return True
 
     async def _cmd_wapair(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Pair / list / remove your own WhatsApp numbers (owner + family, DM)."""
@@ -7842,8 +7875,11 @@ Or just send me a message!"""
                 await update.message.reply_text(err)
                 return
             args = list(context.args or [])
-            if args and args[0].lower() in ("kode", "code"):
-                await self._wapair_start(chat.id, db_user, "".join(args[1:]) or "-")
+            if args and args[0].lower() == "code":
+                if len(args) > 1:
+                    await self._wapair_start(chat.id, db_user, "".join(args[1:]))
+                else:
+                    await update.message.reply_text(self._wapair_expect_phone(user.id, db_user))
                 return
             if args and args[0].lower() == "qr":
                 await self._wapair_start(chat.id, db_user)
@@ -7869,17 +7905,16 @@ Or just send me a message!"""
         hub = get_hub()
 
         if action == "qr":
-            await query.edit_message_text("Menyiapkan QR...")
+            await query.edit_message_text("Preparing QR...")
             await self._wapair_start(msg.chat_id, db_user)
             return
         if action == "code":
-            await query.edit_message_text(
-                "Kirim: /wapair kode 08xxxxxxxxxx (nomor WhatsApp yang mau dipasang).")
+            await query.edit_message_text(self._wapair_expect_phone(query.from_user.id, db_user))
             return
         if nid:
             number = await wn.get(nid)
             if not number or number["user_id"] != db_user["id"]:
-                await query.edit_message_text("⚠️ Nomor itu bukan milikmu.")
+                await query.edit_message_text("⚠️ That number is not yours.")
                 return
             if action == "primary":
                 await wn.set_primary(db_user["id"], nid)
@@ -7887,11 +7922,11 @@ Or just send me a message!"""
                     await hub.refresh_numbers()
             elif action == "del":
                 markup = InlineKeyboardMarkup([[
-                    InlineKeyboardButton("Ya, lepas", callback_data=f"wapair:delok:{nid}"),
-                    InlineKeyboardButton("Batal", callback_data="wapair:menu"),
+                    InlineKeyboardButton("Yes, unpair", callback_data=f"wapair:delok:{nid}"),
+                    InlineKeyboardButton("Cancel", callback_data="wapair:menu"),
                 ]])
                 await query.edit_message_text(
-                    f"Lepas +{number['phone']} dari Syne? Perangkat tertautnya di-logout.",
+                    f"Unpair +{number['phone']} from Syne? Its linked device will be logged out.",
                     reply_markup=markup)
                 return
             elif action == "delok":
@@ -9885,6 +9920,8 @@ Or just send me a message!"""
             return await self._process_discordmembers_input(user_id, chat_id, text, state, context)
         elif auth_type in ("node_token", "node_rename"):
             return await self._process_node_input(user_id, chat_id, text, state, context)
+        elif auth_type == "wapair_phone":
+            return await self._process_wapair_phone(user_id, chat_id, text, state)
 
         return False
 

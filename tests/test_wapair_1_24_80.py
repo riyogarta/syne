@@ -21,8 +21,8 @@ def test_menu_lists_numbers_and_buttons():
     nums = [{"id": 1, "phone": "62811", "is_primary": True, "status": "active"},
             {"id": 2, "phone": "62822", "is_primary": False, "status": "disabled"}]
     text, rows = wn.wapair_menu(nums, {1})
-    assert "+62811 ⭐ utama (tersambung)" in text
-    assert "+62822 (tidak aktif" in text
+    assert "+62811 ⭐ primary (connected)" in text
+    assert "+62822 (inactive" in text
     data = [d for row in rows for _, d in row]
     assert "wapair:qr" in data and "wapair:code" in data
     assert "wapair:primary:2" in data and "wapair:primary:1" not in data
@@ -32,7 +32,7 @@ def test_menu_lists_numbers_and_buttons():
 
 def test_menu_empty():
     text, rows = wn.wapair_menu([])
-    assert "Belum ada" in text and rows == [[("➕ Pasang (QR)", "wapair:qr"), ("🔢 Pasang (kode)", "wapair:code")]]
+    assert "None of your" in text and rows == [[("➕ Pair (QR)", "wapair:qr"), ("🔢 Pair (code)", "wapair:code")]]
 
 
 def test_request_code_retries_until_socket_ready():

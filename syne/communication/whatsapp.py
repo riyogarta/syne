@@ -644,8 +644,8 @@ class WhatsAppChannel:
         try:
             msg_id = await send_photo(
                 png_path,
-                ("📱 Pasang WhatsApp: scan di WhatsApp › Perangkat tertaut › Tautkan "
-                 "perangkat. Kode ini berganti sendiri beberapa kali dan berlaku 3 menit."
+                ("📱 Pair WhatsApp: scan in WhatsApp › Linked devices › Link a device. "
+                 "The code refreshes itself a few times and is valid for 3 minutes."
                  if getattr(self, "new_device", False) else
                  "📱 WhatsApp pairing — scan in WhatsApp › Linked devices › "
                  "Link a device. The code refreshes itself a few times; if it "
