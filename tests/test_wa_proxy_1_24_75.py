@@ -59,7 +59,7 @@ def test_permission_owner_only():
 
 def test_migration_and_schema():
     from syne.db.migrations import CURRENT_SCHEMA_VERSION
-    assert CURRENT_SCHEMA_VERSION == 78
+    assert CURRENT_SCHEMA_VERSION >= 78
     sql = Path(__file__).resolve().parents[1].joinpath("syne/db/schema.sql").read_text()
     assert "CREATE TABLE IF NOT EXISTS wa_proxy_tasks" in sql
     assert "CREATE TABLE IF NOT EXISTS wa_proxy_messages" in sql

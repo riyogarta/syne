@@ -1652,3 +1652,19 @@ CREATE TABLE IF NOT EXISTS wa_proxy_messages (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_wa_proxy_messages_task ON wa_proxy_messages (task_id, id);
+
+-- WhatsApp numbers per user (v1.24.78, Riyo 17 Dec 2026). The whatsmeow
+-- session stays in whatsmeow_device; device_jid points at it.
+CREATE TABLE IF NOT EXISTS wa_numbers (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    phone VARCHAR(32) NOT NULL UNIQUE,     -- digits only, e.g. 628111681624
+    device_jid VARCHAR(100),               -- whatsmeow_device.jid, e.g. 628111681624:54@s.whatsapp.net
+    label VARCHAR(50),
+    is_primary BOOLEAN NOT NULL DEFAULT false,
+    status VARCHAR(16) NOT NULL DEFAULT 'active',  -- active, disabled
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_numbers_one_primary ON wa_numbers (user_id) WHERE is_primary;
+CREATE INDEX IF NOT EXISTS idx_wa_numbers_user ON wa_numbers (user_id);

@@ -1938,6 +1938,48 @@ async def _m78_wa_proxy_tasks(conn) -> None:
     await conn.execute("CREATE INDEX IF NOT EXISTS idx_wa_proxy_messages_task ON wa_proxy_messages (task_id, id);")
 
 
+async def _m79_wa_numbers(conn) -> None:
+    """WhatsApp numbers per user (v1.24.78, Riyo 17 Dec 2026). Idempotent.
+
+    The number already paired (whatsmeow_device) becomes the Telegram
+    owner's primary number, so the running session keeps working.
+    """
+    await conn.execute("""CREATE TABLE IF NOT EXISTS wa_numbers (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    phone VARCHAR(32) NOT NULL UNIQUE,     -- digits only, e.g. 628111681624
+    device_jid VARCHAR(100),               -- whatsmeow_device.jid, e.g. 628111681624:54@s.whatsapp.net
+    label VARCHAR(50),
+    is_primary BOOLEAN NOT NULL DEFAULT false,
+    status VARCHAR(16) NOT NULL DEFAULT 'active',  -- active, disabled
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);""")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_numbers_one_primary ON wa_numbers (user_id) WHERE is_primary;")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_wa_numbers_user ON wa_numbers (user_id);")
+    has_store = await conn.fetchval("SELECT to_regclass('whatsmeow_device') IS NOT NULL")
+    if not has_store:
+        return
+    owner_id = await conn.fetchval(
+        "SELECT id FROM users WHERE platform = 'telegram' AND access_level = 'owner' "
+        "ORDER BY id LIMIT 1"
+    )
+    if owner_id is None:
+        return
+    jid = await conn.fetchval("SELECT jid FROM whatsmeow_device ORDER BY jid LIMIT 1")
+    if not jid:
+        return
+    phone = str(jid).split("@", 1)[0].split(":", 1)[0]
+    if not phone.isdigit():
+        return
+    await conn.execute(
+        "INSERT INTO wa_numbers (user_id, phone, device_jid, is_primary) "
+        "VALUES ($1, $2, $3, NOT EXISTS (SELECT 1 FROM wa_numbers WHERE user_id = $1 AND is_primary)) "
+        "ON CONFLICT (phone) DO NOTHING",
+        owner_id, phone, str(jid),
+    )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2017,6 +2059,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (76, _m76_reply_prefix_follows_identity, "transactional"),
     (77, _m77_drop_whatsapp_reply_prefix, "transactional"),
     (78, _m78_wa_proxy_tasks, "transactional"),
+    (79, _m79_wa_numbers, "transactional"),
 ]
 
 
