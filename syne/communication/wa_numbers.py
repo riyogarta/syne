@@ -227,3 +227,44 @@ async def set_status(number_id: int, status: str) -> None:
             "UPDATE wa_numbers SET status = $2, updated_at = NOW() WHERE id = $1",
             number_id, status,
         )
+
+
+# ── /wapair (v1.24.80) ───────────────────────────────────────
+
+WAPAIR_LEVELS = ("owner", "family")
+
+
+def wapair_check(access_level: str, chat_type: str) -> str:
+    """'' when this user may use /wapair here, else the message to show."""
+    if (access_level or "public") not in WAPAIR_LEVELS:
+        return "⚠️ /wapair hanya untuk owner dan keluarga."
+    if chat_type != "private":
+        return "⚠️ Pakai /wapair di chat pribadi (DM) dengan bot."
+    return ""
+
+
+def wapair_menu(numbers: list, live=frozenset()) -> tuple:
+    """(text, rows of (label, callback_data)) for the /wapair menu."""
+    if numbers:
+        lines = ["Nomor WhatsApp-mu di Syne:"]
+        for n in numbers:
+            tag = " ⭐ utama" if n.get("is_primary") else ""
+            if n.get("status") != "active":
+                st = "tidak aktif, pasang ulang"
+            elif n["id"] in live:
+                st = "tersambung"
+            else:
+                st = "belum tersambung"
+            lines.append(f"• +{n['phone']}{tag} ({st})")
+    else:
+        lines = ["Belum ada nomor WhatsApp-mu yang terpasang di Syne."]
+    lines += ["", "Pasang nomor: tombol QR (scan dari layar lain), atau "
+              "/wapair kode 08xxxxxxxxxx untuk kode 8 huruf (cukup satu HP)."]
+    rows = [[("➕ Pasang (QR)", "wapair:qr"), ("🔢 Pasang (kode)", "wapair:code")]]
+    for n in numbers:
+        row = []
+        if not n.get("is_primary"):
+            row.append((f"⭐ Utamakan {n['phone']}", f"wapair:primary:{n['id']}"))
+        row.append((f"🗑 Lepas {n['phone']}", f"wapair:del:{n['id']}"))
+        rows.append(row)
+    return "\n".join(lines), rows

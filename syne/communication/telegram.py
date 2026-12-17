@@ -330,6 +330,7 @@ class TelegramChannel(WebSearchMenuMixin):
         self.app.add_handler(CommandHandler("evaluator", self._cmd_evaluator))
         self.app.add_handler(CommandHandler("browse", self._cmd_browse))
         self.app.add_handler(CommandHandler("wamembers", self._cmd_wamembers))
+        self.app.add_handler(CommandHandler("wapair", self._cmd_wapair))
         self.app.add_handler(CommandHandler("dcmembers", self._cmd_discordmembers))
         self.app.add_handler(CommandHandler("telemembers", self._cmd_telegrammembers))
         self.app.add_handler(CommandHandler("createability", self._cmd_createability))
@@ -465,6 +466,7 @@ class TelegramChannel(WebSearchMenuMixin):
             BotCommand("version", "Version info"),
             BotCommand("vision", "Switch image analysis provider (owner only)"),
             BotCommand("wamembers", "Manage WhatsApp allowlist (owner only)"),
+            BotCommand("wapair", "Pair your own WhatsApp number (owner/family)"),
             BotCommand("writing", "Switch writing model (owner only)"),
         ]
         for scope in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats(), BotCommandScopeAllGroupChats()):
@@ -2906,6 +2908,7 @@ class TelegramChannel(WebSearchMenuMixin):
 *Users & Groups* (owner)
 /telemembers — Manage Telegram users & groups
 /wamembers — Manage WhatsApp members
+/wapair — Pair your own WhatsApp number (owner/family)
 /dcmembers — Manage Discord members
 /nodes — Manage remote nodes
 
@@ -7767,6 +7770,139 @@ Or just send me a message!"""
 
     # ─── /wamembers command ──────────────────────────────────────────────
 
+    # ── /wapair: WhatsApp numbers per user (v1.24.80, Riyo 17 Dec 2026) ──
+
+    async def _wapair_user(self, tg_user, chat) -> tuple:
+        """(users row, error text). Owner and family only, DM only."""
+        from .wa_numbers import wapair_check
+        db_user = await get_user("telegram", str(tg_user.id)) if tg_user else None
+        err = wapair_check((db_user or {}).get("access_level"), getattr(chat, "type", "") or "")
+        return db_user, err
+
+    async def _wapair_render(self, db_user) -> tuple:
+        from . import wa_numbers as wn
+        from .wa_hub import get_hub
+        numbers = await wn.list_for_user(db_user["id"])
+        hub = get_hub()
+        live = set()
+        if hub is not None:
+            live = {n["id"] for n in numbers if hub.channel_for_number(n["id"]) is not None}
+        text, rows = wn.wapair_menu(numbers, live)
+        markup = InlineKeyboardMarkup(
+            [[InlineKeyboardButton(t, callback_data=d) for t, d in row] for row in rows]
+        )
+        return text, markup
+
+    async def _wapair_start(self, chat_id: int, db_user: dict, phone: str = "") -> None:
+        """Start pairing a new number: QR (phone empty) or 8-letter code."""
+        from .wa_hub import get_hub
+        from .wa_numbers import normalize_phone
+        bot = self.app.bot
+        hub = get_hub()
+        if hub is None:
+            await bot.send_message(chat_id=chat_id, text="⚠️ WhatsApp tidak aktif di server ini.")
+            return
+        if hub.pending_for(db_user["id"]):
+            await bot.send_message(chat_id=chat_id, text=(
+                "⏳ Masih ada pemasangan yang berjalan. Selesaikan dulu, atau tunggu "
+                "3 menit sampai dibatalkan otomatis."))
+            return
+        p = normalize_phone(phone) if phone else ""
+        if phone and len(p) < 10:
+            await bot.send_message(chat_id=chat_id, text="⚠️ Nomor tidak valid. Contoh: /wapair kode 081234567890")
+            return
+        if p and hub.channel_for_phone(p) is not None:
+            await bot.send_message(chat_id=chat_id, text=f"⚠️ Nomor +{p} sudah tersambung ke Syne.")
+            return
+        ch = await hub.start_pairing(db_user, code_mode=bool(p))
+        if not p:
+            await bot.send_message(chat_id=chat_id, text=(
+                "QR dikirim sebentar lagi di chat ini. Scan dari WhatsApp nomor yang mau "
+                "dipasang: Perangkat tertaut › Tautkan perangkat."))
+            return
+        code, err = await hub.request_code(ch, p)
+        if not code:
+            await hub.cancel_pairing(ch)
+            await bot.send_message(chat_id=chat_id, text=f"❌ Kode gagal dibuat: {err}")
+            return
+        await bot.send_message(chat_id=chat_id, text=(
+            f"Kode: {code}\nNomor: +{p}\n\nDi WhatsApp nomor itu: Perangkat tertaut › "
+            "Tautkan perangkat › Tautkan dengan nomor telepon saja, lalu ketik kodenya. "
+            "Berlaku 3 menit."))
+
+    async def _cmd_wapair(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Pair / list / remove your own WhatsApp numbers (owner + family, DM)."""
+        try:
+            user = update.effective_user
+            chat = update.effective_chat
+            if not user or not chat or not update.message:
+                return
+            db_user, err = await self._wapair_user(user, chat)
+            if err:
+                await update.message.reply_text(err)
+                return
+            args = list(context.args or [])
+            if args and args[0].lower() in ("kode", "code"):
+                await self._wapair_start(chat.id, db_user, "".join(args[1:]) or "-")
+                return
+            if args and args[0].lower() == "qr":
+                await self._wapair_start(chat.id, db_user)
+                return
+            text, markup = await self._wapair_render(db_user)
+            await update.message.reply_text(text, reply_markup=markup)
+        except Exception as e:
+            logger.error(f"/wapair failed: {type(e).__name__}: {e}", exc_info=True)
+            if update.message:
+                await update.message.reply_text(f"❌ {type(e).__name__}: {e}")
+
+    async def _handle_wapair_callback(self, query, data: str) -> None:
+        from . import wa_numbers as wn
+        from .wa_hub import get_hub
+        msg = query.message
+        db_user, err = await self._wapair_user(query.from_user, getattr(msg, "chat", None))
+        if err:
+            await query.edit_message_text(err)
+            return
+        parts = data.split(":")
+        action = parts[1] if len(parts) > 1 else ""
+        nid = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
+        hub = get_hub()
+
+        if action == "qr":
+            await query.edit_message_text("Menyiapkan QR...")
+            await self._wapair_start(msg.chat_id, db_user)
+            return
+        if action == "code":
+            await query.edit_message_text(
+                "Kirim: /wapair kode 08xxxxxxxxxx (nomor WhatsApp yang mau dipasang).")
+            return
+        if nid:
+            number = await wn.get(nid)
+            if not number or number["user_id"] != db_user["id"]:
+                await query.edit_message_text("⚠️ Nomor itu bukan milikmu.")
+                return
+            if action == "primary":
+                await wn.set_primary(db_user["id"], nid)
+                if hub is not None:
+                    await hub.refresh_numbers()
+            elif action == "del":
+                markup = InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Ya, lepas", callback_data=f"wapair:delok:{nid}"),
+                    InlineKeyboardButton("Batal", callback_data="wapair:menu"),
+                ]])
+                await query.edit_message_text(
+                    f"Lepas +{number['phone']} dari Syne? Perangkat tertautnya di-logout.",
+                    reply_markup=markup)
+                return
+            elif action == "delok":
+                if hub is not None:
+                    await hub.unpair(number)
+                await wn.remove(db_user["id"], nid)
+                if hub is not None:
+                    await hub.refresh_numbers()
+        text, markup = await self._wapair_render(db_user)
+        await query.edit_message_text(text, reply_markup=markup)
+
     async def _cmd_wamembers(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Manage WhatsApp members via inline keyboard (owner only, DM only)."""
         try:
@@ -11230,6 +11366,11 @@ Or just send me a message!"""
         # re-checked inside the handler.
         if data.startswith("consent:"):
             await self._handle_consent_callback(query, data, context)
+            return
+
+        # /wapair is owner AND family (v1.24.80); access is re-checked inside.
+        if data.startswith("wapair:"):
+            await self._handle_wapair_callback(query, data)
             return
 
         # Auth check — owner only for the rest of the callback surface

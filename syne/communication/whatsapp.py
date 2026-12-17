@@ -359,6 +359,7 @@ class WhatsAppChannel:
         self.number = number
         self.new_device = new_device
         self.pair_user = pair_user
+        self.pair_code_mode = False
         # Where whatsmeow keeps the device state and the Signal keys. Defaults
         # to Syne's own database; see _default_store. whatsmeow owns these
         # tables and prefixes every one of them whatsmeow_*, so they cannot
@@ -613,6 +614,8 @@ class WhatsAppChannel:
         cross-channel is a separate concern and a failure there must not break
         pairing. The path is logged at WARNING so it shows up in `syne logs`.
         """
+        if getattr(self, "pair_code_mode", False):
+            return  # /wapair with a pairing code: no QR wanted
         try:
             import segno  # bundled with neonize
 
@@ -641,9 +644,12 @@ class WhatsAppChannel:
         try:
             msg_id = await send_photo(
                 png_path,
-                "📱 WhatsApp pairing — scan in WhatsApp › Linked devices › "
-                "Link a device. The code refreshes itself a few times; if it "
-                "stops refreshing before you scan, send /restart.",
+                ("📱 Pasang WhatsApp: scan di WhatsApp › Perangkat tertaut › Tautkan "
+                 "perangkat. Kode ini berganti sendiri beberapa kali dan berlaku 3 menit."
+                 if getattr(self, "new_device", False) else
+                 "📱 WhatsApp pairing — scan in WhatsApp › Linked devices › "
+                 "Link a device. The code refreshes itself a few times; if it "
+                 "stops refreshing before you scan, send /restart."),
                 self._qr_msg_id,
                 **self._tg_target(),
             )

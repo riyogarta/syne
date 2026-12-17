@@ -34,6 +34,15 @@ from .whatsapp import WhatsAppChannel, _default_store, _with_sslmode
 logger = logging.getLogger("syne.whatsapp.hub")
 
 _CLAIMS_MAX = 2000
+PAIR_TIMEOUT_S = 180.0  # a /wapair QR or code not used in time is dropped
+
+_HUB = None
+
+
+def get_hub():
+    """The running hub, also while no number is connected (registry then
+    holds nothing). None when WhatsApp is disabled."""
+    return _HUB
 
 
 def split_session_chat(chat_id: str) -> tuple:
@@ -46,6 +55,8 @@ class WhatsAppHub:
     """Runs and routes every WhatsApp number."""
 
     def __init__(self, agent: Any, store: Optional[str] = None):
+        global _HUB
+        _HUB = self
         self.agent = agent
         self.store = _with_sslmode(store or _default_store(agent))
         self._channels: dict = {}      # own phone -> WhatsAppChannel
@@ -335,12 +346,40 @@ class WhatsAppHub:
 
     # ── Pairing (used by /wapair) ────────────────────────────
 
-    async def start_pairing(self, user: dict) -> WhatsAppChannel:
-        """Start a blank device for this user; the QR goes to their Telegram."""
+    def pending_for(self, user_id: int) -> bool:
+        return any((c.pair_user or {}).get("id") == user_id for c in self._pending)
+
+    async def start_pairing(self, user: dict, code_mode: bool = False) -> WhatsAppChannel:
+        """Start a blank device for this user. The QR goes to their Telegram
+        (code_mode: no QR, the caller asks for a pairing code instead)."""
         ch = WhatsAppChannel(self.agent, self.store, hub=self, new_device=True, pair_user=user)
+        ch.pair_code_mode = code_mode
         self._pending.add(ch)
         await ch.start()
+        self._spawn(self._pair_timeout(ch))
         return ch
+
+    async def _pair_timeout(self, ch: Any) -> None:
+        await asyncio.sleep(PAIR_TIMEOUT_S)
+        if ch in self._pending:
+            await self._drop(ch)
+            await ch._notify_user("⌛ Pemasangan WhatsApp dibatalkan: belum di-scan atau kodenya "
+                                  "belum dimasukkan dalam 3 menit. Ulangi lewat /wapair.")
+
+    async def request_code(self, ch: Any, phone: str, wait_s: float = 20.0) -> tuple:
+        """(code, '') or ('', error). The fresh socket needs a moment before
+        whatsmeow accepts PairPhone, so it is retried for wait_s."""
+        last, waited = "no client", 0.0
+        while waited < wait_s:
+            client = getattr(ch, "client", None)
+            if client is not None:
+                try:
+                    return await client.PairPhone(phone=phone, show_push_notification=True), ""
+                except Exception as e:
+                    last = f"{type(e).__name__}: {e}"
+            await asyncio.sleep(1.0)
+            waited += 1.0
+        return "", last
 
     async def cancel_pairing(self, ch: Any) -> None:
         if ch in self._pending:
