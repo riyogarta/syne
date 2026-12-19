@@ -29,12 +29,14 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlparse
 
 MAX_CALLS = 30
 MAX_CHARS = 1500
 MAX_SOURCES = 3
+MAX_HIT_TIMES = 5
 RETRIEVAL = ("memory_search", "history_search", "web_search", "fetch_url")
 
 _CONSENT_MARK = "[[CONSENT_BUTTONS:hash="
@@ -57,6 +59,30 @@ def _host(url) -> str:
         return _clean(urlparse(str(url)).hostname or "", 60)
     except Exception:
         return ""
+
+
+def _hit_times(hits) -> list:
+    """created_at of history_search hits as 'YYYY-MM-DD HH:MM UTC' (v1.24.84),
+    distinct, at most MAX_HIT_TIMES. The rule checker judges a date the
+    draft took from the chat log against these; without them DATE_VERIFY
+    failed every such draft. Unreadable values are skipped."""
+    out: list = []
+    for h in hits if isinstance(hits, list) else []:
+        raw = h.get("created_at") if isinstance(h, dict) else None
+        if not raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(raw))
+        except (TypeError, ValueError):
+            continue
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc)
+        s = dt.strftime("%Y-%m-%d %H:%M UTC")
+        if s not in out:
+            out.append(s)
+        if len(out) >= MAX_HIT_TIMES:
+            break
+    return out
 
 
 def _args_text(name: str, args: dict) -> str:
@@ -103,7 +129,9 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
             sources = hosts[:MAX_SOURCES]
     elif name == "history_search":
         try:
-            count = int(json.loads(text).get("returned"))
+            data = json.loads(text)
+            count = int(data.get("returned"))
+            sources = _hit_times(data.get("hits"))
         except Exception:
             count = None
     elif name == "fetch_url":

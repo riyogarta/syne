@@ -216,7 +216,8 @@ def _build_prompt(
             "Judge any date, time or day-difference in the draft against the "
             "block above. If it agrees, the draft DID verify — that is CLEAN, "
             "not a violation. Flag only a date that contradicts this block or "
-            "that the block cannot support.\n"
+            "that neither this block nor a timestamp in the tool calls above "
+            "(history_search hit times) supports.\n"
         )
     else:
         time_block = ""
@@ -232,7 +233,11 @@ def _build_prompt(
             "this list to judge rules about which sources or collections were "
             "searched, whether a cited source came from a search this turn, "
             "and whether a claimed action really ran. A list cut short says "
-            "how many calls are not shown; do not treat those as missing.\n"
+            "how many calls are not shown; do not treat those as missing. "
+            "The sources of a history_search call are the created_at times "
+            "(UTC) of its hits: a date in the draft that matches one of them, "
+            "read in the timezone of the TIME CONTEXT, was verified from the "
+            "chat log.\n"
         )
     else:
         trace_block = ""
