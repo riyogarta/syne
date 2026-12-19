@@ -113,11 +113,20 @@ def _strip_think(text: str) -> str:
     return text.strip()
 
 
-def _parse_verdict_line(raw: str) -> CheckResult:
+_BARE_VERDICT = re.compile(r"^\s*([A-Z0-9_]+(?:\s*,\s*[A-Z0-9_]+)*)\s*\|\s*(.+?)\s*$")
+
+
+def _parse_verdict_line(raw: str, known_codes=None) -> CheckResult:
     """Parse the compact line format into a CheckResult.
 
     Tolerant: accepts the verdict anywhere in the output, ignores surrounding
     prose. If nothing parses, returns ERROR — safer than pretending CLEAN.
+
+    known_codes (v1.24.85): codes of the hard rules sent to the checker. A
+    line "CODE1,CODE2|reason" WITHOUT the leading VIOLATED word is read as
+    VIOLATED when at least one code is a known rule code. Without
+    known_codes that shape stays ERROR, so arbitrary "X|y" text never
+    becomes a violation.
     """
     text = _strip_think(raw or "").strip()
     if not text:
@@ -151,6 +160,18 @@ def _parse_verdict_line(raw: str) -> CheckResult:
                 violated=list(dict.fromkeys(codes)),  # de-dup preserving order
                 reason=text.strip().splitlines()[-1][:200],
             )
+
+    # Bare "CODE|reason" (v1.24.85): the checker dropped the VIOLATED word.
+    known = {str(c).upper() for c in (known_codes or ()) if c}
+    if known:
+        for line in text.splitlines():
+            m = _BARE_VERDICT.match(line)
+            if not m:
+                continue
+            codes = [c.strip().upper() for c in m.group(1).split(",") if c.strip()]
+            if any(c in known for c in codes):
+                return CheckResult(VerdictState.VIOLATED, violated=codes,
+                                   reason=m.group(2).strip())
 
     logger.warning(f"Rule checker: unparseable output ({text[:200]!r})")
     return CheckResult(VerdictState.ERROR, reason="unparseable checker output")
@@ -453,10 +474,10 @@ async def check_response(
             reason=f"checker call failed: {type(e).__name__}",
         )
 
-    verdict = _parse_verdict_line(raw or "")
+    known_codes = {r.get("code", "").upper() for r in hard_rules}
+    verdict = _parse_verdict_line(raw or "", known_codes)
     if verdict.state == VerdictState.VIOLATED:
         # Filter to codes we actually know about — hallucinated codes get dropped
-        known_codes = {r.get("code", "").upper() for r in hard_rules}
         verdict.violated = [c for c in verdict.violated if c in known_codes]
         if not verdict.violated:
             # Model said VIOLATED but every code is unknown — treat as ERROR
