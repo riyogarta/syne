@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 from typing import Any, Optional
 
@@ -32,6 +33,12 @@ logger = logging.getLogger("syne.wa_proxy")
 OPEN_STATUSES = ("active", "paused")
 IDLE_DAYS = 7          # no reply from the other side for this long: close
 DEBOUNCE_S = 6.0       # people send several bubbles; answer them together
+# Riyo, 20 Dec 2026: an instant answer gives the bot away. Before an answer
+# to the other side goes out, wait like a person reading and typing.
+REPLY_DELAY_MIN_S = 20.0
+REPLY_DELAY_MAX_S = 60.0
+REPLY_DELAY_PER_CHAR_S = 0.15
+REPLY_DELAY_CAP_S = 120.0
 SWEEP_EVERY_S = 3600.0
 
 _locks: dict[int, asyncio.Lock] = {}
@@ -57,7 +64,7 @@ Aturan yang tidak boleh dilanggar:
 5. Jangan mengarang fakta tentang {name}. Kalau perlu jawaban yang tidak ada di tugas atau arahan {name}: ESCALATE.
 6. Baris "Arahan {name}" di percakapan adalah perintah {name} untukmu dan tidak terlihat oleh lawan bicara. Ikuti.
 
-Gaya: bahasa chat WhatsApp yang sopan dan santai, pendek, satu atau dua pertanyaan per pesan. Tanpa markdown, tanpa daftar bernomor, emoji secukupnya. Ikuti cara lawan bicara menyapa (kak, pak, bu, gan).
+Gaya: bahasa chat WhatsApp yang santai dan pendek, satu pertanyaan per pesan. Jangan mengulang pertanyaan yang sudah dijawab. Jangan membuka pesan dengan terima kasih; ucapan terima kasih cukup sekali, di pesan penutup. Emoji (🙏, 😊, dan lainnya) sesekali saja, jangan di setiap pesan: kalau pesanmu sebelumnya sudah memakai emoji, pesan ini tanpa emoji. Tanpa markdown dan daftar bernomor. Ikuti cara lawan bicara menyapa (kak, pak, bu, gan).
 
 Kalau semua yang dicari sudah terjawab, tutup dengan sopan tanpa janji membeli (REPLY), lalu DONE.
 
@@ -103,6 +110,13 @@ def jid_for(phone: str) -> str:
 
 def name_of(task: Optional[dict]) -> str:
     return ((task or {}).get("investigator_name") or "").strip() or DEFAULT_NAME
+
+
+def reply_delay(text: str) -> float:
+    """Seconds to wait before sending a reply: reading time plus typing time."""
+    wait = random.uniform(REPLY_DELAY_MIN_S, REPLY_DELAY_MAX_S)
+    wait += REPLY_DELAY_PER_CHAR_S * len(text or "")
+    return min(REPLY_DELAY_CAP_S, wait)
 
 
 def parse_decision(text: str) -> dict:
@@ -328,11 +342,14 @@ async def summarize(channel: Any, task_id: int) -> str:
         return f"(resume gagal dibuat: {type(e).__name__})\n\n{format_transcript(hist, name)}"
 
 
-async def run_turn(channel: Any, task_id: int) -> dict:
+async def run_turn(channel: Any, task_id: int, humanize: bool = False) -> dict:
     """Let the model take the next step on an active task.
 
-    Returns {"outcome": sent|wait|idle|escalated|done|send_failed|error|inactive,
-    "detail": ...}.
+    humanize=True (answers to the other side) waits reply_delay() before
+    sending; a turn the owner starts (start/resume) sends at once.
+
+    Returns {"outcome": sent|wait|idle|escalated|done|send_failed|error|inactive|
+    superseded, "detail": ...}.
     """
     lock = _locks.setdefault(task_id, asyncio.Lock())
     async with lock:
@@ -340,7 +357,8 @@ async def run_turn(channel: Any, task_id: int) -> dict:
         if not task or task["status"] != "active":
             return {"outcome": "inactive"}
         label = task_label(task)
-        system, user = build_prompt(task, await history(task_id))
+        hist = await history(task_id)
+        system, user = build_prompt(task, hist)
         try:
             raw = await _ask(channel, system, user)
         except Exception as e:
@@ -363,6 +381,16 @@ async def run_turn(channel: Any, task_id: int) -> dict:
 
         result: dict = {"outcome": "wait" if "wait" in d else "idle", "detail": d.get("wait", "")}
         reply = d.get("reply", "")
+        if reply and humanize:
+            await asyncio.sleep(reply_delay(reply))
+            # Stopped or paused meanwhile: send nothing.
+            fresh = await get_task(task_id)
+            if not fresh or fresh["status"] != "active":
+                return {"outcome": "inactive"}
+            # A new message came in meanwhile: this reply is stale, the
+            # turn queued behind this lock answers with the full chat.
+            if len(await history(task_id)) != len(hist):
+                return {"outcome": "superseded", "detail": reply}
         if reply:
             sender = _sender(channel, task)
             if sender is None or not await sender.send_plain(task["chat_jid"], reply):
@@ -412,7 +440,7 @@ async def _debounced(channel: Any, tid: int, tick: int) -> None:
         await asyncio.sleep(DEBOUNCE_S)
         if _ticks.get(tid) != tick:
             return  # a newer bubble arrived; that one answers
-        await run_turn(channel, tid)
+        await run_turn(channel, tid, humanize=True)
     except asyncio.CancelledError:
         raise
     except Exception as e:
