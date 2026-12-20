@@ -35,8 +35,8 @@ IDLE_DAYS = 7          # no reply from the other side for this long: close
 DEBOUNCE_S = 6.0       # people send several bubbles; answer them together
 # Riyo, 20 Dec 2026: an instant answer gives the bot away. Before an answer
 # to the other side goes out, wait like a person reading and typing.
-REPLY_DELAY_MIN_S = 5.0
-REPLY_DELAY_MAX_S = 10.0
+REPLY_DELAY_MIN_S = 1.0
+REPLY_DELAY_MAX_S = 15.0
 REPLY_DELAY_PER_CHAR_S = 0.15
 REPLY_DELAY_CAP_S = 120.0
 SWEEP_EVERY_S = 3600.0
