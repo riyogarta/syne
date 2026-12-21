@@ -87,7 +87,7 @@ _CHECKER_PROMPT_TEMPLATE = """You are a strict but fair compliance checker. Your
 
 HARD RULES:
 {rules_block}
-
+{tools_block}
 TOOL-EXECUTION CONTEXT (authoritative — trust this over the draft's wording):
 {tool_context}
 {trace_block}{time_block}
@@ -181,6 +181,7 @@ def _build_prompt(
     draft: str, user_message: str, hard_rules: list[dict],
     tools_ran: bool = True, time_context: str = "",
     tool_trace: str = "",
+    available_tools=(),
 ) -> str:
     """Compact prompt for the checker LLM. Keeps rule content in DB shape.
 
@@ -205,6 +206,24 @@ def _build_prompt(
         desc = r.get("description", "")
         rules_lines.append(f"- [{code}] {name}: {desc}")
     rules_block = "\n".join(rules_lines)
+
+    # Tools offered to the assistant this turn (Riyo, 22 Dec 2026). Without
+    # this list the checker cannot tell a real capability from an invented
+    # one, so an offer like "mau fotonya kukirim?" was flagged under CAP001.
+    # Names only, sorted, so the block stays identical across calls.
+    names = sorted({str(n).strip() for n in (available_tools or ())
+                    if n and str(n).strip()})
+    if names:
+        tools_block = (
+            "\nTOOLS AVAILABLE TO THE ASSISTANT THIS TURN (system record, "
+            "authoritative): " + ", ".join(names) + "\n"
+            "A statement or offer that the assistant can do something one of "
+            "these tools does is a verified capability, not an unverified "
+            "claim. It is NOT proof that the action was performed this turn; "
+            "judge that from the tool-execution context below.\n"
+        )
+    else:
+        tools_block = ""
 
     trace = (tool_trace or "").strip()
     if trace:
@@ -272,6 +291,7 @@ def _build_prompt(
 
     return _CHECKER_PROMPT_TEMPLATE.format(
         rules_block=rules_block,
+        tools_block=tools_block,
         tool_context=tool_context,
         trace_block=trace_block,
         time_block=time_block,
@@ -408,6 +428,7 @@ async def check_response(
     timeout: float = 120.0,
     judge: Optional[Callable[[str, float], Awaitable[str]]] = None,
     tool_trace: str = "",
+    available_tools=(),
 ) -> CheckResult:
     """Judge a draft response against every hard rule.
 
@@ -440,6 +461,9 @@ async def check_response(
             exception from it is returned as ERROR like any other.
         tool_trace: Rendered tool calls of this turn (syne.tool_trace.render).
             Empty = no section, the tools_ran flag alone is used.
+        available_tools: Names of the tools offered to the assistant this
+            turn. Listed for the checker so a capability claim or offer
+            backed by one of them is not flagged. Empty = no section.
 
     Returns:
         CheckResult with state CLEAN / VIOLATED / ERROR.
@@ -456,7 +480,7 @@ async def check_response(
     prompt = _build_prompt(
         draft, user_message, hard_rules,
         tools_ran=tools_ran, time_context=time_context,
-        tool_trace=tool_trace,
+        tool_trace=tool_trace, available_tools=available_tools,
     )
 
     try:

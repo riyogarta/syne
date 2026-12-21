@@ -3218,6 +3218,7 @@ class Conversation:
                 tools_ran=tools_ran,
                 time_context=self._last_time_context,
                 tool_trace=trace_text,
+                available_tools=setup.get("tool_names") or (),
                 timeout=setup["timeout"],
             )
         self._ts_note_judge("rule_check", attempt, _jsink)
@@ -3353,6 +3354,10 @@ class Conversation:
         except Exception:
             logger.exception("Rule checker setup crashed — rule check skipped this turn")
             rc_setup = None
+        if rc_setup is not None:
+            rc_setup["tool_names"] = sorted(
+                n for n in (_schema_name(s) for s in tool_schemas or []) if n
+            )
         try:
             mg_setup = await self._memory_guard_setup()
         except Exception:
