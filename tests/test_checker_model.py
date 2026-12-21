@@ -1,5 +1,5 @@
 """/checker model picker (Riyo, 15 Nov 2026): the rule checker can run on the
-default model, the evaluator, or any /models entry (security.rule_checker_model)."""
+default model or any /models entry (security.rule_checker_model)."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,14 +131,6 @@ async def test_unavailable_model_is_not_substituted(monkeypatch):
         assert "gone" in str(e)
     else:
         raise AssertionError("unavailable judge must raise")
-
-
-async def test_evaluator_driver_ignores_model_key(monkeypatch):
-    kw, bj, _ = await _run(monkeypatch, {"security.rule_checker_driver": "evaluator",
-                                         "security.rule_checker_model": "flash",
-                                         "memory.evaluator_driver": "ollama"})
-    assert kw["evaluator_driver"] == "ollama" and kw["judge"] is None
-    bj.assert_not_called()
 
 
 # ── config seeding ──────────────────────────────────────────────────────

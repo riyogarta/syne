@@ -1995,6 +1995,30 @@ async def _m80_wa_proxy_per_investigator(conn) -> None:
     )
 
 
+async def _m81_remove_evaluator(conn) -> None:
+    """v1.24.93 (Riyo, 21 Dec 2026). Idempotent.
+
+    The evaluator model (/evaluator, qwen3:0.6b via Ollama) is removed: the
+    rule checker always runs on a /models entry or the default model. A
+    leftover security.rule_checker_driver other than "provider" (the old
+    "evaluator" option) becomes "provider", the four evaluator config keys
+    are deleted and the driver description is refreshed.
+    """
+    from ..rule_checker import DRIVER_CONFIG_DESC
+    await conn.execute(
+        "UPDATE config SET value = '\"provider\"'::jsonb "
+        "WHERE key = 'security.rule_checker_driver' AND value <> '\"provider\"'::jsonb"
+    )
+    await conn.execute(
+        "DELETE FROM config WHERE key IN ('memory.evaluator_driver', "
+        "'memory.evaluator_model', 'memory.evaluator_models', 'memory.active_evaluator')"
+    )
+    await conn.execute(
+        "UPDATE config SET description = $1 WHERE key = 'security.rule_checker_driver'",
+        DRIVER_CONFIG_DESC,
+    )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2076,6 +2100,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (78, _m78_wa_proxy_tasks, "transactional"),
     (79, _m79_wa_numbers, "transactional"),
     (80, _m80_wa_proxy_per_investigator, "transactional"),
+    (81, _m81_remove_evaluator, "transactional"),
 ]
 
 

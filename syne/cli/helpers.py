@@ -151,50 +151,6 @@ def _ensure_ollama(embed_model="qwen3-embedding:0.6b"):
     console.print(f"[green]✓ Model {model_name} ready[/green]")
 
 
-def _ensure_evaluator_model(eval_model="qwen3:0.6b"):
-    """Ensure the Ollama evaluator model is available.
-
-    Non-fatal: if Ollama is not installed or pull fails, just warn.
-    """
-    import shutil
-
-    model_name = eval_model
-    # Estimate download size for display
-    eval_sizes = {
-        "qwen3:0.6b": "~400MB",
-        "qwen3:1.7b": "~1.3GB",
-        "qwen3:4b": "~2.5GB",
-    }
-    download_size = eval_sizes.get(model_name, "~400MB")
-
-    if not shutil.which("ollama"):
-        console.print("[dim]⏭ Ollama not installed — skipping evaluator model[/dim]")
-        return
-
-    # Check if model already exists
-    try:
-        result = subprocess.run(
-            ["ollama", "list"], capture_output=True, text=True, timeout=10,
-        )
-        if any(line.startswith(model_name) for line in result.stdout.splitlines()):
-            console.print(f"[green]✓ Evaluator model {model_name} already available[/green]")
-            return
-    except Exception:
-        pass
-
-    # Pull model
-    console.print(f"\n[bold]Downloading evaluator model {model_name} ({download_size})...[/bold]")
-    console.print("[dim]Used by the rule checker (local, no API costs).[/dim]")
-    sys.stdout.flush()
-    sys.stderr.flush()
-    ret = subprocess.run(["ollama", "pull", model_name]).returncode
-    if ret != 0:
-        console.print(f"[yellow]⚠️ Failed to pull {model_name} — rule checker will need manual setup.[/yellow]")
-        console.print(f"[dim]Try manually: ollama pull {model_name}[/dim]")
-        return
-    console.print(f"[green]✓ Evaluator model {model_name} ready[/green]")
-
-
 def _ensure_ability_ollama_models(syne_dir: str):
     """Ensure Ollama models required by abilities are pulled.
 
@@ -259,21 +215,14 @@ def _ensure_ability_ollama_models(syne_dir: str):
             console.print(f"[green]✓ Model {model_name} ({ability_name}) ready[/green]")
 
 
-def _ensure_evaluator_if_enabled(syne_dir: str):
-    """Ensure Ollama models are available: embedding always; evaluator
-    whenever the rule checker is enabled.
-
-    The evaluator model (memory.evaluator_model, default qwen3:0.6b) is
-    used by security.rule_checker_enabled: every final response is scored
-    against the hard rules; violations trigger a rewrite. The checker
-    defaults ON in fresh installs. If it is on we MUST have the model
-    pulled, otherwise it degrades to fail-open on every turn (silent loss
-    of enforcement). Memory auto-capture, the other former consumer, was
-    removed in 1.22.59.
+def _ensure_ollama_models(syne_dir: str):
+    """Ensure Ollama models are available: the active embedding model and
+    the models abilities need (image_analysis, ...).
 
     Called during `syne update` / `syne updatedev`. Reads the config
     table directly via asyncpg to avoid importing the full Syne stack.
-    Non-fatal: if DB is unreachable, silently skip.
+    Non-fatal: if DB is unreachable, silently skip. The evaluator model
+    (qwen3:0.6b) is no longer pulled: it was removed in 1.24.93.
     """
     import asyncio
 
@@ -286,22 +235,6 @@ def _ensure_evaluator_if_enabled(syne_dir: str):
         import json
         conn = await asyncpg.connect(db_url)
         try:
-            # Read rule-checker status (defaults to True per v1.19.9+).
-            # If the row doesn't exist yet (installs older than the
-            # rule_checker migration), assume True — the migration will
-            # seed 'true' anyway on next start, and pre-fetching the
-            # model is the safe direction.
-            rc_row = await conn.fetchrow(
-                "SELECT value FROM config WHERE key = 'security.rule_checker_enabled'"
-            )
-            rule_checker = bool(json.loads(rc_row["value"])) if rc_row else True
-
-            # Read evaluator model
-            model_row = await conn.fetchrow(
-                "SELECT value FROM config WHERE key = 'memory.evaluator_model'"
-            )
-            eval_model = json.loads(model_row["value"]) if model_row else "qwen3:0.6b"
-
             # Read active embedding model from registry
             embed_model_id = "qwen3-embedding:0.6b"
             active_key_row = await conn.fetchrow(
@@ -317,12 +250,12 @@ def _ensure_evaluator_if_enabled(syne_dir: str):
                         if m.get("key") == active_key:
                             embed_model_id = m.get("model_id", embed_model_id)
                             break
-            return rule_checker, eval_model, embed_model_id
+            return embed_model_id
         finally:
             await conn.close()
 
     try:
-        rule_checker, eval_model, embed_model = asyncio.run(_check())
+        embed_model = asyncio.run(_check())
     except Exception:
         return
 
@@ -334,23 +267,15 @@ def _ensure_evaluator_if_enabled(syne_dir: str):
         console.print("[yellow]⚠️ Ollama setup failed — embedding may not work until fixed.[/yellow]")
         return
 
-    # Evaluator model — pull only when the rule checker needs it.
-    if rule_checker:
-        console.print(
-            f"[dim]Ensuring evaluator model ({eval_model}) — "
-            f"required by: rule-checker...[/dim]"
-        )
-        _ensure_evaluator_model(eval_model=eval_model)
-    else:
-        console.print(
-            "[dim]⏭ Rule checker disabled — skipping evaluator model[/dim]"
-        )
-
     # Ability Ollama models (image_analysis, etc.)
     _ensure_ability_ollama_models(syne_dir)
 
     # Bundled ability pip deps (pdf, office, ...)
     _ensure_ability_pip_deps(syne_dir)
+
+
+# Old name: the `syne update` of an older install still calls it.
+_ensure_evaluator_if_enabled = _ensure_ollama_models
 
 
 # Single source of truth for pip deps of bundled abilities.

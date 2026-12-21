@@ -56,4 +56,4 @@ def test_no_auto_capture_wiring_left():
     schema = (ROOT / "syne/db/schema.sql").read_text()
     assert "memory.auto_capture" not in schema
     assert "memory.auto_evaluate" not in schema
-    assert "memory.evaluator_model" in schema  # rule checker still needs it
+    assert "memory.evaluator_model" not in schema  # evaluator removed in 1.24.93

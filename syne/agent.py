@@ -103,6 +103,13 @@ class SyneAgent:
         self.memory = MemoryEngine(self.provider)
         logger.info("Memory engine ready.")
 
+        # 3.5. Agent name (identity.name) for tool descriptions that name the agent.
+        try:
+            from .db.models import get_identity
+            self._agent_name = str((await get_identity()).get("name") or "").strip()
+        except Exception:
+            self._agent_name = ""
+
         # 4. Built-in Tools (memory, subagent)
         self._register_default_tools()
         logger.info(f"Built-in tools registered: {len(self.tools.list_tools('owner'))}")
@@ -797,7 +804,8 @@ class SyneAgent:
         )
 
         # ── WA proxy (Core): WhatsApp investigation as the owner ──
-        from .tools.wa_proxy import WA_PROXY_TOOL
+        from .tools.wa_proxy import wa_proxy_tool
+        WA_PROXY_TOOL = wa_proxy_tool(getattr(self, "_agent_name", ""))
         self.tools.register(
             name=WA_PROXY_TOOL["name"],
             description=WA_PROXY_TOOL["description"],

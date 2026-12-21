@@ -23,7 +23,7 @@ A self-hosted agent you chat with on Telegram, WhatsApp, Discord or the CLI, wit
 - **Memory written only on request**: nothing is captured automatically. A fact enters memory only when you ask Syne to remember it, and similarity dedup decides insert, update or skip so memory never fills with near-duplicates. This governs what enters memory; it is not a guard against the chat model hallucinating at read time.
 - **Multi-tier permissions** — owner / family / public with Linux-style 3-digit octal per tool. Public users by default get nothing from memory unless you explicitly open specific categories (Rule 765).
 - **Runtime configuration in PostgreSQL** — no `SOUL.md` or `CONFIG.yaml`. Identity, behavior, rules, and config all live in tables, changeable through conversation.
-- **Runs local where it can** — Ollama embeddings + a small local evaluator run on your own server. Chat goes through Anthropic / Google Gemini / Vertex AI / OpenAI / Together / Groq / Codex — with your own API key, or a ChatGPT sign-in.
+- **Runs local where it can** — Ollama embeddings run on your own server. Chat goes through Anthropic / Google Gemini / Vertex AI / OpenAI / Together / Groq / Codex — with your own API key, or a ChatGPT sign-in.
 
 ## Advanced capabilities (opt-in)
 
@@ -47,13 +47,13 @@ These are deliberately separate from the core. The headline use case is chat + m
 
 | Requirement | Details |
 |-------------|---------|
-| **CPU** | 1 vCPU minimum (2+ recommended for Ollama embedding + evaluator) |
+| **CPU** | 1 vCPU minimum (2+ recommended for Ollama embedding) |
 | **OS** | Linux (Ubuntu 24.04+, Debian 12+ — Python 3.11+ required) — also runs on Windows through WSL2 |
 | **Python** | 3.11+ |
 | **RAM** | 2 GB minimum (Ollama loads one model at a time, ~1.3 GB per model). 4 GB recommended for smooth operation |
-| **Storage** | 1 GB base + ~1 GB for Ollama models (embedding + evaluator). ~2.5 GB total recommended |
+| **Storage** | 1 GB base + ~1 GB for Ollama models (embedding). ~2.5 GB total recommended |
 | **Docker** | Required — PostgreSQL 16 + pgvector runs in Docker |
-| **Network** | Outbound HTTPS to: LLM provider (Google/OpenAI/Anthropic), Telegram API, WhatsApp / Discord (only if enabled), Brave Search (optional). Ollama runs locally — no network needed for embedding and memory evaluation |
+| **Network** | Outbound HTTPS to: LLM provider (Google/OpenAI/Anthropic), Telegram API, WhatsApp / Discord (only if enabled), Brave Search (optional). Ollama runs locally — no network needed for embedding |
 
 ---
 
@@ -84,16 +84,16 @@ bash install.sh
 
 ### Server Tiers
 
-During `syne init`, the installer detects your server's CPU and RAM to recommend the best embedding and evaluator models (always local, via Ollama). Higher-tier models produce better memory recall quality. Servers below 2 CPU cores or 2 GB RAM are refused.
+During `syne init`, the installer detects your server's CPU and RAM to recommend the best embedding model (always local, via Ollama). Higher-tier models produce better memory recall quality. Servers below 2 CPU cores or 2 GB RAM are refused.
 
-| Server | CPU | RAM | Embedding | Evaluator |
-|--------|-----|-----|-----------|-----------|
-| Minimal | 2+ core | 2-4 GB | qwen3-embedding:0.6b (1024d) | qwen3:0.6b |
-| Moderate | 2+ core | 4-8 GB | qwen3-embedding:0.6b (1024d) | qwen3:1.7b |
-| Strong | 4+ core | 8-16 GB | qwen3-embedding:4b (2560d) | qwen3:1.7b |
-| Beast | 4+ core | 16+ GB | qwen3-embedding:8b (4096d) | qwen3:4b |
+| Server | CPU | RAM | Embedding |
+|--------|-----|-----|-----------|
+| Minimal | 2+ core | 2-4 GB | qwen3-embedding:0.6b (1024d) |
+| Moderate | 2+ core | 4-8 GB | qwen3-embedding:0.6b (1024d) |
+| Strong | 4+ core | 8-16 GB | qwen3-embedding:4b (2560d) |
+| Beast | 4+ core | 16+ GB | qwen3-embedding:8b (4096d) |
 
-> **Switching embedding models later** — to a model with the **same vector dimension**, memories are kept: run `syne memory reembed-memory --force` to re-embed every memory row (resumable, HNSW index refreshed automatically) and `syne memory reembed-history` for the messages table. Switching to a **different dimension** is not supported without loss: `/embedding` warns and deletes all memories. Choose the embedding model with your server's long-term capacity in mind. The evaluator model can be changed anytime via `/evaluator` in Telegram.
+> **Switching embedding models later** — to a model with the **same vector dimension**, memories are kept: run `syne memory reembed-memory --force` to re-embed every memory row (resumable, HNSW index refreshed automatically) and `syne memory reembed-history` for the messages table. Switching to a **different dimension** is not supported without loss: `/embedding` warns and deletes all memories. Choose the embedding model with your server's long-term capacity in mind.
 
 ### Verify Installation
 
@@ -126,7 +126,7 @@ Syne's memory has one guarantee and one design consequence, stated up front so n
 - **Explicit facts never fade.** Anything you tell Syne to *remember* becomes a memory and stays forever — no cap, no eviction.
 - **Everything else stays in chat history.** What you mention in passing is not copied into memory; Syne finds it again with `history_search` / `history_expand`, reading your own words instead of a paraphrase.
 
-Two components work together: **embedding + knowledge graph** make memories retrievable through both semantic search and entity-relation traversal, and the **evaluator model** powers the rule checker.
+**Embedding + knowledge graph** make memories retrievable through both semantic search and entity-relation traversal.
 
 ### Memory Flow
 
@@ -157,9 +157,9 @@ Both results are injected into the conversation context — the LLM sees everyth
 
 ### The Two Engines
 
-#### 1. Evaluator model — rule checker
+#### 1. Rule checker
 
-A small, local LLM (Ollama qwen3:0.6b, **$0**) can score every final response against the hard rules (`security.rule_checker_*`); a violation triggers a rewrite. Manage it with `/evaluator`. `/checker` picks who judges: the default model (fresh-install default), this evaluator, or any `/models` entry. It no longer decides what to store — memory is only written on explicit request.
+Every final response is scored against the hard rules (`security.rule_checker_*`); a violation triggers a rewrite. `/checker` picks who judges: the default model (fresh-install default) or any `/models` entry (an Ollama entry included).
 
 #### 2. Embedding & Knowledge Graph — "How do I find this later?"
 
@@ -726,8 +726,6 @@ All configuration lives in the `config` table. Change via conversation or `updat
 | Key | Default | Description |
 |-----|---------|-------------|
 | `memory.recall_limit` | `5` | Max memories per query |
-| `memory.evaluator_driver` | `"ollama"` | Evaluator: "ollama" (local) or "provider" (main LLM) |
-| `memory.evaluator_model` | `"qwen3:0.6b"` | Ollama model for evaluation |
 
 ### Session Settings
 
@@ -851,10 +849,9 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 | `/denylist` | Manage shell_guard runtime denylist (binaries + patterns) | Owner |
 | `/models` | Manage LLM models (thinking, reasoning, context, params) | Owner |
 | `/embedding` | Manage embedding models | Owner |
-| `/evaluator` | Manage evaluator model | Owner |
 | `/vision` | Manage vision provider (for OCR / image analysis). Any /models entry (Claude, ChatGPT/Codex, Grok, Gemini, OpenAI-compatible, Ollama, ...); the chat model can stay different. A model that cannot read images shows its own API error. Picking the chat model itself sends images to it directly | Owner |
 | `/imagegen` | Manage image generation provider. Any /models entry (Together, OpenAI, Vertex/Gemini, ChatGPT/Codex, Grok, OpenAI-compatible, ...); chat-only models (Claude, Ollama, ...) draw SVG, rendered to PNG; a model that cannot make images shows its own error | Owner |
-| `/checker` | Rule checker: off, default model, evaluator, or any /models entry (incl. Ollama); `timeout <sec>` | Owner |
+| `/checker` | Rule checker: off, default model, or any /models entry (incl. Ollama); `timeout <sec>` | Owner |
 | `/guard` | Memory guard: on/off and the model that judges drafts (any /models entry, incl. Ollama) | Owner |
 | `/browse` | Browse directories (share session with CLI) | Owner |
 | `/telemembers` | Manage Telegram users & groups (active members only) | Owner |
@@ -1015,7 +1012,6 @@ syne/
 │   │   └── hybrid.py        # Multi-provider with failover
 │   ├── memory/
 │   │   ├── engine.py        # Store, recall, dedup, conflict resolution
-│   │   ├── evaluator.py     # Auto-evaluate (3-layer filter)
 │   │   └── graph.py         # Knowledge graph extraction, storage, recall
 │   ├── tools/               # 28 core tools
 │   ├── abilities/           # Bundled + self-created abilities

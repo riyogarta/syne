@@ -553,12 +553,6 @@ INSERT INTO config (key, value, description) VALUES
     -- Embedding model registry (same pattern as chat model registry)
     ('provider.embedding_models', '[{"key": "together-bge", "label": "Together AI — bge-base-en-v1.5", "driver": "together", "model_id": "BAAI/bge-base-en-v1.5", "auth": "api_key", "credential_key": "credential.together_api_key", "dimensions": 768, "cost": "~$0.008/1M tokens"}, {"key": "google-embed", "label": "Google — text-embedding-004", "driver": "openai_compat", "model_id": "text-embedding-004", "auth": "api_key", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "credential_key": "credential.google_api_key", "dimensions": 768, "cost": "~$0.006/1M tokens"}, {"key": "openai-small", "label": "OpenAI — text-embedding-3-small", "driver": "openai_compat", "model_id": "text-embedding-3-small", "auth": "api_key", "credential_key": "credential.openai_api_key", "dimensions": 1536, "cost": "$0.02/1M tokens"}, {"key": "ollama-qwen3", "label": "Ollama — qwen3-embedding:0.6b (local, FREE)", "driver": "ollama", "model_id": "qwen3-embedding:0.6b", "auth": "none", "base_url": "http://localhost:11434", "dimensions": 1024, "cost": "FREE (local CPU)"}, {"key": "ollama-qwen3-4b", "label": "Ollama — qwen3-embedding:4b (local, FREE)", "driver": "ollama", "model_id": "qwen3-embedding:4b", "auth": "none", "base_url": "http://localhost:11434", "dimensions": 2560, "cost": "FREE (local CPU)"}, {"key": "ollama-qwen3-8b", "label": "Ollama — qwen3-embedding:8b (local, FREE)", "driver": "ollama", "model_id": "qwen3-embedding:8b", "auth": "none", "base_url": "http://localhost:11434", "dimensions": 4096, "cost": "FREE (local CPU)"}]', 'Available embedding models with driver configuration'),
     ('provider.active_embedding', '"together-bge"', 'Currently active embedding model key'),
-    -- Memory evaluator config (local Ollama to avoid main LLM rate limits)
-    ('memory.evaluator_driver', '"ollama"', 'Driver for memory evaluator: "ollama" (local) or "provider" (main LLM)'),
-    ('memory.evaluator_model', '"qwen3:0.6b"', 'Ollama model for memory evaluation'),
-    -- Evaluator model registry (CRUD via /evaluator)
-    ('memory.evaluator_models', '[{"key":"qwen3-0-6b","label":"qwen3:0.6b (Ollama)","driver":"ollama","model_id":"qwen3:0.6b","base_url":"http://localhost:11434"}, {"key":"qwen3-1-7b","label":"qwen3:1.7b (Ollama)","driver":"ollama","model_id":"qwen3:1.7b","base_url":"http://localhost:11434"}, {"key":"qwen3-4b","label":"qwen3:4b (Ollama)","driver":"ollama","model_id":"qwen3:4b","base_url":"http://localhost:11434"}]', 'Evaluator model registry'),
-    ('memory.active_evaluator', '"qwen3-0-6b"', 'Active evaluator model key'),
     ('embedding.recall_timeout', '90', 'Seconds the recall embed waits for the embedding service before the turn is refused. A cold Ollama model load (for example after an OS update restarted Ollama) took about 12s on CPU; a shorter wait cancels the load so the model never becomes ready.'),
     -- System timezone
     ('system.timezone', '"UTC"', 'System timezone (IANA format, e.g. Asia/Jakarta, America/New_York)')
@@ -839,7 +833,7 @@ FROM config WHERE key = 'credential.google_ai_api_key'
 ON CONFLICT (key) DO NOTHING;
 
 -- v0.24.2: (removed) — was re-adding embedding/evaluator models on every update,
--- overriding user deletions. Models can be added via /embedding and /evaluator.
+-- overriding user deletions. Models can be added via /embedding.
 
 -- v0.24.6: add web_search.driver config, update web_search.api_key description
 INSERT INTO config (key, value, description) VALUES
@@ -1075,12 +1069,12 @@ INSERT INTO config (key, value, description) VALUES
 ON CONFLICT (key) DO NOTHING;
 
 -- Migration: security.rule_checker_* — hard-rule compliance checker on final responses.
--- Runs the evaluator model against every final assistant draft; violations trigger
+-- Runs the checker model against every final assistant draft; violations trigger
 -- a rewrite (bounded), errors fail-open with a warning tag prepended to the reply.
 INSERT INTO config (key, value, description) VALUES
     ('security.rule_checker_enabled', 'true', 'When true, every final assistant response is run through a checker model against the hard rules before being sent. Violations trigger a rewrite (shared budget security.rewrite_budget); checker errors fail-open with a warning tag prepended.'),
     ('security.rewrite_budget', '10', 'How many rewrites one reply may use in total, shared by the rule checker and the memory guard. Every rewrite goes back to the rule checker, then the guard, so the sent reply passed every check that ran. 0 = check only, no rewrite. Clamped 0-20. When it runs out the last draft is sent with a warning tag. Usage per reply is stored in messages.metadata turn_stats.rewrites (budget, used, triggers, outcome).'),
-    ('security.rule_checker_driver', '"provider"', 'Which model powers the rule checker. "provider" (default) = a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. "evaluator" = the model under memory.evaluator_driver + memory.evaluator_model (e.g. qwen3:0.6b via Ollama). Owner switches this via /checker.')
+    ('security.rule_checker_driver', '"provider"', 'Which model powers the rule checker. Always "provider": a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. The Ollama evaluator option was removed in 1.24.93. Owner switches the model via /checker.')
 ON CONFLICT (key) DO NOTHING;
 
 -- memory.guard_* — final draft checked against stored decisions/preferences/lessons
@@ -1105,7 +1099,7 @@ INSERT INTO config (key, value, description) VALUES
     ('security.consent_mode', '"sliding"', 'TTL mode: "sliding" refreshes the clock on every reuse (active work keeps its grant alive), "fixed" expires from the original grant time regardless of reuse.'),
     ('security.rule_checker_enabled', 'true', 'When true, every final assistant response is run through a checker model against the hard rules before being sent. Violations trigger a rewrite (shared budget security.rewrite_budget); checker errors fail-open with a warning tag prepended.'),
     ('security.rewrite_budget', '10', 'How many rewrites one reply may use in total, shared by the rule checker and the memory guard. Every rewrite goes back to the rule checker, then the guard, so the sent reply passed every check that ran. 0 = check only, no rewrite. Clamped 0-20. When it runs out the last draft is sent with a warning tag. Usage per reply is stored in messages.metadata turn_stats.rewrites (budget, used, triggers, outcome).'),
-    ('security.rule_checker_driver', '"provider"', 'Which model powers the rule checker. "provider" (default) = a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. "evaluator" = the model under memory.evaluator_driver + memory.evaluator_model (e.g. qwen3:0.6b via Ollama). Owner switches this via /checker.')
+    ('security.rule_checker_driver', '"provider"', 'Which model powers the rule checker. Always "provider": a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. The Ollama evaluator option was removed in 1.24.93. Owner switches the model via /checker.')
 ON CONFLICT (key) DO NOTHING;
 
 -- ============================================================

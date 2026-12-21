@@ -327,7 +327,6 @@ class TelegramChannel(WebSearchMenuMixin):
         self.app.add_handler(CommandHandler("models", self._cmd_models))
         self.app.add_handler(CommandHandler("embedding", self._cmd_embedding))
         self.app.add_handler(CommandHandler("search", self._cmd_search))
-        self.app.add_handler(CommandHandler("evaluator", self._cmd_evaluator))
         self.app.add_handler(CommandHandler("browse", self._cmd_browse))
         self.app.add_handler(CommandHandler("wamembers", self._cmd_wamembers))
         self.app.add_handler(CommandHandler("wapair", self._cmd_wapair))
@@ -437,13 +436,12 @@ class TelegramChannel(WebSearchMenuMixin):
             BotCommand("denylist", "Manage shell command denylist (owner only)"),
             BotCommand("browse", "Browse directories (share session with CLI)"),
             BotCommand("cancel", "Cancel active operation"),
-            BotCommand("checker", "Rule checker: off / default / evaluator / any /models entry (owner only)"),
+            BotCommand("checker", "Rule checker: off / default / any /models entry (owner only)"),
             BotCommand("citation", "Citation check: on/off (owner only)"),
             BotCommand("consent", "Toggle consent gate for destructive tools (on/off)"),
             BotCommand("createability", "Toggle ability-creation gate (owner only, on/off)"),
             BotCommand("dcmembers", "Manage Discord members (owner only)"),
             BotCommand("embedding", "Manage embedding models (owner only)"),
-            BotCommand("evaluator", "Manage evaluator model (owner only)"),
             BotCommand("guard", "Memory guard: on/off and judge model (owner only)"),
             BotCommand("help", "Available commands"),
             BotCommand("kgextract", "KG extraction: on/off and model (owner only)"),
@@ -2889,14 +2887,13 @@ class TelegramChannel(WebSearchMenuMixin):
 /models — Manage LLM (chat) models
 /embedding — Manage embedding model
 /search — Manage web search providers
-/evaluator — Manage memory-evaluator model
 /imagegen — Switch image-generation provider
 /vision — Switch image-analysis provider
 /writing — Switch writing model
 
 *Security* (owner)
 /consent — Toggle consent gate for destructive tools
-/checker — Rule checker: off, default model, evaluator, any /models entry, or timeout <sec>
+/checker — Rule checker: off, default model, any /models entry, or timeout <sec>
 /citation — Citation check: on/off
 /guard — Memory guard: on/off and judge model (from /models)
 /kgextract — KG extraction: on/off and model (from /models)
@@ -3052,12 +3049,6 @@ Or just send me a message!"""
             f"💭 Thinking: {self._format_thinking_level(thinking_budget)} | Reasoning: {'ON' if reasoning_visible else 'OFF'}",
         ]
 
-        # Evaluator model
-        eval_models = await get_config("memory.evaluator_models", [])
-        active_eval_key = await get_config("memory.active_evaluator", None)
-        active_eval_entry = next((m for m in eval_models if m.get("key") == active_eval_key), None) if eval_models and active_eval_key else None
-        eval_label = active_eval_entry.get("label", active_eval_key or "?") if active_eval_entry else (active_eval_key or "none")
-        status_lines.append(f"🔬 Evaluator: {eval_label}")
 
         # Credential summary
         try:
@@ -3140,261 +3131,6 @@ Or just send me a message!"""
             pass
 
         await update.message.reply_text("\n".join(lines))
-
-    async def _cmd_evaluator(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /evaluator command — manage evaluator model (rule checker)."""
-        user = update.effective_user
-        existing_user = await get_user("telegram", str(user.id))
-        access_level = existing_user.get("access_level", "public") if existing_user else "public"
-        if access_level != "owner":
-            await update.message.reply_text("⚠️ Only the owner can manage the evaluator.")
-            return
-        await self._eval_menu_main(update)
-
-    async def _eval_menu_main(self, update_or_query):
-        """Render evaluator model list."""
-        eval_models = await get_config("memory.evaluator_models", [])
-        active_key = await get_config("memory.active_evaluator", "qwen3-0-6b")
-
-        buttons = []
-        for m in eval_models:
-            key = m.get("key", "")
-            label = m.get("label", key)
-            prefix = "✅ " if key == active_key else ""
-            buttons.append([InlineKeyboardButton(
-                f"{prefix}{label}", callback_data=f"eval:detail:{key}"
-            )])
-        buttons.append([InlineKeyboardButton("➕ Add Evaluator", callback_data="eval:add_menu")])
-
-        count = len(eval_models)
-        text = f"🔬 <b>Evaluator</b> — {count} registered"
-        markup = InlineKeyboardMarkup(buttons)
-
-        if hasattr(update_or_query, 'message') and update_or_query.message:
-            await update_or_query.message.reply_text(text, parse_mode="HTML", reply_markup=markup)
-        else:
-            await update_or_query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
-
-    async def _eval_menu_detail(self, query, eval_key: str):
-        """Show evaluator model detail submenu."""
-        eval_models = await get_config("memory.evaluator_models", [])
-        active_key = await get_config("memory.active_evaluator", "qwen3-0-6b")
-        entry = next((m for m in eval_models if m.get("key") == eval_key), None)
-        if not entry:
-            await query.edit_message_text("❌ Evaluator model not found.")
-            return
-
-        label = entry.get("label", eval_key)
-        driver = entry.get("driver", "?")
-        model_id = entry.get("model_id", "?")
-        is_active = eval_key == active_key
-
-        text = (
-            f"🔬 <b>{label}</b>\n\n"
-            f"Driver: <code>{driver}</code> | Model: <code>{model_id}</code>"
-        )
-        if is_active:
-            text += "\n✅ <b>Active</b>"
-
-        buttons = []
-        if not is_active:
-            buttons.append([InlineKeyboardButton("✅ Set Active", callback_data=f"eval:set_active:{eval_key}")])
-        buttons.append([InlineKeyboardButton("🗑 Delete", callback_data=f"eval:delete_confirm:{eval_key}")])
-        buttons.append([InlineKeyboardButton("⬅️ Back", callback_data="eval:main")])
-
-        await query.edit_message_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(buttons))
-
-    async def _handle_eval_callback(self, query, data: str):
-        """Handle all eval:* callback routing."""
-        user = query.from_user
-
-        if data == "eval:main":
-            await self._eval_menu_main(query)
-
-        elif data.startswith("eval:detail:"):
-            eval_key = data.split(":", 2)[2]
-            await self._eval_menu_detail(query, eval_key)
-
-        elif data.startswith("eval:set_active:"):
-            eval_key = data.split(":", 2)[2]
-            eval_models = await get_config("memory.evaluator_models", [])
-            entry = next((m for m in eval_models if m.get("key") == eval_key), None)
-            if not entry:
-                await query.answer("Evaluator not found", show_alert=True)
-                return
-            await set_config("memory.active_evaluator", eval_key)
-            await set_config("memory.evaluator_driver", entry.get("driver", "ollama"))
-            await set_config("memory.evaluator_model", entry.get("model_id", ""))
-            await query.answer(f"Active → {entry.get('label', eval_key)}")
-            await self._eval_menu_main(query)
-
-        elif data.startswith("eval:delete_confirm:"):
-            eval_key = data.split(":", 2)[2]
-            eval_models = await get_config("memory.evaluator_models", [])
-            entry = next((m for m in eval_models if m.get("key") == eval_key), None)
-            if not entry:
-                await query.answer("Evaluator not found", show_alert=True)
-                return
-            await query.edit_message_text(
-                f"🗑 <b>Delete {entry.get('label', eval_key)}?</b>",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [
-                        InlineKeyboardButton("🗑 Yes, Delete", callback_data=f"eval:delete:{eval_key}"),
-                        InlineKeyboardButton("❌ Cancel", callback_data=f"eval:detail:{eval_key}"),
-                    ],
-                ]),
-            )
-
-        elif data.startswith("eval:delete:"):
-            eval_key = data.split(":", 2)[2]
-            eval_models = await get_config("memory.evaluator_models", [])
-            active_key = await get_config("memory.active_evaluator", "qwen3-0-6b")
-            eval_models = [m for m in eval_models if m.get("key") != eval_key]
-            await set_config("memory.evaluator_models", eval_models)
-            if eval_key == active_key and eval_models:
-                new_active = eval_models[0]
-                await set_config("memory.active_evaluator", new_active["key"])
-                await set_config("memory.evaluator_driver", new_active.get("driver", "ollama"))
-                await set_config("memory.evaluator_model", new_active.get("model_id", ""))
-            await query.answer("Evaluator deleted")
-            await self._eval_menu_main(query)
-
-        elif data == "eval:add_menu":
-            drivers = [
-                ("ollama", "Ollama (local, FREE)"),
-                ("provider", "Use main chat LLM"),
-            ]
-            buttons = [
-                InlineKeyboardButton(label, callback_data=f"eval:add:{key}")
-                for key, label in drivers
-            ]
-            buttons.append(InlineKeyboardButton("⬅️ Back", callback_data="eval:main"))
-            keyboard = [[btn] for btn in buttons]
-            await query.edit_message_text(
-                "🔬 <b>Add Evaluator</b>\n\n"
-                "Choose a driver:",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup(keyboard),
-            )
-
-        elif data.startswith("eval:add:"):
-            driver = data.split(":", 2)[2]
-            if driver == "provider":
-                # Use the active chat model directly
-                active_model_key = await get_config("provider.active_model", "gemini-pro")
-                models = await get_config("provider.models", [])
-                chat_entry = next((m for m in models if m.get("key") == active_model_key), None)
-                chat_label = chat_entry.get("label", active_model_key) if chat_entry else active_model_key
-                chat_model_id = chat_entry.get("model_id", active_model_key) if chat_entry else active_model_key
-
-                entry = {
-                    "key": f"provider-{active_model_key}",
-                    "label": f"{chat_label} (main LLM)",
-                    "driver": "provider",
-                    "model_id": chat_model_id,
-                }
-                eval_models = await get_config("memory.evaluator_models", [])
-                existing = next((m for m in eval_models if m["key"] == entry["key"]), None)
-                if existing:
-                    await query.answer("Already registered", show_alert=True)
-                    return
-                eval_models.append(entry)
-                await set_config("memory.evaluator_models", eval_models)
-                await query.answer(f"Added: {entry['label']}")
-                await self._eval_menu_main(query)
-            else:
-                # Ollama — multi-step: ask for model_id
-                self._auth_state[user.id] = {
-                    "type": "eval_add",
-                    "driver": driver,
-                    "step": "model_id",
-                }
-                try:
-                    await query.answer()
-                except Exception:
-                    pass
-                await (query._bot or self.app.bot).send_message(
-                    chat_id=query.message.chat_id,
-                    text=(
-                        "🔬 <b>Add Evaluator — Ollama</b>\n\n"
-                        "Send the model ID (e.g. <code>qwen3:0.6b</code>, <code>gemma3:1b</code>).\n\n"
-                        "Send /cancel to abort."
-                    ),
-                    parse_mode="HTML",
-                )
-
-    async def _process_addeval_input(self, user_id: int, chat_id: int, text: str, state: dict, context) -> bool:
-        """Multi-step evaluator model addition flow."""
-        bot = context.bot if context else self.app.bot
-        step = state.get("step", "")
-        text = text.strip()
-
-        if step == "model_id":
-            if not text or " " in text or "\n" in text:
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text="\u274c Invalid model ID (no spaces or newlines). Resend it, or /cancel to abort.",
-                )
-                return True
-            state["model_id"] = text
-            state["step"] = "label"
-            await bot.send_message(
-                chat_id=chat_id,
-                text=f"Model ID: <code>{text}</code>\n\n"
-                     f"Send a <b>display label</b> (e.g. <code>qwen3:0.6b (Ollama)</code>).\n"
-                     f"Or send <code>.</code> to auto-generate.",
-                parse_mode="HTML",
-            )
-            return True
-
-        elif step == "label":
-            model_id = state.get("model_id", "")
-            driver = state.get("driver", "ollama")
-            if text == ".":
-                label = f"{model_id} (Ollama)"
-            else:
-                label = text
-
-            entry = {
-                "key": _make_model_key(model_id, driver),
-                "label": label,
-                "driver": driver,
-                "model_id": model_id,
-            }
-            if driver == "ollama":
-                entry["base_url"] = "http://localhost:11434"
-
-            eval_models = await get_config("memory.evaluator_models", [])
-            existing = next((m for m in eval_models if m["key"] == entry["key"]), None)
-            if existing:
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text=f"⚠️ Evaluator <code>{entry['key']}</code> already exists.",
-                    parse_mode="HTML",
-                )
-                self._auth_state.pop(user_id, None)
-                return True
-
-            eval_models.append(entry)
-            await set_config("memory.evaluator_models", eval_models)
-
-            await bot.send_message(
-                chat_id=chat_id,
-                text=(
-                    f"✅ <b>Evaluator added:</b>\n\n"
-                    f"• Key: <code>{entry['key']}</code>\n"
-                    f"• Label: {entry['label']}\n"
-                    f"• Driver: {driver}\n\n"
-                    f"Use /evaluator to manage."
-                ),
-                parse_mode="HTML",
-            )
-            logger.info(f"Evaluator added: {entry}")
-            self._auth_state.pop(user_id, None)
-            return True
-
-        return False
 
     # ── Image Generation / Vision: model picked from the /models registry ──
 
@@ -4080,9 +3816,6 @@ Or just send me a message!"""
 
         Options:
           * off — disable the checker entirely. Responses ship unevaluated.
-          * evaluator — the model set under memory.evaluator_driver +
-            memory.evaluator_model (default: qwen3:0.6b via Ollama, cheap
-            and local).
           * provider — the DEFAULT model (provider.active_model, never a
             per-chat override), or the /models entry named in
             security.rule_checker_model (Riyo, 15 Nov 2026). Fresh-install
@@ -4150,7 +3883,6 @@ Or just send me a message!"""
         current = await get_config("security.rule_checker_driver", "provider")
         if isinstance(current, str):
             current = current.strip().lower()
-        eval_model = await get_config("memory.evaluator_model", "qwen3:0.6b")
         main_model = await _checker_default_model_label()
         try:
             timeout_s = int(float(
@@ -4169,9 +3901,9 @@ Or just send me a message!"""
             await self._checker_menu_main(update)
             return
 
-        if choice not in ("off", "evaluator", "provider"):
+        if choice not in ("off", "provider"):
             await update.message.reply_text(
-                "❌ Use: `off`, `evaluator`, `provider`, or `timeout <seconds>` "
+                "❌ Use: `off`, `provider`, or `timeout <seconds>` "
                 "(or call `/checker` with no argument for buttons).",
                 parse_mode="Markdown",
             )
@@ -4191,20 +3923,20 @@ Or just send me a message!"""
         if choice == "provider":
             # "provider" by name = the default model; a /models pick is menu-only.
             await set_config("security.rule_checker_model", "")
-        picked_model = eval_model if choice == "evaluator" else main_model
+        picked_model = main_model
         await update.message.reply_text(
             f"🛡 Rule checker **on** — driver **{choice}** (`{picked_model}`), "
             f"timeout {timeout_s}s.",
             parse_mode="Markdown",
         )
 
-    # ── Rule checker: off / default model / evaluator / any /models entry ──
+    # ── Rule checker: off / default model / any /models entry ──
 
     async def _checker_menu_main(self, update_or_query, note: str = ""):
         """Render the /checker menu (Riyo, 15 Nov 2026).
 
         Off, Default (provider.active_model, never a per-chat override),
-        Evaluator (memory.evaluator_model), then every /models entry. A
+        then every /models entry. A
         /models pick writes security.rule_checker_model and sets the driver
         to "provider"; Default clears the model key.
         """
@@ -4219,7 +3951,6 @@ Or just send me a message!"""
         driver = driver.strip().lower() if isinstance(driver, str) else "provider"
         model_key = await get_config("security.rule_checker_model", "")
         model_key = model_key.strip() if isinstance(model_key, str) else ""
-        eval_model = str(await get_config("memory.evaluator_model", "qwen3:0.6b"))
         default_label = await _checker_default_model_label()
         try:
             timeout_s = int(float(await get_config("security.rule_checker_timeout", 120)))
@@ -4230,13 +3961,10 @@ Or just send me a message!"""
         active_key = await get_config("provider.active_model", "")
 
         # Same precedence as Conversation._rule_checker_setup:
-        # disabled wins; any driver other than "provider" runs the evaluator.
+        # disabled wins.
         if not enabled:
             active = "off"
             current_text = "<b>Off</b> — replies are sent unchecked"
-        elif driver != "provider":
-            active = "evaluator"
-            current_text = f"<b>Evaluator</b> (<code>{_html.escape(eval_model)}</code>)"
         elif not model_key:
             active = "provider"
             current_text = f"<b>Default</b> ({_html.escape(default_label)})"
@@ -4263,7 +3991,6 @@ Or just send me a message!"""
         buttons = [
             _row("Off", "off"),
             _row(f"Default ({default_label})", "provider"),
-            _row(f"Evaluator ({eval_model})", "evaluator"),
         ]
         for m in self._sort_models_for_display(models, active_key):
             key = m.get("key", "")
@@ -4298,10 +4025,6 @@ Or just send me a message!"""
         if choice == "off":
             await set_config("security.rule_checker_enabled", False)
             note = "Rule checker turned <b>OFF</b>."
-        elif choice == "evaluator":
-            await set_config("security.rule_checker_enabled", True)
-            await set_config("security.rule_checker_driver", "evaluator")
-            note = "Rule checker set to <b>Evaluator</b>."
         elif choice == "provider":
             await set_config("security.rule_checker_enabled", True)
             await set_config("security.rule_checker_driver", "provider")
@@ -9906,8 +9629,6 @@ Or just send me a message!"""
             return await self._process_embed_edit_label(user_id, chat_id, text, state, context)
         elif auth_type == "embed_keep_alive":
             return await self._process_embed_keep_alive(user_id, chat_id, text, state, context)
-        elif auth_type == "eval_add":
-            return await self._process_addeval_input(user_id, chat_id, text, state, context)
         elif auth_type == "group_alias":
             return await self._process_group_alias_input(user_id, chat_id, text, state, context)
         elif auth_type == "group_add":
@@ -11430,8 +11151,6 @@ Or just send me a message!"""
         elif data.startswith("embed:"):
             await self._handle_embed_callback(query, data)
 
-        elif data.startswith("eval:"):
-            await self._handle_eval_callback(query, data)
 
         elif data.startswith("vision:"):
             await self._handle_vision_callback(query, data)

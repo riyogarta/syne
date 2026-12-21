@@ -182,7 +182,7 @@ async def wa_proxy_handler(
 WA_PROXY_TOOL = {
     "name": "wa_proxy",
     "description": (
-        "Owner and family. WhatsApp investigation proxy: Molt chats from the caller's OWN "
+        "Owner and family. WhatsApp investigation proxy: {agent} chats from the caller's OWN "
         "WhatsApp number (paired with /wapair; their primary unless from_number names another) "
         "AS the caller, with one number to find something out, without trigger word or reply "
         "marker. Limits: no deals/payments, never admits being a bot; personal questions (name, "
@@ -202,7 +202,7 @@ WA_PROXY_TOOL = {
         "properties": {
             "action": {"type": "string", "enum": ["start", "resume", "stop", "status", "list"]},
             "phone": {"type": "string", "description": "WhatsApp number to investigate, e.g. 08980500114 or 628980500114"},
-            "goal": {"type": "string", "description": "start: what to find out, in the caller's words plus any facts Molt may share"},
+            "goal": {"type": "string", "description": "start: what to find out, in the caller's words plus any facts {agent} may share"},
             "prior_chat": {"type": "string", "description": "Earlier conversation, labelled per speaker"},
             "note": {"type": "string", "description": "resume: the caller's direction"},
             "task_id": {"type": "integer", "description": "Task id instead of phone"},
@@ -213,3 +213,16 @@ WA_PROXY_TOOL = {
     "handler": wa_proxy_handler,
     "permission": TOOL_PERMISSIONS.get("wa_proxy", 0o660),
 }
+
+
+def wa_proxy_tool(agent_name: str = "") -> dict:
+    """WA_PROXY_TOOL with the agent's own name (identity.name) filled in,
+    so the description never carries another install's agent name."""
+    import copy
+    name = (agent_name or "").strip() or "the assistant"
+    params = copy.deepcopy(WA_PROXY_TOOL["parameters"])
+    goal = params["properties"]["goal"]
+    goal["description"] = goal["description"].replace("{agent}", name)
+    return {**WA_PROXY_TOOL,
+            "description": WA_PROXY_TOOL["description"].replace("{agent}", name),
+            "parameters": params}

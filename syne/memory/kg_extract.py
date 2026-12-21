@@ -1463,7 +1463,23 @@ def writer_levels() -> frozenset:
                      if has_permission(get_permission_digit(perm, lvl), "w"))
 
 
-def speaker_of(content: str, role: str, name: str = "") -> tuple:
+_AGENT_NAME = None
+
+
+async def agent_name() -> str:
+    """The agent's own name (identity.name), read once. Assistant turns are
+    labelled with it, so the graph names the agent as its owner named it."""
+    global _AGENT_NAME
+    if _AGENT_NAME is None:
+        try:
+            from ..db.models import get_identity
+            _AGENT_NAME = str((await get_identity()).get("name") or "").strip()
+        except Exception:
+            return ""
+    return _AGENT_NAME
+
+
+def speaker_of(content: str, role: str, name: str = "", agent: str = "") -> tuple:
     """(speaker label, text without the channel header).
 
     name must come from a trusted source (metadata.speaker). The sender and
@@ -1471,7 +1487,8 @@ def speaker_of(content: str, role: str, name: str = "") -> tuple:
     set, so they are stripped and never read.
     """
     if role == "assistant":
-        return "Molt (the assistant)", (content or "").strip()
+        agent = (agent or "").strip()
+        return (f"{agent} (the assistant)" if agent else "the assistant"), (content or "").strip()
     _prefix, body = split_context_prefix(content or "")
     name = (name or "").strip()
     return (f"{name} (the user)" if name else "the user"), body or (content or "").strip()
@@ -1570,7 +1587,8 @@ async def previous_message(conn, session_id: int, message_id: int) -> str:
         "ORDER BY id DESC LIMIT 1", session_id, message_id)
     if not row or row["access"] not in writer_levels():
         return ""
-    who, body = speaker_of(row["content"], row["role"], row["speaker"] or "")
+    who, body = speaker_of(row["content"], row["role"], row["speaker"] or "",
+                           agent=await agent_name())
     return f"[{who}] {body[-1500:]}"
 
 
@@ -1594,7 +1612,8 @@ async def process_one(item: dict, judge, embed: Optional[Embedder], s: dict) -> 
         anchor = speaker_person(item, s.get("_person_groups"))
         speaker, text = speaker_of(item["content"], item.get("role"),
                                    anchor.canon if anchor is not None
-                                   else (item.get("speaker") or ""))
+                                   else (item.get("speaker") or ""),
+                                   agent=await agent_name())
         context = ""
     async with get_connection() as conn:
         if st == "message":

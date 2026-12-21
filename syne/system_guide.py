@@ -83,8 +83,7 @@ syne/
 │   └── custom/          — User-created abilities (ONLY writable directory)
 │
 ├── memory/              — Semantic memory engine
-│   ├── engine.py        — Store, recall, dedup, conflict detection
-│   └── evaluator.py     — Evaluator model helper (check_model_available, used by rule checker)
+│   └── engine.py        — Store, recall, dedup, conflict detection
 │
 ├── db/                  — Database layer
 │   ├── connection.py    — asyncpg connection pool

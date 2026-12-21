@@ -1,6 +1,6 @@
 """Hard-rule compliance checker for final assistant responses.
 
-Runs a cheap second-pass LLM (the evaluator model, memory.evaluator_model)
+Runs a second-pass LLM (a /models entry, security.rule_checker_model)
 against a draft response and every hard rule from the rules
 table. Returns a small verdict object the conversation loop consumes to
 either send the draft, prepend a warning, or force a rewrite.
@@ -48,7 +48,7 @@ MODEL_CONFIG_DESC = (
     'Model the rule checker uses when security.rule_checker_driver is "provider": a key from /models (provider.models). Empty = the default model (provider.active_model), never a per-chat override. An Ollama entry is called directly on its base_url. A key that is missing or cannot be built is not replaced by another model: the check fails open and the reply carries the "Rule checker unavailable" warning. Set via /checker.'
 )
 DRIVER_CONFIG_DESC = (
-    'Which model powers the rule checker. "provider" (default) = a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. "evaluator" = the model under memory.evaluator_driver + memory.evaluator_model (e.g. qwen3:0.6b via Ollama). Owner switches this via /checker.'
+    'Which model powers the rule checker. Always "provider": a model from /models named in security.rule_checker_model; empty = the default model (provider.active_model), never a per-chat override. The Ollama evaluator option was removed in 1.24.93. Owner switches the model via /checker.'
 )
 
 
@@ -416,9 +416,9 @@ async def check_response(
         user_message: The user's turn that produced this draft (for context).
         hard_rules: List of hard-rule dicts (from get_rules() filtered to
             severity == 'hard'). Each has keys: code, name, description.
-        evaluator_driver: 'ollama' (local, cheap) or 'provider' (main LLM).
-            The caller decides this based on both security.rule_checker_driver
-            and memory.evaluator_driver — the checker itself does not read
+        evaluator_driver: 'provider' (what the conversation always passes since
+            1.24.93) or 'ollama' (direct call, kept for callers and tests).
+            The checker itself does not read
             config or do auto-fallback. If the chosen driver fails, we
             return ERROR and the caller prepends a warning to the response.
         evaluator_model: Ollama model name when driver == 'ollama'.

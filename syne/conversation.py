@@ -3125,7 +3125,7 @@ class Conversation:
             return None
 
         # Per-call ceiling for the checker LLM, applied to BOTH drivers
-        # (Ollama evaluator and main provider). Ships at 120s so slow local
+        # (any /models entry or the default model). Ships at 120s so slow local
         # models are not cut off mid-verdict; owner tunes it down via
         # /checker timeout <sec> for a faster fail-open. Clamped 5-120 so a
         # bad config value can never hang a turn nor time out every check.
@@ -3137,20 +3137,10 @@ class Conversation:
             checker_timeout = 120.0
         checker_timeout = max(5.0, min(120.0, checker_timeout))
 
-        # Driver selection: /checker lets the owner pin the checker to
-        # either the evaluator (default: local qwen3:0.6b via Ollama —
-        # cheap) OR the main provider (main chat model — more accurate,
-        # higher per-turn cost, works without Ollama). "evaluator" is
-        # the layered case: honour whatever memory.evaluator_driver
-        # says (which itself may be "ollama" or "provider").
-        driver_pref = await get_config("security.rule_checker_driver", "provider")
-        if isinstance(driver_pref, str):
-            driver_pref = driver_pref.strip().lower()
-        if driver_pref == "provider":
-            eval_driver = "provider"
-        else:
-            eval_driver = await get_config("memory.evaluator_driver", "ollama")
-        eval_model = await get_config("memory.evaluator_model", "qwen3:0.6b")
+        # The rule checker always runs on the provider path: a /models entry
+        # (security.rule_checker_model) or, when empty, the default model.
+        # The Ollama evaluator option was removed in 1.24.93.
+        eval_driver = "provider"
 
         # Which provider actually judges when driver == "provider".
         #
@@ -3200,7 +3190,6 @@ class Conversation:
         return {
             "hard_rules": hard_rules,
             "eval_driver": eval_driver,
-            "eval_model": eval_model,
             "provider": checker_provider,
             "judge": checker_judge,
             "timeout": checker_timeout,
@@ -3224,7 +3213,6 @@ class Conversation:
                 user_message=user_message,
                 hard_rules=setup["hard_rules"],
                 evaluator_driver=setup["eval_driver"],
-                evaluator_model=setup["eval_model"],
                 provider=setup["provider"],
                 judge=setup["judge"],
                 tools_ran=tools_ran,

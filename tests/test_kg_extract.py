@@ -113,7 +113,8 @@ def test_speaker_of():
     assert K.speaker_of(msg, "user")[0] == "the user"
     dm = 'Conversation info (untrusted metadata):\n```json\n{\n  "conversation_label": "Riyogarta Pratikto"\n}\n```\n\nhalo'
     assert K.speaker_of(dm, "user")[0] == "the user"
-    assert K.speaker_of("jawaban", "assistant")[0].startswith("Molt")
+    assert K.speaker_of("jawaban", "assistant")[0] == "the assistant"
+    assert K.speaker_of("jawaban", "assistant", agent="Nova")[0] == "Nova (the assistant)"
 
 
 def test_parse_era():

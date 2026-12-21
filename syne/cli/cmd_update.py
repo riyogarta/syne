@@ -9,7 +9,7 @@ import click
 from . import cli
 from .shared import console, _strip_env_quotes, _get_db_url
 from .helpers import (
-    _ensure_evaluator_if_enabled, _run_schema_migration,
+    _ensure_ollama_models, _run_schema_migration,
     _restart_service, _create_symlink,
 )
 
@@ -70,7 +70,7 @@ def _do_update(syne_dir: str):
         if result.returncode != 0:
             console.print("[yellow]⚠️ Schema migration had issues[/yellow]")
 
-    # Node-only mode: skip evaluator check and service restart
+    # Node-only mode: skip Ollama check and service restart
     if _is_node_mode() and not os.path.exists(env_path):
         # The node daemon must load the new code too (v1.24.26).
         _en = subprocess.run(["systemctl", "--user", "is-enabled", "syne-node"],
@@ -86,14 +86,14 @@ def _do_update(syne_dir: str):
             console.print("[dim]Node mode — no node service to restart.[/dim]")
         return True
 
-    # Ensure Ollama + evaluator model if the rule checker is enabled (non-fatal).
+    # Ensure Ollama + embedding and ability models (non-fatal).
     # Run as subprocess so we use the NEWLY installed code, not the old
     # module still loaded in this process's memory.
     venv_python = os.path.join(venv_dir, "bin", "python")
     subprocess.run(
         [venv_python, "-c",
-         f"from syne.cli.helpers import _ensure_evaluator_if_enabled; "
-         f"_ensure_evaluator_if_enabled({syne_dir!r})"],
+         f"from syne.cli.helpers import _ensure_ollama_models; "
+         f"_ensure_ollama_models({syne_dir!r})"],
         cwd=syne_dir,
     )
 

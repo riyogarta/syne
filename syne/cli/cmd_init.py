@@ -12,7 +12,7 @@ from . import cli
 from .shared import console, _strip_env_quotes
 from .helpers import (
     _ensure_system_deps, _ensure_docker, _ensure_ollama,
-    _ensure_evaluator_model, _setup_service, _create_symlink,
+    _setup_service, _create_symlink,
     _setup_update_check, _ensure_ability_pip_deps,
 )
 
@@ -327,8 +327,6 @@ async def _restored_setup(db_url: str) -> dict:
         out = {
             "active_model": await get_config("provider.active_model", ""),
             "embed": embed,
-            "evaluator": (await get_config("memory.evaluator_model", "")
-                          if await get_config("memory.evaluator_driver", "") == "ollama" else ""),
             "bot_token": await get_telegram_bot_token(),
             "oauth": {},          # driver -> first entry using it
             "abilities": {},      # image_analysis / image_gen -> model entry or None
@@ -425,8 +423,6 @@ def _init_restore(docker_prefix: str, sys_cpu: int, sys_ram_gb: float) -> None:
             ))
             return
         _ensure_ollama(embed_model=embed.get("model_id"))
-    if setup["evaluator"]:
-        _ensure_evaluator_model(eval_model=setup["evaluator"])
     vision = setup["abilities"].get("image_analysis")
     if vision and vision.get("driver") == "ollama":
         import shutil
@@ -839,36 +835,7 @@ def init():
     else:
         console.print("[dim]  Skipped — you can add a provider later via /search (Tavily, Brave, SerpApi, Exa AI).[/dim]")
 
-    # 3c. Evaluator model (rule checker)
-    # Auto-select evaluator model based on tier
-    selected_eval_model = tier_eval or "qwen3:0.6b"
-    selected_eval_size = tier_eval_size or "~400MB"
     can_run_ollama = True   # v1.24.07: Ollama is always installed (embedding)
-
-    # The evaluator model powers the rule checker
-    # (security.rule_checker_enabled, defaults ON in schema.sql). Pull it
-    # whenever Ollama can run: without it the rule checker fails-open on
-    # every turn (silent loss of enforcement).
-    if can_run_ollama:
-        console.print("\n[bold]Step 3c: Evaluator Model[/bold]")
-        console.print(
-            f"  Rule checker model: [bold]{selected_eval_model}[/bold] "
-            f"({selected_eval_size}) via Ollama — no extra API costs."
-        )
-        _ensure_evaluator_model(eval_model=selected_eval_model)
-        console.print("[green]✓ Evaluator model ready — powers the rule checker.[/green]")
-    else:
-        console.print(
-            "[yellow]⚠️  Evaluator model NOT installed — Ollama isn't available on "
-            "this server. The rule checker (security.rule_checker_enabled) will "
-            "fail-open on every response with a warning tag prepended. Two ways "
-            "to fix it later:\n"
-            "  1. In Telegram, run /checker and pick 'Main LLM' — the checker "
-            "will use the main model instead of Ollama (higher per-turn cost, "
-            "but no Ollama required).\n"
-            "  2. Set security.rule_checker_enabled=false to disable the "
-            "checker entirely (loses enforcement).[/yellow]"
-        )
 
     # 3d. Vision. v1.24.07: /vision takes any /models entry, and the chat
     # model itself means images go to it natively (no second call). That
@@ -878,8 +845,8 @@ def init():
     console.print()
 
     native_vision = choice in (1, 2, GROK, 3, 4, 5, 6)   # ChatGPT, Claude, Grok, Gemini, Vertex, OpenAI, Anthropic
-    # gemma3:4b needs about 4 GB of RAM on top of the embedding and
-    # evaluator models, so it is offered only on servers that can run it.
+    # gemma3:4b needs about 4 GB of RAM on top of the embedding
+    # model, so it is offered only on servers that can run it.
     ollama_vision_ok = can_run_ollama and _fits(sys_cpu, sys_ram_gb, 2, 8)
 
     vision_options = []
@@ -1154,16 +1121,6 @@ def init():
                 m for m in _old_embeds if isinstance(m, dict) and m.get("key") != embed_entry["key"]])
             await set_config("provider.active_embedding", active_key)
             console.print("[green]✓ Embedding config saved to database[/green]")
-        # The evaluator model powers the rule checker, so point the
-        # config at the model that was actually pulled (same writes as
-        # /evaluator).
-        if can_run_ollama:
-            eval_models = await get_config("memory.evaluator_models", []) or []
-            eval_entry = next((m for m in eval_models if m.get("model_id") == selected_eval_model), None)
-            if eval_entry:
-                await set_config("memory.active_evaluator", eval_entry["key"])
-            await set_config("memory.evaluator_driver", "ollama")
-            await set_config("memory.evaluator_model", selected_eval_model)
         # Save vision/image_analysis config
         if vision_config:
             import json as _json

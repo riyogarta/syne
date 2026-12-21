@@ -17,22 +17,6 @@ Always inform the owner of **both positive and negative impacts** before changin
 
 ## Memory System
 
-### Evaluator Model
-| Key | Default | Type |
-|-----|---------|------|
-| `memory.evaluator_driver` | `"ollama"` | string |
-| `memory.evaluator_model` | `"qwen3:0.6b"` | string |
-| `memory.evaluator_models` | *(registry)* | JSON array |
-| `memory.active_evaluator` | `"qwen3-0-6b"` | string |
-
-The evaluator is one of the rule checker's options (see Security & Consent → Rule Checker). The `memory.` prefix is historical.
-- `evaluator_driver` / `evaluator_model` — legacy shorthand (still works).
-- `evaluator_models` — registry of available evaluator models (managed via `/evaluator` command).
-- `active_evaluator` — key of the currently active evaluator from the registry.
-- `"ollama"` driver — local model, free, fast, no API cost. Recommended.
-- `"provider"` driver — uses the main chat model. More accurate but costs tokens.
-- **Warning**: Evaluator models must be pre-pulled in Ollama. Use `/evaluator` to manage.
-
 ### Recall & Importance
 | Key | Default | Type |
 |-----|---------|------|
@@ -418,16 +402,16 @@ bound to the specific action (op+target+content) and reusable within the TTL.
 | Key | Default | Type |
 |-----|---------|------|
 | `security.rule_checker_enabled` | `true` | boolean |
-| `security.rule_checker_driver` | `"provider"` | string (`provider` / `evaluator`) |
+| `security.rule_checker_driver` | `"provider"` | string (always `provider`) |
 | `security.rule_checker_model` | `""` | string (key from /models) |
 | `security.rule_checker_timeout` | `120` | integer (seconds, 5-120) |
 | `security.rewrite_budget` | `10` | integer (0-20) |
 
 Every final reply is judged against the hard rules before it is sent; a violation triggers a rewrite.
 - `rewrite_budget` — rewrites per reply, shared by the rule checker and the memory guard. Every rewrite goes back to the rule checker, then the guard. When it runs out the last draft is sent with a warning tag. Usage per reply: `messages.metadata->'turn_stats'->'rewrites'` (budget, used, triggers, outcome).
-- `rule_checker_driver` — `"provider"` = a model from `/models` (below); `"evaluator"` = `memory.evaluator_model` (e.g. qwen3:0.6b via Ollama).
+- `rule_checker_driver` — always `"provider"`: a model from `/models` (below). The Ollama evaluator option was removed in 1.24.93.
 - `rule_checker_model` — used with `"provider"`. Empty = the default model (`provider.active_model`), never a per-chat override. Any key from `/models`; an Ollama entry is called directly on its `base_url`. A key that is missing or cannot be built is not replaced: the check fails open and the reply carries the "Rule checker unavailable" warning.
-- Owner picks Off / Default / Evaluator / any `/models` entry via `/checker`; `/checker timeout <sec>` sets the timeout.
+- Owner picks Off / Default / any `/models` entry via `/checker`; `/checker timeout <sec>` sets the timeout.
 
 ### Citation Check
 Runs before the rule checker in every round, no LLM. On by default; the owner switches it with `/citation` (`citation.enabled`, for evaluation runs only). References in the draft that match a link target's mention pattern in `kg.ref_sources` are checked against the KG: the unit exists, the item or range is in bounds, the item's node exists. A target is complete with `"complete": true` in its `target` object (nothing is complete by default); a bad reference there triggers a rewrite from `security.rewrite_budget`, and when the budget is spent it is tagged `[unverified]` in the reply. In other targets it is only logged as unknown. References inside backticks are ignored. The verdict is in `turn_stats.rewrites.citation`. Not checked: quoted text, validity in time, interpretation.
