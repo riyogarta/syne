@@ -48,6 +48,7 @@ class CodexProvider(LLMProvider):
     # Path appended to base_url for the Responses endpoint. Subclasses that
     # talk to a different Responses API host (e.g. xAI) override this.
     _responses_path = "/codex/responses"
+    supports_forced_tool_choice = True
 
     def __init__(
         self,
@@ -313,6 +314,7 @@ class CodexProvider(LLMProvider):
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
         stream_callbacks: Optional[StreamCallbacks] = None,
+        force_tool_choice: bool = False,
     ) -> ChatResponse:
         model = model or self.chat_model
         instructions, input_msgs = self._format_input(hoist_volatile(messages))
@@ -340,7 +342,7 @@ class CodexProvider(LLMProvider):
 
         if tools:
             body["tools"] = self._format_tools(tools)
-            body["tool_choice"] = "auto"
+            body["tool_choice"] = "required" if force_tool_choice else "auto"
             body["parallel_tool_calls"] = True
 
         url = f"{self.base_url}{self._responses_path}"

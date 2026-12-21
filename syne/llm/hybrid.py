@@ -31,6 +31,10 @@ class HybridProvider(LLMProvider):
         return self._chat.supports_vision
 
     @property
+    def supports_forced_tool_choice(self) -> bool:
+        return getattr(self._chat, "supports_forced_tool_choice", False) is True
+
+    @property
     def context_window(self) -> int:
         return self._chat.context_window
 
@@ -51,12 +55,15 @@ class HybridProvider(LLMProvider):
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
         stream_callbacks: Optional[StreamCallbacks] = None,
+        force_tool_choice: bool = False,
     ) -> ChatResponse:
+        # passed on only when set, so a chat driver without it never sees it
+        extra = {"force_tool_choice": True} if force_tool_choice else {}
         return await self._chat.chat(
             messages, model, temperature, max_tokens, tools, thinking_budget,
             top_p=top_p, top_k=top_k,
             frequency_penalty=frequency_penalty, presence_penalty=presence_penalty,
-            stream_callbacks=stream_callbacks,
+            stream_callbacks=stream_callbacks, **extra,
         )
 
     async def embed(

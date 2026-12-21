@@ -135,6 +135,10 @@ class EmbeddingResponse:
 class LLMProvider(ABC):
     """Abstract base class for LLM providers."""
 
+    # True: chat() accepts force_tool_choice=True (the model must call one of
+    # the given tools, v1.24.91). Only such drivers receive the keyword.
+    supports_forced_tool_choice = False
+
     @abstractmethod
     async def chat(
         self,

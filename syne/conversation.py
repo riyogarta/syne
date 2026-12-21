@@ -318,6 +318,65 @@ def _sniff_image_mime(data: bytes) -> str:
     return ""
 
 
+# Facts before writing (v1.24.91, Riyo 21 Dec 2026). When the rule checker
+# flags FACT_RULE, the next rewrite must call a search tool: a rewrite that
+# made none is rejected by code, without asking the checker (layer 1, every
+# model). Drivers that set supports_forced_tool_choice are also told the
+# model must call one of the search tools (layer 2). Anthropic is not one of
+# them: forced tool use is refused there while thinking is on. A forced call
+# that fails is made again without forcing; a 400 turns forcing off for that
+# provider and model until restart.
+FACT_RULE = "VERIFY_FACT_BEFORE_WRITE"
+FACT_SEARCH_TOOLS = ("web_search", "fetch_url", "memory_search")
+_FORCED_TOOL_REJECTED: set = set()
+
+
+def _schema_name(schema):
+    if not isinstance(schema, dict):
+        return None
+    fn = schema.get("function") if isinstance(schema.get("function"), dict) else schema
+    return fn.get("name") if isinstance(fn, dict) else None
+
+
+def _search_tool_names(tool_schemas) -> frozenset:
+    """Search tools offered this turn (empty: layer 1 stays off)."""
+    return frozenset(n for n in (_schema_name(s) for s in tool_schemas or [])
+                     if n in FACT_SEARCH_TOOLS)
+
+
+def _search_schemas(tool_schemas, names) -> list:
+    return [s for s in tool_schemas or [] if _schema_name(s) in names]
+
+
+def _searched_since(trace, mark: int, names) -> bool:
+    """A search call was made after trace position `mark` (ran or failed;
+    held and skipped calls do not count)."""
+    try:
+        tail = list(trace or [])[mark:]
+    except TypeError:
+        return False
+    return any(isinstance(e, dict) and e.get("name") in names
+               and e.get("status") in ("ok", "empty", "error") for e in tail)
+
+
+def _forced_tool_key(provider, chat_kwargs):
+    """Key for forcing a tool call on this provider and model, or None when
+    the driver does not support it or refused it earlier."""
+    if provider is None or getattr(provider, "supports_forced_tool_choice", False) is not True:
+        return None
+    model = (chat_kwargs or {}).get("model") or getattr(provider, "chat_model", "")
+    key = f"{getattr(provider, 'name', '?')}|{model}"
+    return None if key in _FORCED_TOOL_REJECTED else key
+
+
+def _fact_nudge(reason: str, names) -> str:
+    tools = ", ".join(sorted(names))
+    return (f"Your rewrite did not call {tools}. {FACT_RULE} is enforced by "
+            f"the system: call one of them for the unchecked claims before "
+            f"writing. A rewrite without such a call is rejected again.\n"
+            f"Unchecked: {reason}")
+
+
 def merge_scripted_continuation(scripted: str, llm_response) -> str:
     """Reply after Yes on a scripted tool: the fixed line, then whatever
     the continuation still had to say (nothing for empty or NO_REPLY)."""
@@ -3279,6 +3338,11 @@ class Conversation:
         from . import memory_guard as _mg
         from .db.models import get_config
         from .rule_checker import REWRITE_BUDGET_DEFAULT, VerdictState as _RCState
+        from .llm.provider import LLMBadRequestError as _BadReq
+        search_names = _search_tool_names(tool_schemas)
+        fact_pending = False  # FACT_RULE flagged, no search call since
+        fact_reason = ""
+        trace_mark = 0
 
         try:
             budget = int(await get_config("security.rewrite_budget", REWRITE_BUDGET_DEFAULT))
@@ -3341,6 +3405,18 @@ class Conversation:
                         failed = ("citation", _cit.build_nudge(cres),
                                   "citations " + ", ".join(cit_failed))
 
+            if failed is None and fact_pending:
+                if _searched_since(getattr(self, "_tool_trace", None),
+                                   trace_mark, search_names):
+                    fact_pending = False
+                else:
+                    logger.warning(
+                        f"Fact check: rewrite made no search call "
+                        f"(round {attempt}, rewrites {stats['used']}/{budget})"
+                    )
+                    failed = ("fact_check", _fact_nudge(fact_reason, search_names),
+                              f"{FACT_RULE} (no search)")
+
             if failed is None and rc_setup is not None:
                 verdict = await self._rule_check_once(
                     rc_setup, draft, user_message, tools_ran, attempt,
@@ -3357,16 +3433,24 @@ class Conversation:
                         f"Rule checker: VIOLATED {verdict.violated} — {verdict.reason} "
                         f"(round {attempt}, rewrites {stats['used']}/{budget})"
                     )
-                    failed = (
-                        "rule_check",
+                    _rc_nudge = (
                         f"Your previous draft violated hard rule(s): "
                         f"{', '.join(verdict.violated)}.\n"
                         f"Reason: {verdict.reason}\n"
                         "Rewrite your response to comply. If a rule "
                         "requires calling a tool (e.g. verify a date), "
-                        "call that tool first. Do not repeat the violation.",
-                        ", ".join(verdict.violated),
+                        "call that tool first. Do not repeat the violation."
                     )
+                    if FACT_RULE in verdict.violated and search_names:
+                        fact_pending = True
+                        fact_reason = verdict.reason
+                        _rc_nudge += (
+                            "\nBefore rewriting, call "
+                            + ", ".join(sorted(search_names))
+                            + " for the claims named in the reason. The "
+                            "system rejects a rewrite that makes no such call."
+                        )
+                    failed = ("rule_check", _rc_nudge, ", ".join(verdict.violated))
                 else:
                     logger.info(f"Rule checker: CLEAN (round {attempt})")
 
@@ -3421,14 +3505,40 @@ class Conversation:
                 )
             earlier.append((phase, nudge))
             retry_ctx.append(ChatMessage(role="user", content=full_nudge))
+            _phase_label = {"citation": "citation_retry", "rule_check": "rule_retry",
+                            "fact_check": "rule_retry"}.get(phase, "memory_guard_retry")
+            force_key = None
+            if fact_pending and phase in ("rule_check", "fact_check"):
+                force_key = _forced_tool_key(getattr(self, "provider", None), chat_kwargs)
+            trace_mark = len(getattr(self, "_tool_trace", None) or [])
             try:
-                new_resp = await self._llm_call(
-                    {"citation": "citation_retry", "rule_check": "rule_retry"}.get(phase, "memory_guard_retry"),
-                    messages=retry_ctx,
-                    tools=tool_schemas if tool_schemas else None,
-                    stream_callbacks=None,  # a rewrite never streams
-                    **chat_kwargs,
-                )
+                new_resp = None
+                if force_key is not None:
+                    try:
+                        new_resp = await self._llm_call(
+                            _phase_label,
+                            messages=retry_ctx,
+                            tools=_search_schemas(tool_schemas, search_names),
+                            stream_callbacks=None,
+                            force_tool_choice=True,
+                            **chat_kwargs,
+                        )
+                    except Exception as fe:
+                        if isinstance(fe, _BadReq):
+                            _FORCED_TOOL_REJECTED.add(force_key)
+                        logger.warning(
+                            f"Forced search call failed ({type(fe).__name__}: {fe}); "
+                            "rewriting without forcing"
+                        )
+                        new_resp = None
+                if new_resp is None:
+                    new_resp = await self._llm_call(
+                        _phase_label,
+                        messages=retry_ctx,
+                        tools=tool_schemas if tool_schemas else None,
+                        stream_callbacks=None,  # a rewrite never streams
+                        **chat_kwargs,
+                    )
                 if new_resp.tool_calls:
                     new_resp = await self._handle_tool_calls(
                         new_resp, retry_ctx, access_level, tool_schemas,
@@ -3492,7 +3602,7 @@ class Conversation:
         no rewrite is left: those steps never ran on the last draft. Never
         raises; a step that fails here is named as unchecked."""
         parts = [what]
-        order = ["citation", "rule_check", "memory_guard"]
+        order = ["citation", "fact_check", "rule_check", "memory_guard"]
         later = order[order.index(phase) + 1:] if phase in order else []
         from .rule_checker import VerdictState as _RCState
         if "rule_check" in later and rc_setup is not None:

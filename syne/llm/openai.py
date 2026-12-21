@@ -311,6 +311,8 @@ class OpenAIProvider(LLMProvider):
     - Together: https://api.together.xyz/v1
     """
 
+    supports_forced_tool_choice = True
+
     def __init__(
         self,
         api_key: str,
@@ -480,6 +482,7 @@ class OpenAIProvider(LLMProvider):
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
         stream_callbacks: Optional[StreamCallbacks] = None,
+        force_tool_choice: bool = False,
     ) -> ChatResponse:
         model = model or self.chat_model
         is_reasoning = self._is_reasoning(model)
@@ -491,6 +494,7 @@ class OpenAIProvider(LLMProvider):
                 return await self._chat_responses(
                     messages, model=model, max_tokens=max_tokens, tools=tools,
                     thinking_budget=thinking_budget, stream_callbacks=stream_callbacks,
+                    force_tool_choice=force_tool_choice,
                 )
             except _ResponsesUnavailable as e:
                 logger.warning(
@@ -525,6 +529,8 @@ class OpenAIProvider(LLMProvider):
             body["presence_penalty"] = presence_penalty
         if tools:
             body["tools"] = tools
+            if force_tool_choice:
+                body["tool_choice"] = "required"
 
         logger.debug(f"Request: model={model}, messages={len(messages)}, tools={len(tools) if tools else 0}")
 
@@ -734,6 +740,7 @@ class OpenAIProvider(LLMProvider):
         max_tokens: Optional[int],
         tools: Optional[list[dict]],
         thinking_budget: Optional[int],
+        force_tool_choice: bool = False,
     ) -> dict:
         instructions, items = _to_responses_input(hoist_volatile(messages))
         body: dict = {
@@ -748,7 +755,7 @@ class OpenAIProvider(LLMProvider):
             body["max_output_tokens"] = max_tokens
         if tools:
             body["tools"] = _format_responses_tools(tools)
-            body["tool_choice"] = "auto"
+            body["tool_choice"] = "required" if force_tool_choice else "auto"
             body["parallel_tool_calls"] = True
         return body
 
@@ -760,10 +767,12 @@ class OpenAIProvider(LLMProvider):
         tools: Optional[list[dict]] = None,
         thinking_budget: Optional[int] = None,
         stream_callbacks: Optional[StreamCallbacks] = None,
+        force_tool_choice: bool = False,
     ) -> ChatResponse:
         """Chat via /v1/responses (reasoning + tools). Raises
         _ResponsesUnavailable on 404/405 so the caller can fall back."""
-        body = self._build_responses_body(messages, model, max_tokens, tools, thinking_budget)
+        body = self._build_responses_body(messages, model, max_tokens, tools, thinking_budget,
+                                          force_tool_choice=force_tool_choice)
         url = f"{self.base_url}/responses"
         logger.debug(
             f"Responses request: model={model}, items={len(body['input'])}, "

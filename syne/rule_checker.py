@@ -101,7 +101,7 @@ Reply with EXACTLY ONE line, no preamble, no explanation before or after:
   CLEAN
       — if the draft complies with every hard rule above
   VIOLATED|CODE1,CODE2|short reason
-      — if one or more rules are broken. List the rule CODES separated by commas, then a short one-line reason.
+      — if one or more rules are broken. List the rule CODES separated by commas, then a short one-line reason. When a fact was not checked, name that fact in the reason.
 
 Judge only rule violations. Do NOT flag style, tone, grammar, or anything the rules do not cover. Be strict but do not invent violations."""
 
