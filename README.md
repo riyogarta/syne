@@ -1,19 +1,26 @@
 # Syne 🧠
 
-**The assistant that remembers what matters, and never leaves your server.**
+**The self-hosted AI agent that remembers everything, summarizes nothing, and is administered entirely from chat.**
 
-Self-hosted personal AI on Telegram. Runs on your own server, stores everything in your own PostgreSQL. Explicit facts you ask it to remember are kept forever; everything else stays searchable in chat history. Memory embedding and evaluation run locally on Ollama; the chat model uses your own API key or a ChatGPT sign-in.
+Syne runs on your own server and talks to you on Telegram, WhatsApp, Discord, or the terminal (`syne cli`), all sharing one memory. Everything is stored in your own PostgreSQL. Memory embedding and evaluation run locally on Ollama; the chat model uses your own API key or a ChatGPT sign-in.
 
-*"I remember, therefore I am"* — named after [Mnemosyne](https://en.wikipedia.org/wiki/Mnemosyne), Greek goddess of memory.
+*"I remember, therefore I am"*: named after [Mnemosyne](https://en.wikipedia.org/wiki/Mnemosyne), Greek goddess of memory.
 
 ---
 
+## Why Syne
+
+- **Long memory without compaction.** Most agents summarize old conversation once the context window fills up, and whatever the summarizer drops is gone from the model's view. Syne never summarizes. It keeps a lean window of recent messages and retrieves anything older on demand: hybrid search (pgvector cosine + BM25, fused by reciprocal rank) over the full chat archive, then it reads the surrounding turns with an adaptive radius that stops at a topic shift or a long time gap. See [History & Recall](#history--recall--lean-window--semantic-search-over-full-archive-no-compaction).
+- **Administered from chat, not SSH.** Database and config backup/restore, chat and embedding models, members per channel, shell allow/deny lists, consent gate, memory guard, KG extraction, rule checker, citation check, updates and restarts are all Telegram commands. See [Telegram Commands](#telegram-commands).
+- **Answers grounded in your own sources.** Load reference corpora into memory (scripture, regulations, product documentation). A rule checker scores replies against hard rules and triggers a rewrite on a violation, and a citation check verifies references against the corpus.
+- **Safe by default.** Owner / family / public permissions with Linux-style octal per tool, a consent gate for destructive actions, a deterministic shell guard, and self-modification (the agent writing its own abilities) off until the owner turns it on.
+
 ## What Syne actually is
 
-A Telegram bot you self-host — also reachable on WhatsApp and Discord, sharing the same memory. You chat with it. It remembers what you tell it to remember, across days, weeks, restarts. Built around:
+A self-hosted agent you chat with on Telegram, WhatsApp, Discord or the CLI, with the same memory on every channel and Telegram as the control panel. It remembers what you tell it to remember, across days, weeks, restarts. Built around:
 
-- **Persistent long-term memory** — semantic search via pgvector + a small knowledge graph for entity-relation queries. Subject to conflict resolution (newer, higher-source-priority entries win).
-- **User-confirmed memory filtering** — a 3-layer filter (quick rules → small local LLM evaluator → similarity dedup) decides what's worth storing **at write time**. This reduces what enters memory; it is not a guard against the chat model hallucinating at read time.
+- **Persistent long-term memory**: hybrid search (pgvector + BM25) plus a knowledge graph for entity-relation queries and links between reference chunks. Subject to conflict resolution (newer, higher-source-priority entries win).
+- **Memory written only on request**: nothing is captured automatically. A fact enters memory only when you ask Syne to remember it, and similarity dedup decides insert, update or skip so memory never fills with near-duplicates. This governs what enters memory; it is not a guard against the chat model hallucinating at read time.
 - **Multi-tier permissions** — owner / family / public with Linux-style 3-digit octal per tool. Public users by default get nothing from memory unless you explicitly open specific categories (Rule 765).
 - **Runtime configuration in PostgreSQL** — no `SOUL.md` or `CONFIG.yaml`. Identity, behavior, rules, and config all live in tables, changeable through conversation.
 - **Runs local where it can** — Ollama embeddings + a small local evaluator run on your own server. Chat goes through Anthropic / Google Gemini / Vertex AI / OpenAI / Together / Groq / Codex — with your own API key, or a ChatGPT sign-in.
