@@ -393,12 +393,19 @@ def _installed(model: str, names: set) -> bool:
     return model in names or (":" not in model and f"{model}:latest" in names)
 
 
+PULL_STALL_S = 600.0
+
+
 async def _pull(base: str, model: str, say) -> str:
-    """Pull ``model``; returns "" on success, else the error text."""
+    """Pull ``model``; returns "" on success, else the error text.
+
+    Streamed, so there is no limit on the total download time: it fails
+    only when Ollama sends no progress line for PULL_STALL_S seconds.
+    """
     import httpx
     last = 0.0
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=600.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=PULL_STALL_S)) as client:
             async with client.stream(
                 "POST", f"{base}/api/pull", json={"model": model, "stream": True},
             ) as r:
@@ -423,6 +430,8 @@ async def _pull(base: str, model: str, say) -> str:
                         total, done = ev.get("total"), ev.get("completed")
                         pct = f" {done * 100 // total}%" if total and done else ""
                         await say(f"⬇️ Pulling {model}: {status}{pct}")
+    except httpx.ReadTimeout:
+        return f"no download progress from Ollama for {PULL_STALL_S:.0f}s"
     except Exception as e:
         return _describe(e)
     return "pull ended without a success status"

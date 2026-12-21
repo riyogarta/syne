@@ -4149,29 +4149,31 @@ Or just send me a message!"""
         if model_id in names or wanted in names:
             return True, ""
 
-        await bot.send_message(
+        # Streamed pull (embed_health._pull): no cap on the total download
+        # time, only on a stall (no progress line from Ollama), so a model of
+        # several GB on a slow line still finishes. Progress is shown by
+        # editing the "Downloading" message.
+        from .. import embed_health
+
+        msg = await bot.send_message(
             chat_id=chat_id,
             text=f"Downloading <code>{model_id}</code>…",
             parse_mode="HTML",
         )
-        try:
-            async with httpx.AsyncClient(timeout=600) as client:
-                resp = await client.post(
-                    f"{base}/api/pull",
-                    json={"model": model_id, "stream": False},
-                )
-            if resp.status_code != 200:
-                return False, f"pull failed (HTTP {resp.status_code}): {resp.text[:300]}"
+        shown = {"text": ""}
+
+        async def _progress(text: str) -> None:
+            if text == shown["text"]:
+                return
+            shown["text"] = text
             try:
-                err = (resp.json() or {}).get("error")
+                await msg.edit_text(text)
             except Exception:
-                err = None
-            if err:
-                return False, f"pull failed: {err}"
-        except httpx.TimeoutException:
-            return False, "download timed out (10 min)"
-        except Exception as e:
-            return False, f"pull failed: {e}"
+                pass
+
+        err = await embed_health._pull(base, model_id, _progress)
+        if err:
+            return False, f"pull failed: {err}"
         return True, ""
 
     @staticmethod
