@@ -236,9 +236,12 @@ def _build_prompt(
             f"{tc[:600]}\n"
             "Judge any date, time or day-difference in the draft against the "
             "block above. If it agrees, the draft DID verify — that is CLEAN, "
-            "not a violation. Flag only a date that contradicts this block or "
-            "that neither this block nor a timestamp in the tool calls above "
-            "(history_search hit times) supports.\n"
+            "not a violation. The block is when the user's message arrived: a "
+            "time read from a tool later in the turn may be minutes after it, "
+            "and that is not a contradiction. Flag only a date that "
+            "contradicts this block or that neither this block nor a timestamp "
+            "in the tool calls above (history_search hit times, or the times: "
+            "field of any other call) supports.\n"
         )
     else:
         time_block = ""
@@ -258,7 +261,11 @@ def _build_prompt(
             "The sources of a history_search call are the created_at times "
             "(UTC) of its hits: a date in the draft that matches one of them, "
             "read in the timezone of the TIME CONTEXT, was verified from the "
-            "chat log.\n"
+            "chat log. The times: field of any other call lists timestamps "
+            "printed in that call's own output (server local time unless a "
+            "zone is shown) whose hour and minute also appear in the draft: a "
+            "date or time in the draft that matches one of them was read from "
+            "that tool this turn and is verified.\n"
         )
     else:
         trace_block = ""

@@ -22,6 +22,11 @@ short line, so a search result cannot carry instructions to the checker.
 Limits: MAX_CALLS calls and MAX_CHARS characters. Retrieval calls
 (RETRIEVAL) are kept first; the rest is summarised as "N more calls".
 Size per turn goes to turn_stats["tool_trace"].
+
+Times (v1.24.90): a call that ran also carries the timestamps printed in its
+own output (log lines, `date`). The checker sees only those whose hour:minute
+appears in the draft, so a time the draft read from a tool is not flagged as
+unverified.
 """
 
 from __future__ import annotations
@@ -38,6 +43,8 @@ MAX_CHARS = 1500
 MAX_SOURCES = 3
 MAX_HIT_TIMES = 5
 RETRIEVAL = ("memory_search", "history_search", "web_search", "fetch_url")
+MAX_TOOL_TIMES = 5
+MAX_TIME_CANDIDATES = 200
 
 _CONSENT_MARK = "[[CONSENT_BUTTONS:hash="
 _PENDING_BLOCK = "\u26d4 BLOCKED: a prior action is still pending"
@@ -46,6 +53,15 @@ _MEM_HIT = re.compile(r"^- \[id=\d+\] \[([^\]]+)\](?: \[[^\]]*\])? (.*)$")
 _WEB_HIT = re.compile(r"^\d+\. \*\*")
 _WEB_URL = re.compile(r"^\s+(https?://\S+)")
 _EXIT = re.compile(r"exit_code:\s*(\d+)")
+_ISO_TIME = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?!\d)")
+_DATE_TIME = re.compile(
+    r"\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) "
+    r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +(\d{1,2}) "
+    r"(\d{2}):(\d{2}):(\d{2}) (?:([A-Za-z][A-Za-z0-9+-]{0,5}) )?(\d{4})\b")
+_MONTHS = {m: i for i, m in enumerate(
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+_DRAFT_HM = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)")
 
 
 def _clean(value, limit: int) -> str:
@@ -83,6 +99,36 @@ def _hit_times(hits) -> list:
         if len(out) >= MAX_HIT_TIMES:
             break
     return out
+
+
+def _tool_times(text: str) -> list:
+    """Timestamps printed in a tool's output (v1.24.90), as written: server
+    local time, with the zone label when `date` prints one. Distinct, valid
+    clock only, at most MAX_TIME_CANDIDATES. Digits and a short zone label
+    only, so nothing from the output reaches the checker as instructions."""
+    seen: dict = {}
+    for m in _ISO_TIME.finditer(text):
+        day, hh, mi, ss = m.groups()
+        if int(hh) > 23 or int(mi) > 59 or (ss and int(ss) > 59):
+            continue
+        seen.setdefault(f"{day} {hh}:{mi}" + (f":{ss}" if ss else ""), None)
+        if len(seen) >= MAX_TIME_CANDIDATES:
+            return list(seen)
+    for m in _DATE_TIME.finditer(text):
+        mon, day, hh, mi, ss, tz, year = m.groups()
+        if int(hh) > 23 or int(mi) > 59 or int(ss) > 59:
+            continue
+        s = f"{year}-{_MONTHS[mon]:02d}-{int(day):02d} {hh}:{mi}:{ss}"
+        seen.setdefault(s + (f" {tz}" if tz else ""), None)
+        if len(seen) >= MAX_TIME_CANDIDATES:
+            break
+    return list(seen)
+
+
+def _draft_hms(draft) -> frozenset:
+    """Every HH:MM written in the draft (00:55 or 00.55), as 'HH:MM'."""
+    return frozenset(f"{int(h):02d}:{m}"
+                     for h, m in _DRAFT_HM.findall(str(draft or "")))
 
 
 def _args_text(name: str, args: dict) -> str:
@@ -152,9 +198,14 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
         status = "ok"
     if status in ("held", "skipped", "error"):
         count, sources = None, []
+    # history_search dates travel as hit times (sources); any other call
+    # carries the timestamps printed in its own output, only when it ran.
+    times = (_tool_times(text)
+             if status == "ok" and name != "history_search" else [])
 
     return {"name": _clean(name, 40), "status": status, "count": count,
-            "args": _args_text(name, args or {}), "sources": sources}
+            "args": _args_text(name, args or {}), "sources": sources,
+            "times": times}
 
 
 def record(conv, name: str, args, result, queued: bool = False) -> None:
@@ -166,7 +217,7 @@ def record(conv, name: str, args, result, queued: bool = False) -> None:
                        ok=getattr(result, "ok", True), queued=queued))
 
 
-def _line(no: int, e: dict) -> str:
+def _line(no: int, e: dict, hms=frozenset()) -> str:
     st = e["status"]
     if e.get("count") is not None:
         st += f", {e['count']} results"
@@ -175,18 +226,26 @@ def _line(no: int, e: dict) -> str:
         out += f" {e['args']}"
     if e.get("sources"):
         out += " sources: " + " | ".join(e["sources"])
+    if hms and e.get("times"):
+        shown = [t for t in e["times"] if t[11:16] in hms][:MAX_TOOL_TIMES]
+        if shown:
+            out += " times: " + " | ".join(shown)
     return out
 
 
-def render(trace) -> tuple[str, dict]:
-    """(text for the checker, size stats). Empty trace -> ("", stats)."""
+def render(trace, draft: str = "") -> tuple[str, dict]:
+    """(text for the checker, size stats). Empty trace -> ("", stats).
+
+    draft (v1.24.90): a call's printed timestamps are shown only when their
+    hour:minute also appears in the draft, so the list stays short."""
     trace = list(trace or [])
     by_status = dict(Counter(e.get("status", "?") for e in trace))
     if not trace:
         return "", {"calls": 0, "shown": 0, "chars": 0, "truncated": False,
                     "status": by_status}
 
-    lines = {i: _line(i + 1, e) for i, e in enumerate(trace)}
+    hms = _draft_hms(draft)
+    lines = {i: _line(i + 1, e, hms) for i, e in enumerate(trace)}
     order = ([i for i, e in enumerate(trace) if e["name"] in RETRIEVAL]
              + [i for i, e in enumerate(trace) if e["name"] not in RETRIEVAL])
     chosen, used = set(), 0

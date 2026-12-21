@@ -3154,7 +3154,8 @@ class Conversation:
         from .rule_checker import record_judge_usage as _judge_usage
 
         from . import tool_trace as _tt
-        trace_text, trace_stats = _tt.render(getattr(self, "_tool_trace", None))
+        trace_text, trace_stats = _tt.render(getattr(self, "_tool_trace", None),
+                                             draft=draft)
         _tt.note_stats(self, trace_stats)
 
         _jsink: list = []
