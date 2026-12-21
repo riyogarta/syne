@@ -189,6 +189,22 @@ class CodexProvider(LLMProvider):
             "OpenAI-Beta": "responses=experimental",
         }
 
+    # Prompt-cache routing (Riyo, 22 Dec 2026). The ChatGPT backend keys cache
+    # affinity on the session-id header: without it a request lands on a
+    # server that does not hold the prefix and cached_tokens stays 0. The key
+    # is a hash of the instructions, so every request with the same system
+    # prompt (main chat, rule checker) is routed to the same cache.
+    # XaiProvider overrides the header name.
+    _cache_header = "session-id"
+
+    def _cache_headers(self, instructions) -> dict:
+        import hashlib
+        text = instructions or ""
+        if not text:
+            return {}
+        key = "syne-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+        return {self._cache_header: key}
+
     def _format_input(self, messages: list[ChatMessage]) -> tuple[str, list[dict]]:
         """Convert ChatMessages to Codex Responses format.
 
@@ -346,7 +362,7 @@ class CodexProvider(LLMProvider):
             body["parallel_tool_calls"] = True
 
         url = f"{self.base_url}{self._responses_path}"
-        headers = self._get_headers()
+        headers = {**self._get_headers(), **self._cache_headers(body["instructions"])}
 
         # Log request body (exclude input/instructions for brevity)
         body_log = {k: v for k, v in body.items() if k not in ("input", "instructions")}
@@ -395,7 +411,7 @@ class CodexProvider(LLMProvider):
                     if resp.status_code == 401 and self.refresh_token and not token_refreshed_for_401:
                         logger.info("Codex 401 — attempting token refresh...")
                         if self._refresh_token_sync():
-                            headers = self._get_headers()
+                            headers = {**self._get_headers(), **self._cache_headers(body["instructions"])}
                             token_refreshed_for_401 = True
                             continue
                         raise LLMAuthError(

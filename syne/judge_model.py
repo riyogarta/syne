@@ -44,10 +44,13 @@ async def build_judge(
             logger.warning(f"{who}: no default provider")
             return None
 
-        async def _default(prompt: str, timeout: float) -> str:
-            return await RC._check_via_provider(prompt, default_provider, timeout=timeout)
+        async def _default(prompt: str, timeout: float, system: str = "") -> str:
+            return await RC._check_via_provider(
+                prompt, default_provider, timeout=timeout, system=system,
+            )
 
         _default.label = f"default:{getattr(default_provider, 'chat_model', '?')}"
+        _default.accepts_system = True
         return _default
 
     try:
@@ -69,13 +72,15 @@ async def build_judge(
             logger.warning(f"{who}: Ollama entry '{model_key}' has no model_id")
             return None
 
-        async def _ollama(prompt: str, timeout: float) -> str:
+        async def _ollama(prompt: str, timeout: float, system: str = "") -> str:
             return await asyncio.wait_for(
-                RC._check_via_ollama(prompt, model=model_id, base_url=base_url, timeout=timeout),
+                RC._check_via_ollama(prompt, model=model_id, base_url=base_url,
+                                     timeout=timeout, system=system),
                 timeout=timeout,
             )
 
         _ollama.label = f"ollama:{model_id}"
+        _ollama.accepts_system = True
         return _ollama
 
     from .llm.drivers import create_provider
@@ -85,8 +90,9 @@ async def build_judge(
         logger.warning(f"{who}: cannot build model '{model_key}': {type(e).__name__}: {e}")
         return None
 
-    async def _picked(prompt: str, timeout: float) -> str:
-        return await RC._check_via_provider(prompt, provider, timeout=timeout)
+    async def _picked(prompt: str, timeout: float, system: str = "") -> str:
+        return await RC._check_via_provider(prompt, provider, timeout=timeout, system=system)
 
     _picked.label = f"{entry.get('driver')}:{entry.get('model_id')}"
+    _picked.accepts_system = True
     return _picked

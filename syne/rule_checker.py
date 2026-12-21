@@ -83,12 +83,27 @@ class CheckResult:
     reason: str = ""
 
 
-_CHECKER_PROMPT_TEMPLATE = """You are a strict but fair compliance checker. Your ONLY job is to decide whether the DRAFT RESPONSE below violates any of the HARD RULES.
+# The checker prompt is sent in two parts (Riyo, 22 Dec 2026). The SYSTEM part
+# (instructions, hard rules, tool list) is identical on every call, so every
+# driver can serve it from its prompt cache: Anthropic marks the system block,
+# OpenAI/Codex/xAI/Gemini cache the longest identical prefix, Ollama reuses its
+# KV cache. The USER part carries what changes per call (tool context, time,
+# user message, draft). Keep anything per-call OUT of the system part, or the
+# cache never hits.
+_CHECKER_SYSTEM_TEMPLATE = """You are a strict but fair compliance checker. Your ONLY job is to decide whether the DRAFT RESPONSE in the user message violates any of the HARD RULES.
 
 HARD RULES:
 {rules_block}
 {tools_block}
-TOOL-EXECUTION CONTEXT (authoritative — trust this over the draft's wording):
+Reply with EXACTLY ONE line, no preamble, no explanation before or after:
+  CLEAN
+      — if the draft complies with every hard rule above
+  VIOLATED|CODE1,CODE2|short reason
+      — if one or more rules are broken. List the rule CODES separated by commas, then a short one-line reason. When a fact was not checked, name that fact in the reason.
+
+Judge only rule violations. Do NOT flag style, tone, grammar, or anything the rules do not cover. Be strict but do not invent violations."""
+
+_CHECKER_USER_TEMPLATE = """TOOL-EXECUTION CONTEXT (authoritative — trust this over the draft's wording):
 {tool_context}
 {trace_block}{time_block}
 USER MESSAGE (for context — do NOT judge this, only the draft):
@@ -97,13 +112,7 @@ USER MESSAGE (for context — do NOT judge this, only the draft):
 DRAFT RESPONSE:
 {draft}
 
-Reply with EXACTLY ONE line, no preamble, no explanation before or after:
-  CLEAN
-      — if the draft complies with every hard rule above
-  VIOLATED|CODE1,CODE2|short reason
-      — if one or more rules are broken. List the rule CODES separated by commas, then a short one-line reason. When a fact was not checked, name that fact in the reason.
-
-Judge only rule violations. Do NOT flag style, tone, grammar, or anything the rules do not cover. Be strict but do not invent violations."""
+Reply with EXACTLY ONE line: CLEAN, or VIOLATED|CODE1,CODE2|short reason."""
 
 
 def _strip_think(text: str) -> str:
@@ -177,7 +186,7 @@ def _parse_verdict_line(raw: str, known_codes=None) -> CheckResult:
     return CheckResult(VerdictState.ERROR, reason="unparseable checker output")
 
 
-def _build_prompt(
+def _build_prompt_parts(
     draft: str, user_message: str, hard_rules: list[dict],
     tools_ran: bool = True, time_context: str = "",
     tool_trace: str = "",
@@ -289,15 +298,25 @@ def _build_prompt(
     else:
         trace_block = ""
 
-    return _CHECKER_PROMPT_TEMPLATE.format(
+    system = _CHECKER_SYSTEM_TEMPLATE.format(
         rules_block=rules_block,
         tools_block=tools_block,
+    )
+    user = _CHECKER_USER_TEMPLATE.format(
         tool_context=tool_context,
         trace_block=trace_block,
         time_block=time_block,
         user_message=(user_message or "").strip()[:1500],
         draft=(draft or "").strip()[:4000],
     )
+    return system, user
+
+
+def _build_prompt(*args, **kwargs) -> str:
+    """The whole checker prompt as one string: system part, then user part.
+    Used for judges that take a single prompt."""
+    system, user = _build_prompt_parts(*args, **kwargs)
+    return f"{system}\n\n{user}"
 
 
 # ── Judge token usage (Riyo, 16 Nov 2026) ──────────────────────────────────
@@ -346,7 +365,7 @@ def _record_judge_usage(
 
 async def _check_via_ollama(
     prompt: str, model: str, base_url: str = "http://localhost:11434",
-    timeout: float = 120.0,
+    timeout: float = 120.0, system: str = "",
 ) -> str:
     """Direct HTTP to Ollama /api/chat. Token counts come from the reply:
     prompt_eval_count = input, eval_count = output."""
@@ -356,7 +375,10 @@ async def _check_via_ollama(
             f"{base_url.rstrip('/')}/api/chat",
             json={
                 "model": model,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": (
+                    ([{"role": "system", "content": system}] if system else [])
+                    + [{"role": "user", "content": prompt}]
+                ),
                 "stream": False,
                 "options": {"temperature": 0.0},
             },
@@ -379,6 +401,7 @@ _CHECKER_MAX_RETRIES = 1
 
 async def _check_via_provider(
     prompt: str, provider: LLMProvider, timeout: float = 120.0,
+    system: str = "",
 ) -> str:
     """Fallback: use the main chat provider. Same provider that runs Molt —
     accepts a small overhead vs Ollama's dedicated cheap model.
@@ -398,7 +421,10 @@ async def _check_via_provider(
         _t = time.monotonic()
         with retry_budget(_CHECKER_MAX_RETRIES):
             response = await provider.chat(
-                messages=[ChatMessage(role="user", content=prompt)],
+                messages=(
+                    ([ChatMessage(role="system", content=system)] if system else [])
+                    + [ChatMessage(role="user", content=prompt)]
+                ),
                 temperature=0.0,
                 thinking_budget=0,
             )
@@ -477,7 +503,7 @@ async def check_response(
     if not (draft and draft.strip()):
         return CheckResult(VerdictState.CLEAN)
 
-    prompt = _build_prompt(
+    system_text, user_text = _build_prompt_parts(
         draft, user_message, hard_rules,
         tools_ran=tools_ran, time_context=time_context,
         tool_trace=tool_trace, available_tools=available_tools,
@@ -485,15 +511,24 @@ async def check_response(
 
     try:
         if judge is not None:
-            raw = await asyncio.wait_for(judge(prompt, timeout), timeout=timeout)
+            # Judges from syne.judge_model take the system part separately
+            # (cacheable); any other callable gets the whole prompt.
+            if getattr(judge, "accepts_system", False) is True:
+                call = judge(user_text, timeout, system=system_text)
+            else:
+                call = judge(f"{system_text}\n\n{user_text}", timeout)
+            raw = await asyncio.wait_for(call, timeout=timeout)
         elif evaluator_driver == "ollama":
             if not evaluator_model:
                 return CheckResult(
                     VerdictState.ERROR,
                     reason="ollama driver but no evaluator_model passed",
                 )
+            # Legacy direct-Ollama path (the conversation never takes it since
+            # 1.24.93): whole prompt in one message, unchanged call shape.
             raw = await _check_via_ollama(
-                prompt, model=evaluator_model, timeout=timeout,
+                f"{system_text}\n\n{user_text}", model=evaluator_model,
+                timeout=timeout,
             )
         else:
             if provider is None:
@@ -502,7 +537,7 @@ async def check_response(
                     reason="provider driver but no provider passed",
                 )
             raw = await _check_via_provider(
-                prompt, provider, timeout=timeout,
+                user_text, provider, timeout=timeout, system=system_text,
             )
     except Exception as e:
         logger.warning(

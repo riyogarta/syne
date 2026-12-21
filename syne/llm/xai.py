@@ -27,6 +27,7 @@ class XaiProvider(CodexProvider):
     """
 
     _responses_path = "/responses"
+    _cache_header = "x-grok-conv-id"  # xAI prompt-cache routing header
 
     def __init__(
         self,

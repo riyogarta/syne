@@ -42,7 +42,7 @@ def test_clean_and_full_shape_unchanged():
 
 
 def test_check_response_bare_line(monkeypatch):
-    async def fake(prompt, provider, timeout=None):
+    async def fake(prompt, provider, timeout=None, system=""):
         return RAW + "\n"
     monkeypatch.setattr(RC, "_check_via_provider", fake)
     rules = [{"code": "VERIFY_FACT_BEFORE_WRITE", "name": "n", "description": "d"},

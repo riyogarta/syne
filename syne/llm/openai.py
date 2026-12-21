@@ -751,6 +751,12 @@ class OpenAIProvider(LLMProvider):
             "store": False,
             "reasoning": {"effort": self._thinking_to_reasoning_effort(thinking_budget)},
         }
+        # Prompt-cache routing key (Riyo, 22 Dec 2026): same instructions,
+        # same key. Official endpoint only; compatible hosts may reject it.
+        if "api.openai.com" in self.base_url and body["instructions"]:
+            import hashlib
+            body["prompt_cache_key"] = "syne-" + hashlib.sha256(
+                body["instructions"].encode("utf-8")).hexdigest()[:32]
         if max_tokens and max_tokens > 0:
             body["max_output_tokens"] = max_tokens
         if tools:
