@@ -135,6 +135,7 @@ class TestCheckResponse:
             draft="hello",
             user_message="hi",
             hard_rules=[{"code": "DATE_VERIFY", "name": "n", "description": "d"}],
+            evaluator_driver="ollama", evaluator_model="qwen3:0.6b",
         )
         assert r.state == VerdictState.ERROR
 
@@ -146,6 +147,7 @@ class TestCheckResponse:
             draft="today is monday",
             user_message="what day",
             hard_rules=[{"code": "DATE_VERIFY", "name": "n", "description": "d"}],
+            evaluator_driver="ollama", evaluator_model="qwen3:0.6b",
         )
         assert r.state == VerdictState.VIOLATED
         assert r.violated == ["DATE_VERIFY"]
@@ -161,6 +163,7 @@ class TestCheckResponse:
             draft="hi",
             user_message="hi",
             hard_rules=[{"code": "X", "name": "n", "description": "d"}],
+            evaluator_driver="ollama", evaluator_model="qwen3:0.6b",
         )
         assert r.state == VerdictState.ERROR
         assert "checker call failed" in r.reason

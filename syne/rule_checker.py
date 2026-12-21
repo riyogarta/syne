@@ -400,8 +400,8 @@ async def check_response(
 
     user_message: str,
     hard_rules: list[dict],
-    evaluator_driver: str = "ollama",
-    evaluator_model: str = "qwen3:0.6b",
+    evaluator_driver: str = "provider",
+    evaluator_model: str = "",
     provider: Optional[LLMProvider] = None,
     tools_ran: bool = True,
     time_context: str = "",
@@ -416,12 +416,15 @@ async def check_response(
         user_message: The user's turn that produced this draft (for context).
         hard_rules: List of hard-rule dicts (from get_rules() filtered to
             severity == 'hard'). Each has keys: code, name, description.
-        evaluator_driver: 'provider' (what the conversation always passes since
-            1.24.93) or 'ollama' (direct call, kept for callers and tests).
+        evaluator_driver: 'provider' (default, and what the conversation
+            always passes since 1.24.93) or 'ollama' (direct call, only when
+            the caller names evaluator_model explicitly; no model is pulled
+            for it any more). A model picked in /checker arrives as `judge`.
             The checker itself does not read
             config or do auto-fallback. If the chosen driver fails, we
             return ERROR and the caller prepends a warning to the response.
-        evaluator_model: Ollama model name when driver == 'ollama'.
+        evaluator_model: Ollama model name when driver == 'ollama'. No
+            default: an 'ollama' call without it returns ERROR.
         provider: Main LLM provider — required when driver == 'provider'.
         time_context: The authoritative "Current Time" block from the
             assistant's context this turn. Passing it lets time-related hard
@@ -460,6 +463,11 @@ async def check_response(
         if judge is not None:
             raw = await asyncio.wait_for(judge(prompt, timeout), timeout=timeout)
         elif evaluator_driver == "ollama":
+            if not evaluator_model:
+                return CheckResult(
+                    VerdictState.ERROR,
+                    reason="ollama driver but no evaluator_model passed",
+                )
             raw = await _check_via_ollama(
                 prompt, model=evaluator_model, timeout=timeout,
             )
