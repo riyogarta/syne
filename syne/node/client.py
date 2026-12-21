@@ -377,8 +377,11 @@ class NodeClient:
 
     def _save_file(self, msg: dict) -> tuple[str, str]:
         """Save a file the server sent (v1.24.68) in the folder of the last
-        message. Never overwrites: a taken name gets " (1)", " (2)", ...
+        message. A file of the same name is overwritten (user policy: a
+        backup only when asked, Riyo 21 Dec 2026); written to a temporary
+        file first, so a failed save leaves the old one intact.
         Returns (path, "") or ("", error)."""
+        import tempfile
         name = os.path.basename(str(msg.get("name") or "").replace("\\", "/")).strip()
         if name in ("", ".", ".."):
             name = "file"
@@ -387,15 +390,30 @@ class NodeClient:
         except (binascii.Error, ValueError) as e:
             return "", f"bad data: {e}"
         folder = self._cwd or os.getcwd()
-        stem, ext = os.path.splitext(name)
-        path, n = os.path.join(folder, name), 1
-        while os.path.exists(path):
-            path = os.path.join(folder, f"{stem} ({n}){ext}")
-            n += 1
+        path = os.path.join(folder, name)
+        if os.path.isdir(path):
+            return "", f"{name} is a folder"
+        tmp = ""
         try:
-            with open(path, "xb") as f:
+            fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".part", dir=folder)
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
+            # mkstemp makes it 0600: keep the old file's mode (a script stays
+            # executable), else the usual mode for a new file
+            try:
+                mode = os.stat(path).st_mode & 0o7777
+            except OSError:
+                umask = os.umask(0)
+                os.umask(umask)
+                mode = 0o666 & ~umask
+            os.chmod(tmp, mode)
+            os.replace(tmp, path)
         except OSError as e:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
             return "", str(e)
         return path, ""
 

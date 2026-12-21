@@ -153,39 +153,14 @@ def test_consent_bypass_uses_node_routing():
     assert "_execute_ability_for_node(" in CONV[i:i + 1500]
 
 
-# ── 10. no overwrite on the node ───────────────────────────────────
+# ── 10. a made file overwrites a file of the same name (user policy:
+# editing must keep the name, e.g. program.py; backup only on request) ──
 
-def test_output_path_never_overwrites_on_node(tmp_path):
-    from syne.abilities.base import Ability
-
-    class A(Ability):
-        name = "t"
-        description = "t"
-        version = "1"
-
-        async def execute(self, params, context):
-            return {}
-
-        def get_schema(self):
-            return {}
-
-        def get_guide(self, enabled, config):
-            return ""
-
-    a = A()
-    (tmp_path / "Laporan.docx").write_text("mine")
-    assert a.output_path(str(tmp_path), "Laporan.docx") == str(tmp_path / "Laporan.docx")
-    a.node_dir = str(tmp_path)
-    assert a.output_path(str(tmp_path), "Laporan.docx") == str(tmp_path / "Laporan (1).docx")
-    (tmp_path / "Laporan (1).docx").write_text("x")
-    assert a.output_path(str(tmp_path), "Laporan.docx") == str(tmp_path / "Laporan (2).docx")
-    assert a.output_path(str(tmp_path), "Baru.docx") == str(tmp_path / "Baru.docx")
-
-
-def test_office_pdf_use_output_path():
+def test_office_pdf_overwrite_same_name():
+    assert "def output_path" not in (ROOT / "syne/abilities/base.py").read_text()
     for f in ("office.py", "pdf.py"):
         src = (ROOT / "syne/abilities" / f).read_text()
-        assert "os.path.join(out_dir, name)" not in src
+        assert "self.output_path(" not in src
 
 
 # ── 11. image type from the fetched bytes ──────────────────────────
@@ -196,3 +171,36 @@ def test_sniff_image_mime():
     assert _sniff_image_mime(b"\x89PNG\r\n\x1a\nrest") == "image/png"
     assert _sniff_image_mime(b"RIFF\x00\x00\x00\x00WEBPVP8") == "image/webp"
     assert _sniff_image_mime(b"hello") == ""
+
+
+# ── files the server sends to the node overwrite too (user policy) ──
+
+def _client(tmp_path):
+    from syne.node.client import NodeClient
+    c = NodeClient.__new__(NodeClient)
+    c._cwd = str(tmp_path)
+    return c
+
+
+def test_node_save_file_overwrites(tmp_path):
+    import base64
+    import os
+    c = _client(tmp_path)
+    old = tmp_path / "Kontrak.docx"
+    old.write_bytes(b"old")
+    os.chmod(old, 0o750)
+    path, err = c._save_file({"name": "Kontrak.docx", "data": base64.b64encode(b"new").decode()})
+    assert err == "" and path == str(old)
+    assert old.read_bytes() == b"new"
+    assert os.stat(old).st_mode & 0o777 == 0o750
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["Kontrak.docx"]
+
+
+def test_node_save_file_new_and_folder(tmp_path):
+    import base64
+    c = _client(tmp_path)
+    path, err = c._save_file({"name": "../a.txt", "data": base64.b64encode(b"x").decode()})
+    assert err == "" and path == str(tmp_path / "a.txt")
+    (tmp_path / "d").mkdir()
+    path, err = c._save_file({"name": "d", "data": base64.b64encode(b"x").decode()})
+    assert path == "" and "folder" in err

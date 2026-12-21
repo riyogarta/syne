@@ -127,21 +127,6 @@ class Ability(ABC):
         os.makedirs(base, exist_ok=True)
         return base
 
-    def output_path(self, out_dir: str, name: str) -> str:
-        """Where a made file named ``name`` goes. On a node the folder is the
-        user's own, so a taken name gets " (1)", " (2)", ... instead of
-        overwriting their file (as NodeClient._save_file does; review of
-        v1.24.69). On the server: out_dir/name as before."""
-        path = os.path.join(out_dir, name)
-        if not self.node_dir:
-            return path
-        stem, ext = os.path.splitext(name)
-        n = 1
-        while os.path.exists(path):
-            path = os.path.join(out_dir, f"{stem} ({n}){ext}")
-            n += 1
-        return path
-
     def node_temp_dir(self, prefix: str) -> str:
         """A scratch folder on the user's machine (v1.24.72), kept while the
         CLI runs and removed when it closes (see _node_session_tmp)."""

@@ -109,10 +109,13 @@ def test_client_saves_file_in_cli_folder(tmp_path):
     c, got = _client(tmp_path)
     b64 = base64.b64encode(b"isi").decode()
     asyncio.run(c._dispatch({"type": "file", "name": "lap.md", "data": b64}))
-    asyncio.run(c._dispatch({"type": "file", "name": "lap.md", "data": b64}))
+    b64b = base64.b64encode(b"baru").decode()
+    asyncio.run(c._dispatch({"type": "file", "name": "lap.md", "data": b64b}))
     assert got[0] == (str(tmp_path / "lap.md"), "lap.md", "")
-    assert got[1][0] == str(tmp_path / "lap (1).md")
-    assert (tmp_path / "lap.md").read_bytes() == b"isi"
+    # v1.24.88: the same name is overwritten (user policy), no "lap (1).md"
+    assert got[1][0] == str(tmp_path / "lap.md")
+    assert (tmp_path / "lap.md").read_bytes() == b"baru"
+    assert not (tmp_path / "lap (1).md").exists()
 
 
 def test_client_strips_path_from_name(tmp_path):
