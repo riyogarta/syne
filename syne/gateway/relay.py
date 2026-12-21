@@ -21,8 +21,29 @@ OPS = {
 }
 
 
+# op -> the action that op carries out, when the node does not name one
+_DEFAULT_ACTION = {"writing": "write", "writing_compose": "write", "maps": "search"}
+
+
 def _err(msg: str) -> dict:
     return {"success": False, "error": msg}
+
+
+def _action_mismatch(ctx: dict, op: str, args: dict) -> str:
+    """'' when the relay asks for the action the server approved, else the
+    error. Permission, action bits and consent were checked for that action
+    only (AbilityRegistry.check before the call went to the node)."""
+    default = _DEFAULT_ACTION.get(op)
+    if default is None:
+        return ""
+    approved = str(ctx.get("action") or "").strip() or default
+    if op == "writing_compose":
+        asked = "write"
+    else:
+        asked = str(args.get("action") or "").strip() or default
+    if asked != approved:
+        return f"'{asked}' was not the action approved for this call ('{approved}')"
+    return ""
 
 
 async def run_relay(agent, ctx, op: str, args: dict) -> dict:
@@ -34,6 +55,9 @@ async def run_relay(agent, ctx, op: str, args: dict) -> dict:
     if allowed is not None and ctx["ability"] not in allowed:
         return _err(f"'{ctx['ability']}' may not ask for '{op}'")
     args = args if isinstance(args, dict) else {}
+    bad = _action_mismatch(ctx, op, args)
+    if bad:
+        return _err(bad)
     reg = agent.abilities
     context = dict(ctx.get("context") or {})
 

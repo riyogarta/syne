@@ -1311,7 +1311,7 @@ class PdfAbility(Ability):
                 from reportlab.lib.pagesizes import A4
 
                 name = _ensure_pdf_ext(_safe_filename(out_name or title or f"text_{_now_ts()}"))
-                out_path = os.path.join(out_dir, name)
+                out_path = self.output_path(out_dir, name)
                 body = text or ""
                 syntax = _inline_md.normalize_syntax(params.get("syntax"))
                 # Resolve embedded ![alt](src) images before the (sync) build.
@@ -1338,7 +1338,7 @@ class PdfAbility(Ability):
                 # If it's already a PDF, just save it
                 if ctype == "application/pdf" or url.lower().endswith(".pdf"):
                     name = _ensure_pdf_ext(_safe_filename(out_name or title or f"download_{_now_ts()}"))
-                    out_path = os.path.join(out_dir, name)
+                    out_path = self.output_path(out_dir, name)
                     with open(out_path, "wb") as f:
                         f.write(content)
                     return {"success": True, "result": {"file_path": out_path, "source": "pdf"}, "media": out_path}
@@ -1348,7 +1348,7 @@ class PdfAbility(Ability):
 
                 extracted = _extract_readable_text_from_html(content)
                 name = _ensure_pdf_ext(_safe_filename(out_name or title or f"url_{_now_ts()}"))
-                out_path = os.path.join(out_dir, name)
+                out_path = self.output_path(out_dir, name)
                 # Put URL on top for traceability
                 combined = f"Source URL:\n{url}\n\n" + (extracted or "")
                 _make_pdf_from_text_platypus(out_path, title or "From URL", combined, pagesize=A4)
@@ -1445,7 +1445,7 @@ class PdfAbility(Ability):
 
             if action == "make_comparison":
                 name = _ensure_pdf_ext(_safe_filename(out_name or title or f"syne_vs_openclaw_{_now_ts()}"))
-                out_path = os.path.join(out_dir, name)
+                out_path = self.output_path(out_dir, name)
                 _make_comparison_pdf(out_path, title=title)
                 return {"success": True, "result": {"file_path": out_path}, "media": out_path}
 

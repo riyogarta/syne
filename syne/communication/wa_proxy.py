@@ -306,6 +306,13 @@ def _sender(channel: Any, task: dict) -> Any:
     nid = task.get("number_id")
     if hub is not None and nid:
         return hub.channel_for_number(nid)
+    if hub is not None:
+        # number_id gone (the number was unpaired: ON DELETE SET NULL). A
+        # family member's task must not go on from the owner's number; the
+        # caller pauses it and tells them (review of v1.24.81).
+        inv = task.get("investigator_user_id")
+        if inv is not None and inv != getattr(hub, "_owner_user_id", None):
+            return None
     return channel
 
 

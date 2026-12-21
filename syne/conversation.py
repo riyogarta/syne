@@ -305,6 +305,19 @@ def held_turn_transcript_text(content: str, pending_hash: str) -> str:
 SCRIPTED_CONSENT_TOOLS = frozenset({"memory_update"})
 
 
+def _sniff_image_mime(data: bytes) -> str:
+    """Image type from the first bytes; '' when unknown."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
 def merge_scripted_continuation(scripted: str, llm_response) -> str:
     """Reply after Yes on a scripted tool: the fixed line, then whatever
     the continuation still had to say (nothing for empty or NO_REPLY)."""
@@ -1803,13 +1816,20 @@ class Conversation:
                     "conv": self,
                     "scheduled": False,
                 }
-                ability_result = await self.abilities.execute(
-                    pending_tool, dict(pending_args), ability_context,
-                )
-                if ability_result.get("success"):
-                    result_str = str(ability_result.get("result", ""))
+                # a node CLI session runs it where the tool loop would have
+                # (review of v1.24.69): on the node, or relayed
+                _on_node = await self._execute_ability_for_node(
+                    pending_tool, dict(pending_args), ability_context)
+                if _on_node is not None:
+                    result_str = str(_on_node)
                 else:
-                    result_str = f"Error: {ability_result.get('error', 'Unknown error')}"
+                    ability_result = await self.abilities.execute(
+                        pending_tool, dict(pending_args), ability_context,
+                    )
+                    if ability_result.get("success"):
+                        result_str = str(ability_result.get("result", ""))
+                    else:
+                        result_str = f"Error: {ability_result.get('error', 'Unknown error')}"
             else:
                 result_str = f"Error: cannot dispatch pending {pending_kind}/{pending_tool}"
         except Exception as e:
@@ -1932,6 +1952,10 @@ class Conversation:
                 ok=not str(result_str).lstrip().startswith("Error"))]
         except Exception:
             self._tool_trace_carry = None
+        # The scripted line is what the user sees in front of the
+        # continuation: _chat_inner saves that merged text, not a bare
+        # NO_REPLY (review of v1.24.77).
+        self._scripted_prefix = _scripted
         try:
             llm_response = await self._chat_inner(user_message, message_metadata=None)
             if _scripted is not None:
@@ -1954,6 +1978,8 @@ class Conversation:
             logger.error(
                 f"Consent bypass continuation failed: {e}", exc_info=True
             )
+        finally:
+            self._scripted_prefix = None
 
         if _scripted is not None:
             # Continuation crashed: the fixed line still reports the action.
@@ -2519,10 +2545,16 @@ class Conversation:
         # A held consent sends only the Yes/No prompt: persist that fact,
         # not the discarded draft (see held_turn_transcript_text).
         _turn_stats = self._ts_finish()
+        _saved_text = held_turn_transcript_text(
+            response.content, getattr(self, "_pending_consent_hash", "") or "")
+        _prefix = getattr(self, "_scripted_prefix", None)
+        if _prefix is not None:
+            # continuation after Yes on a scripted tool: save what was sent
+            _saved_text = merge_scripted_continuation(_prefix, _saved_text)
+            self._scripted_prefix = None
         await self.save_message(
             "assistant",
-            held_turn_transcript_text(
-                response.content, getattr(self, "_pending_consent_hash", "") or ""),
+            _saved_text,
             metadata={"turn_stats": _turn_stats} if _turn_stats else None,
         )
 
@@ -2760,6 +2792,23 @@ class Conversation:
                 ok=False, error_type="disconnected",
             )
 
+    async def _execute_ability_for_node(self, name: str, params: dict, context: dict):
+        """In a node CLI session: run the ability on the node (v1.24.69), or
+        on the server with the node's files (v1.24.70, server models/keys).
+        None outside a node session. Used by the tool loop and by the Yes
+        click of a consent-gated ability, so both run in the same place."""
+        node = self._get_node_connection()
+        reg = self.abilities.get(name) if self.abilities is not None else None
+        if not (node and getattr(node, "can_run_abilities", False) and reg):
+            return None
+        inst = reg.instance
+        if not getattr(inst, "server_only", False) and (
+                not getattr(inst, "needs_relay", False) or getattr(node, "can_relay", False)):
+            return await self._execute_ability_on_node(node, name, params, context)
+        # needs the server's models/keys: runs here, files come from and go
+        # to the node, none is kept
+        return await self._execute_ability_relayed(node, name, params, context)
+
     async def _execute_ability_on_node(self, node_conn, name: str, params: dict, context: dict):
         """Run an ability on the node of this CLI session (v1.24.69).
         Permission, consent and config are checked here first. A custom
@@ -2790,7 +2839,11 @@ class Conversation:
             args["source"] = source
             args["source_hash"] = hashlib.sha256(source.encode("utf-8")).hexdigest()
         # v1.24.71: what this ability may ask the server for while it runs
-        node_conn.relay_ctx = {"ability": name, "context": dict(context)}
+        # The action the server approved goes along: a relay may ask only for
+        # that action (review of v1.24.71: a node could otherwise ask for
+        # guide_delete while guide_list was approved).
+        node_conn.relay_ctx = {"ability": name, "context": dict(context),
+                               "action": str((params or {}).get("action") or "").strip()}
         try:
             res = await node_conn.request_tool("ability", args, timeout=timeout + 30)
         except asyncio.TimeoutError:
@@ -2835,9 +2888,13 @@ class Conversation:
 
         try:
             if params.get("image_path") and not params.get("image_base64"):
-                data = await _fetch(params.pop("image_path"))
+                _img_path = str(params.pop("image_path"))
+                data = await _fetch(_img_path)
                 params["image_base64"] = _b64.b64encode(data).decode("ascii")
-                params["mime_type"] = _mt.guess_type(str(params.get("image_url") or "x.png"))[0] or "image/png"
+                # the type of the file itself (a .jpg sent as image/png is
+                # refused by the vision API, review of v1.24.70)
+                params["mime_type"] = (_sniff_image_mime(data)
+                                       or _mt.guess_type(_img_path)[0] or "image/png")
             if name == "writing" and params.get("file_path"):
                 params["_node_text"] = (await _fetch(params.pop("file_path"))).decode("utf-8", "replace")
         except (asyncio.TimeoutError, ConnectionError, ValueError) as e:
@@ -3815,17 +3872,9 @@ class Conversation:
                         self._turn_untrusted = True
                     # v1.24.69: a node CLI session runs the ability on the
                     # user's machine; checks and consent stay here.
-                    _node = self._get_node_connection()
-                    _reg = self.abilities.get(t_name)
-                    if _node and getattr(_node, "can_run_abilities", False) and _reg:
-                        _inst = _reg.instance
-                        if not getattr(_inst, "server_only", False) and (
-                                not getattr(_inst, "needs_relay", False)
-                                or getattr(_node, "can_relay", False)):
-                            return await self._execute_ability_on_node(_node, t_name, t_args, ability_context)
-                        # v1.24.70: needs the server's models/keys: runs here,
-                        # files come from and go to the node, none is kept
-                        return await self._execute_ability_relayed(_node, t_name, t_args, ability_context)
+                    _on_node = await self._execute_ability_for_node(t_name, t_args, ability_context)
+                    if _on_node is not None:
+                        return _on_node
                     ability_result = await self.abilities.execute(t_name, t_args, ability_context)
                     if ability_result.get("success"):
                         content = ability_result.get("result", "")

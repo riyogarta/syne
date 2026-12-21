@@ -114,6 +114,24 @@ class WhatsAppHub:
     def is_default(self, ch: Any) -> bool:
         return ch is self.default()
 
+    def is_owner_primary(self, ch: Any) -> bool:
+        """Is this the owner's primary number? Decided by the number itself,
+        not by which channel happens to be default now: when the owner's
+        number is down, another number must not take over the owner's
+        bare-JID sessions (review of v1.24.79). Owner unknown (lookup
+        failed): only a lone channel counts, as before the hub."""
+        n = getattr(ch, "number", None) or {}
+        owner = self._owner_user_id
+        if owner is None:
+            return self.is_default(ch)
+        return n.get("user_id") == owner and bool(n.get("is_primary"))
+
+    def owner_primary(self) -> Optional[WhatsAppChannel]:
+        for ch in self._channels.values():
+            if self.is_owner_primary(ch):
+                return ch
+        return None
+
     def channel_for_phone(self, phone: str) -> Optional[WhatsAppChannel]:
         return self._channels.get(wn.normalize_phone(phone)) if phone else None
 
@@ -124,10 +142,33 @@ class WhatsAppHub:
         return None
 
     def route(self, chat_id: str) -> tuple:
+        """(channel, raw jid) a send to this session id goes out from.
+
+        * "<jid>~<number>": that number;
+        * a group: the Syne number that wrote there last, else one that has
+          seen the group (the owner's primary first), else the owner's;
+        * a DM without suffix: it is a session of the owner's primary
+          number, so only that number sends it (None while it is down;
+          another number would write as the owner to a chat it never had).
+        """
         raw, suffix = split_session_chat(chat_id)
         if suffix:
             return self._channels.get(suffix), raw
-        return self.default(), raw
+        if raw.endswith("@g.us"):
+            pn = self._last_speaker.get(raw)
+            if pn and pn in self._channels:
+                return self._channels[pn], raw
+            seen = self._group_seen.get(raw, ())
+            prim = self.owner_primary()
+            if prim is not None and id(prim) in seen:
+                return prim, raw
+            for c in self._channels.values():
+                if id(c) in seen:
+                    return c, raw
+            return prim or self.default(), raw
+        if self._owner_user_id is None:
+            return self.default(), raw
+        return self.owner_primary(), raw
 
     # ── Inbound arbitration ──────────────────────────────────
 
@@ -153,20 +194,23 @@ class WhatsAppHub:
                 self._last_speaker[chat_jid] = sender_pn
         if sender_ch is not None:
             return sender_ch is ch
+        key = f"{chat_jid}|{msg_id}" if msg_id else ""
+        holder = self._claims.get(key) if key else None
+        if holder is not None:
+            # already decided for this message (by the channel that saw it
+            # first): the rest stay quiet, also when the group target changed
+            # in between (default seen only now, review of v1.24.82)
+            return holder is ch
+        winner = ch
         if is_group:
             target = self._group_target(chat_jid, quoted_id)
             if target is not None:
-                return target is ch
-        if not msg_id:
-            return True
-        key = f"{chat_jid}|{msg_id}"
-        holder = self._claims.get(key)
-        if holder is None:
-            self._claims[key] = ch
+                winner = target
+        if key:
+            self._claims[key] = winner
             while len(self._claims) > _CLAIMS_MAX:
                 self._claims.popitem(last=False)
-            return True
-        return holder is ch
+        return winner is ch
 
     def _group_target(self, chat_jid: str, quoted_id: str = "") -> Optional[Any]:
         if quoted_id:

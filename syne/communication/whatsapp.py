@@ -472,7 +472,7 @@ class WhatsAppChannel:
         """True on a number other than the owner's primary (its DM sessions
         get a ~<own number> suffix)."""
         hub = getattr(self, "_hub", None)
-        return hub is not None and not hub.is_default(self)
+        return hub is not None and not hub.is_owner_primary(self)
 
     def _session_chat(self, chat_jid: str) -> str:
         """Session id of a chat: chats on a non-default number get a
@@ -1149,7 +1149,9 @@ class WhatsAppChannel:
             chat_type="group" if is_group else "direct",
             conversation_label=(member or {}).get("name") or name,
             group_subject=(member or {}).get("name") if is_group else None,
-            chat_id=chat_jid,
+            # a DM on a non-primary number: the session id (with ~number), so
+            # a reminder set here goes out from this number (review of v1.24.79)
+            chat_id=chat_jid if is_group else self._session_chat(chat_jid),
             sender_name=name if is_group else None,
             sender_id=sender_pn if is_group else None,
             was_mentioned=True,
@@ -1508,6 +1510,17 @@ class WhatsAppChannel:
                     await wa_proxy.handle_inbound(
                         self, proxy_task, chat_jid, text, caption, media_kind,
                     )
+                else:
+                    # Syne's own sends were dropped above (id dedup, echo
+                    # hash): this is the user typing on their phone. It goes
+                    # into the transcript so the next reply knows it was said
+                    # (review of v1.24.75); it is not answered.
+                    said = (text or caption or "").strip() or (f"[{media_kind}]" if media_kind else "")
+                    if said:
+                        try:
+                            await wa_proxy.add_message(proxy_task["id"], "me", said)
+                        except Exception as e:
+                            logger.warning("[wa_proxy] storing own message failed: %s", e)
                 return
 
         # The trigger word is MANDATORY everywhere — group and DM alike. The
@@ -1796,7 +1809,7 @@ class WhatsAppChannel:
             chat_type="group" if is_group else "direct",
             conversation_label=conversation_label,
             group_subject=conversation_label if is_group else None,
-            chat_id=chat_jid,
+            chat_id=chat_jid if is_group else self._session_chat(chat_jid),
             sender_name=sender_name if is_group else None,
             sender_id=sender_pn if is_group else None,
             was_mentioned=True,

@@ -385,7 +385,7 @@ class OfficeAbility(Ability):
             if action == "create_docx":
                 content = params.get("content") or ""
                 name = _ensure_ext(_safe_filename(out_name or title or f"document_{_now_ts()}"), ".docx")
-                out_path = os.path.join(out_dir, name)
+                out_path = self.output_path(out_dir, name)
                 images = await _media.resolve_image_map(_media.collect_image_srcs(content))
                 with _inline_md.syntax_scope(syntax):
                     _make_docx(out_path, title, content, images=images)
@@ -406,7 +406,7 @@ class OfficeAbility(Ability):
                 if not isinstance(sheets, list) or not sheets:
                     raise ValueError("sheets must be a non-empty JSON array")
                 name = _ensure_ext(_safe_filename(out_name or title or f"workbook_{_now_ts()}"), ".xlsx")
-                out_path = os.path.join(out_dir, name)
+                out_path = self.output_path(out_dir, name)
                 _make_xlsx(out_path, sheets)
                 return {"success": True, "result": {"file_path": out_path}, "media": out_path}
 
@@ -421,7 +421,7 @@ class OfficeAbility(Ability):
                 if not isinstance(slides, list) or not slides:
                     raise ValueError("slides must be a non-empty JSON array")
                 name = _ensure_ext(_safe_filename(out_name or title or f"slides_{_now_ts()}"), ".pptx")
-                out_path = os.path.join(out_dir, name)
+                out_path = self.output_path(out_dir, name)
                 srcs = [s for s in (_slide_image_src(sd) for sd in slides if isinstance(sd, dict)) if s]
                 images = await _media.resolve_image_map(srcs)
                 with _inline_md.syntax_scope(syntax):

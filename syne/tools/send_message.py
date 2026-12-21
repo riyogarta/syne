@@ -163,8 +163,9 @@ _WA_SERVERS = ("@s.whatsapp.net", "@g.us", "@lid")
 
 
 def _is_whatsapp_jid(dest: str) -> bool:
-    """True for a WhatsApp chat id: 628...@s.whatsapp.net, ...@g.us, ...@lid."""
-    return dest.lower().endswith(_WA_SERVERS)
+    """True for a WhatsApp chat id: 628...@s.whatsapp.net, ...@g.us, ...@lid,
+    also a session id of a non-primary number ('<jid>~<number>', v1.24.79)."""
+    return dest.split("~", 1)[0].lower().endswith(_WA_SERVERS)
 
 
 async def send_message_handler(
