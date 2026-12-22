@@ -83,15 +83,16 @@ async def test_guard_rewrite_goes_back_to_rule_checker(monkeypatch):
     assert st["used"] == 1 and st["triggers"] == ["memory_guard"]
 
 
-async def test_guard_skipped_while_rule_check_fails(monkeypatch):
-    fake, st = _conv([BAD, CLEAN], [OK])
+async def test_guard_runs_alongside_rule_check(monkeypatch):
+    # v1.25.08: the guard judges every round together with the rule checker.
+    fake, st = _conv([BAD, CLEAN], [OK, OK])
     await _run(monkeypatch, fake)
-    assert fake._memory_guard_once.await_count == 1
+    assert fake._memory_guard_once.await_count == 2
     assert st["triggers"] == ["rule_check"] and st["outcome"] == "clean"
 
 
 async def test_shared_budget_mixed_triggers(monkeypatch):
-    fake, st = _conv([BAD, CLEAN, BAD, CLEAN], [CONFLICT, OK])
+    fake, st = _conv([BAD, CLEAN, BAD, CLEAN], [OK, CONFLICT, OK, OK])
     await _run(monkeypatch, fake)
     assert st["triggers"] == ["rule_check", "memory_guard", "rule_check"]
     assert st["used"] == 3 and st["outcome"] == "clean"
@@ -182,10 +183,10 @@ def test_schema_sql():
 # Review v1.23.38-77
 
 async def test_exhausted_at_rule_check_still_guards_last_draft(monkeypatch):
-    fake, st = _conv([BAD] * 5, [CONFLICT])
+    fake, st = _conv([BAD] * 5, [CONFLICT, CONFLICT])
     out = await _run(monkeypatch, fake, budget=1)
     assert st["outcome"] == "exhausted"
-    assert fake._memory_guard_once.await_count == 1
+    assert fake._memory_guard_once.await_count == 2  # not run again at the end
     assert "memories [7]" in out.content.split("\n")[0]
 
 
@@ -196,7 +197,7 @@ async def test_empty_rewrite_names_what_failed(monkeypatch):
 
 
 async def test_earlier_nudges_travel_with_later_rewrites(monkeypatch):
-    fake, st = _conv([BAD, CLEAN, CLEAN], [CONFLICT, OK])
+    fake, st = _conv([BAD, CLEAN, CLEAN], [OK, CONFLICT, OK])
     await _run(monkeypatch, fake)
     second = fake._llm_call.call_args_list[1].kwargs["messages"][-1].content
     assert "earlier corrections" in second
@@ -218,7 +219,7 @@ async def test_time_limit_stops_the_loop(monkeypatch):
 async def test_same_step_corrections_travel_too(monkeypatch):
     first = CheckResult(VerdictState.VIOLATED, ["NO_PHANTOM_ACTION"], "says sent, not sent")
     second = CheckResult(VerdictState.VIOLATED, ["BREVITY"], "too long")
-    fake, st = _conv([first, second, CLEAN], [OK])
+    fake, st = _conv([first, second, CLEAN], [OK] * 3)
     await _run(monkeypatch, fake)
     note2 = fake._llm_call.call_args_list[1].kwargs["messages"][-1].content
     assert "BREVITY" in note2
@@ -226,7 +227,7 @@ async def test_same_step_corrections_travel_too(monkeypatch):
 
 
 async def test_same_correction_not_repeated(monkeypatch):
-    fake, st = _conv([BAD, BAD, CLEAN], [OK])
+    fake, st = _conv([BAD, BAD, CLEAN], [OK] * 3)
     await _run(monkeypatch, fake)
     note2 = fake._llm_call.call_args_list[1].kwargs["messages"][-1].content
     assert "earlier corrections" not in note2
@@ -234,7 +235,7 @@ async def test_same_correction_not_repeated(monkeypatch):
 
 async def test_every_note_says_change_only_what_is_needed(monkeypatch):
     from syne.conversation import REWRITE_NOTE
-    fake, st = _conv([BAD, CLEAN, CLEAN], [CONFLICT, OK])
+    fake, st = _conv([BAD, CLEAN, CLEAN], [OK, CONFLICT, OK])
     await _run(monkeypatch, fake)
     for call in fake._llm_call.call_args_list:
         note = call.kwargs["messages"][-1].content
@@ -258,13 +259,13 @@ async def _run_keep(monkeypatch, fake, keep):
 
 
 async def test_rejected_drafts_not_kept_by_default(monkeypatch):
-    fake, st = _conv([BAD, CLEAN], [OK])
+    fake, st = _conv([BAD, CLEAN], [OK, OK])
     await _run(monkeypatch, fake)
     assert "rejected" not in st
 
 
 async def test_rejected_drafts_kept_when_on(monkeypatch):
-    fake, st = _conv([BAD, CLEAN, CLEAN], [CONFLICT, OK])
+    fake, st = _conv([BAD, CLEAN, CLEAN], [OK, CONFLICT, OK])
     await _run_keep(monkeypatch, fake, True)
     rej = st["rejected"]
     assert [r["phase"] for r in rej] == ["rule_check", "memory_guard"]
@@ -326,3 +327,40 @@ def test_every_on_off_switch_uses_the_consent_style():
     for p in ("cit:toggle", "drafts:set",
               "consent_toggle", "createability_toggle"):
         assert f'_on_off_row(' in src and f'"{p}")' in src, p
+
+
+
+# v1.25.08 (Riyo, 22 Dec 2026): the memory guard runs alongside the rule
+# checker, about 4 s per round with gpt-5.6-terra.
+
+async def test_both_fail_one_rewrite_carries_both(monkeypatch):
+    fake, st = _conv([BAD, CLEAN], [CONFLICT, OK])
+    out = await _run(monkeypatch, fake)
+    assert st["used"] == 1 and st["triggers"] == ["rule_check"]
+    note = fake._llm_call.call_args_list[0].kwargs["messages"][-1].content
+    assert "NO_EMDASH" in note and "keputusan" in note
+    assert out.content == "draf 1"
+
+
+async def test_guard_and_rule_check_overlap(monkeypatch):
+    import asyncio, time
+
+    async def rc(*a, **k):
+        await asyncio.sleep(0.3)
+        return CLEAN
+
+    async def mg(*a, **k):
+        await asyncio.sleep(0.3)
+        return OK
+    fake, st = _conv(None, None)
+    fake._rule_check_once = AsyncMock(side_effect=rc)
+    fake._memory_guard_once = AsyncMock(side_effect=mg)
+    t = time.monotonic()
+    await _run(monkeypatch, fake)
+    assert time.monotonic() - t < 0.5
+
+
+async def test_guard_crash_alongside_failed_rule_check_is_ignored(monkeypatch):
+    fake, st = _conv([BAD, CLEAN], [RuntimeError("x"), OK])
+    out = await _run(monkeypatch, fake)
+    assert out.content == "draf 1" and st["used"] == 1

@@ -201,7 +201,7 @@ Before a reply is sent, up to three checks can run on the draft. A failure trigg
 
 - **Citation check** (`/citation`) — references in the draft (verse or hadith numbers) are checked against the reference links in the knowledge graph (`kg.ref_sources`), without an LLM.
 - **Rule checker** (`/checker`) — the draft is scored against the hard rules. `/checker` picks who judges: the default model (fresh-install default) or any `/models` entry, an Ollama entry included.
-- **Memory guard** (`/guard`) — the draft is checked against stored decisions, preferences and lessons, so Syne does not contradict what you told it before.
+- **Memory guard** (`/guard`) — the draft is checked against stored decisions, preferences, lessons and facts, so Syne does not contradict what you told it before.
 
 ### Memory Types
 

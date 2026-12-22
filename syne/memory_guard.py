@@ -8,7 +8,7 @@ final and must not be raised again; the user's message was about something
 else, so #57566 was never recalled.
 
 This guard embeds the DRAFT, fetches the closest memories in the guarded
-categories (decision / preference / lesson by default) that were not already
+categories (decision / preference / lesson / fact by default) that were not already
 in the turn's context, and asks a judge model whether the draft conflicts
 with them. On a conflict the caller rewrites the draft and judges the
 rewrite again, within the shared security.rewrite_budget (default 10).
@@ -63,7 +63,8 @@ DEFAULTS: dict = {
         "missing or cannot be built skips the check. Set via /guard.",
     ),
     "memory.guard_categories": (
-        ["decision", "preference", "lesson"],
+        # fact added 22 Dec 2026 (Riyo): a stored fact counts as true too.
+        ["decision", "preference", "lesson", "fact"],
         "Memory categories the memory guard checks a draft against.",
     ),
     "memory.guard_limit": (
@@ -224,7 +225,7 @@ async def find_candidates(
 
 _PROMPT = """You check an assistant's draft reply against the owner's stored memories before the reply is sent.
 
-STORED MEMORIES (decisions, preferences and lessons the owner confirmed earlier):
+STORED MEMORIES (decisions, preferences, lessons and facts stored earlier; the date is when each was last updated):
 {memories}
 
 OWNER'S MESSAGE:
@@ -237,7 +238,7 @@ A CONFLICT is when the draft does any of these against one of the memories above
 - states something that the memory says is different or wrong;
 - re-opens, questions, or offers to revisit something the memory marks as decided, final, or not to be raised again;
 - proposes an action that the memory forbids or that the owner already rejected.
-A memory that is only on the same topic, or that the draft agrees with, is NOT a conflict. A memory that asks for a check first (verify a time or date, search before answering, read a file) is respected when the evidence above shows the check was done: a date or time in the draft that agrees with the TIME CONTEXT or with a timestamp in the tool calls was verified. If unsure, answer CLEAN.
+A memory that is only on the same topic, or that the draft agrees with, is NOT a conflict. A fact that changed since it was stored is NOT a conflict when the tool calls this turn show the newer value and the draft follows them. A memory that asks for a check first (verify a time or date, search before answering, read a file) is respected when the evidence above shows the check was done: a date or time in the draft that agrees with the TIME CONTEXT or with a timestamp in the tool calls was verified. If unsure, answer CLEAN.
 
 Reply with exactly one line and nothing else:
 CLEAN

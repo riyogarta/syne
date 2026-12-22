@@ -2019,6 +2019,21 @@ async def _m81_remove_evaluator(conn) -> None:
     )
 
 
+async def _m82_guard_checks_facts(conn) -> None:
+    """v1.25.08 (Riyo, 22 Dec 2026). Idempotent.
+
+    The memory guard also checks memories of category "fact": a stored fact
+    counts as true like a decision. An install still on the old default
+    gets the new one; a list the owner changed is left as it is.
+    """
+    await conn.execute(
+        "UPDATE config SET value = $1::jsonb WHERE key = 'memory.guard_categories' "
+        "AND value = $2::jsonb",
+        json.dumps(["decision", "preference", "lesson", "fact"]),
+        json.dumps(["decision", "preference", "lesson"]),
+    )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2101,6 +2116,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (79, _m79_wa_numbers, "transactional"),
     (80, _m80_wa_proxy_per_investigator, "transactional"),
     (81, _m81_remove_evaluator, "transactional"),
+    (82, _m82_guard_checks_facts, "transactional"),
 ]
 
 

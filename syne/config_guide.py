@@ -39,7 +39,7 @@ Always inform the owner of **both positive and negative impacts** before changin
 |-----|---------|------|
 | `memory.guard_enabled` | `true` | boolean |
 | `memory.guard_model` | `""` | string (key from /models) |
-| `memory.guard_categories` | `["decision", "preference", "lesson"]` | JSON array |
+| `memory.guard_categories` | `["decision", "preference", "lesson", "fact"]` | JSON array |
 | `memory.guard_limit` | `5` | integer |
 | `memory.guard_min_similarity` | `0.5` | float |
 | `memory.guard_timeout` | `30` | integer |

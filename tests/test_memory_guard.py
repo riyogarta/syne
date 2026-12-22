@@ -273,3 +273,29 @@ def test_guard_explains_evidence_like_the_rule_checker():
     assert "may be minutes after it" in p
     _, user = _build_prompt_parts("x", "y", [], time_context="t", tool_trace="1. a ok")
     assert TIME_EVIDENCE_NOTE in user and TRACE_EVIDENCE_NOTE in user
+
+
+# ── v1.25.08: facts are guarded too (Riyo, 22 Dec 2026) ─────────────────
+
+def test_fact_is_a_default_guard_category():
+    assert G.DEFAULTS["memory.guard_categories"][0] == ["decision", "preference", "lesson", "fact"]
+    src = (Path(__file__).resolve().parent.parent / "syne/db/schema.sql").read_text()
+    assert "('memory.guard_categories', '[\"decision\", \"preference\", \"lesson\", \"fact\"]'" in src
+
+
+def test_prompt_lets_a_newer_value_win():
+    p = G.build_prompt("x", "y", CANDS)
+    assert "lessons and facts stored earlier" in p
+    assert "tool calls this turn show the newer value" in p
+
+
+async def test_migration_82_only_updates_the_old_default():
+    import json
+    from syne.db import migrations as M
+    assert (82, M._m82_guard_checks_facts, "transactional") in M.MIGRATIONS
+    conn = MagicMock()
+    conn.execute = AsyncMock()
+    await M._m82_guard_checks_facts(conn)
+    sql, new, old = conn.execute.call_args.args
+    assert "AND value = $2::jsonb" in sql
+    assert json.loads(new)[-1] == "fact" and json.loads(old) == ["decision", "preference", "lesson"]

@@ -3368,7 +3368,7 @@ Or just send me a message!"""
 
         text = (
             f"<b>Memory Guard</b>: {current_text}\n\n"
-            f"Every final reply is checked against stored decisions, preferences "
+            f"Every final reply is checked against stored decisions, preferences, facts "
             f"and lessons before it is sent; a conflict triggers a rewrite from the "
             f"shared budget. <b>Default</b> is the default model (provider.active_model)."
         )

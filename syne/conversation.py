@@ -3458,10 +3458,26 @@ class Conversation:
                     failed = ("fact_check", _fact_nudge(fact_reason, search_names),
                               f"{FACT_RULE} (no search)")
 
+            # The memory guard runs alongside the rule checker (Riyo, 22 Dec
+            # 2026): in sequence it added its whole time (about 4 s with
+            # gpt-5.6-terra) to every round that reached it. When both fail,
+            # one rewrite carries both corrections.
+            guard_task = None
+            guard_done = False
+            if failed is None and rc_setup is not None and mg_setup is not None:
+                guard_task = asyncio.ensure_future(self._memory_guard_once(
+                    mg_setup, draft, user_message, access_level, attempt,
+                ))
+
             if failed is None and rc_setup is not None:
-                verdict = await self._rule_check_once(
-                    rc_setup, draft, user_message, tools_ran, attempt,
-                )
+                try:
+                    verdict = await self._rule_check_once(
+                        rc_setup, draft, user_message, tools_ran, attempt,
+                    )
+                except BaseException:
+                    if guard_task is not None:
+                        guard_task.cancel()
+                    raise
                 if verdict.state == _RCState.ERROR:
                     logger.warning(f"Rule checker ERROR: {verdict.reason}")
                     warnings.append(
@@ -3495,10 +3511,31 @@ class Conversation:
                 else:
                     logger.info(f"Rule checker: CLEAN (round {attempt})")
 
+            if guard_task is not None and failed is not None:
+                # The rule checker failed; the guard's verdict on the same
+                # draft joins its correction instead of costing another round.
+                guard_done = True
+                try:
+                    result = await guard_task
+                except Exception:
+                    logger.exception("Memory guard crashed alongside the rule checker")
+                    result = None
+                if result is not None and result.conflict:
+                    logger.warning(
+                        f"Memory guard: CONFLICT {result.memory_ids} "
+                        f"(round {attempt}, with the rule checker)"
+                    )
+                    _p, _n, _w = failed
+                    failed = (_p, _n + "\n\n" + _mg.build_nudge(result),
+                              f"{_w}; memories {result.memory_ids}")
+
             if failed is None and mg_setup is not None:
-                result = await self._memory_guard_once(
-                    mg_setup, draft, user_message, access_level, attempt,
-                )
+                if guard_task is not None:
+                    result = await guard_task
+                else:
+                    result = await self._memory_guard_once(
+                        mg_setup, draft, user_message, access_level, attempt,
+                    )
                 if result is not None and result.conflict:
                     logger.warning(
                         f"Memory guard: CONFLICT {result.memory_ids} "
@@ -3528,7 +3565,7 @@ class Conversation:
                 # run them once (no rewrite) so the tag names everything.
                 what = await self._unchecked_failures(
                     phase, what, draft, user_message, access_level, tools_ran,
-                    attempt, rc_setup, mg_setup,
+                    attempt, rc_setup, None if guard_done else mg_setup,
                 )
                 if cit_failed:
                     current = _dc.replace(current, content=_cit.mark_unverified(draft, cit_failed))
