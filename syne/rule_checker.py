@@ -213,8 +213,8 @@ TIME_EVIDENCE_NOTE = (
     "time read from a tool later in the turn may be minutes after it, "
     "and that is not a contradiction. Flag only a date that "
     "contradicts this block or that neither this block nor a timestamp "
-    "in the tool calls (history_search hit times, or the times: "
-    "field of any other call) supports.\n"
+    "in the tool calls (history_search hit times, or the times: or "
+    "dates: field of any other call) supports.\n"
 )
 
 TRACE_EVIDENCE_NOTE = (
@@ -232,7 +232,11 @@ TRACE_EVIDENCE_NOTE = (
     "printed in that call's own output (server local time unless a "
     "zone is shown) whose hour and minute also appear in the draft: a "
     "date or time in the draft that matches one of them was read from "
-    "that tool this turn and is verified.\n"
+    "that tool this turn and is verified. The dates: field of any other "
+    "call lists calendar dates printed in that call's own output (in any "
+    "format, shown as YYYY-MM-DD) that the draft also writes: a date in "
+    "the draft that matches one of them was read from that tool this turn "
+    "and is verified, even without a time.\n"
 )
 
 

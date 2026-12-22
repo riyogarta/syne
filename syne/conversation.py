@@ -3253,6 +3253,22 @@ class Conversation:
                 timeout=setup["timeout"],
             )
         self._ts_note_judge("rule_check", attempt, _jsink)
+        # v1.25.09 (Riyo, 22 Dec 2026): a DATE_VERIFY rejection logs the time
+        # evidence the checker had, so a correct time that was still rejected
+        # can be traced to a missing trace entry or to the judge itself.
+        try:
+            if "DATE_VERIFY" in (getattr(verdict, "violated", None) or []):
+                ev = [l for l in (trace_text or "").splitlines()
+                      if " times: " in l or " dates: " in l]
+                logger.warning(
+                    "Rule checker DATE_VERIFY evidence: "
+                    f"time_context={len(self._last_time_context or '')} chars; "
+                    f"draft_hm={sorted(_tt._draft_hms(draft))[:20]}; "
+                    f"draft_dates={_tt._dates(draft)[:20]}; "
+                    + (" || ".join(ev)[:1500] or "no times/dates in trace")
+                )
+        except Exception as e:
+            logger.debug(f"Rule checker: DATE_VERIFY evidence not logged: {e}")
         return verdict
 
     async def _memory_guard_setup(self) -> Optional[dict]:

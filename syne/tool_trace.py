@@ -30,6 +30,11 @@ unverified.
 
 v1.25.01: a UTC timestamp (+00:00, Z, UTC) is also listed in the server's
 local zone, and a bare clock (date '+%H:%M:%S') gets today's local date.
+
+Dates (v1.25.09): a call that ran also carries the calendar dates printed in
+its output in any common form (2026-12-04, 04 Dec 2026, 4 Desember 2026,
+Dec 4, 2026). The checker sees those the draft also writes, without the
+hour:minute condition of times, so a date read from a page is not flagged.
 """
 
 from __future__ import annotations
@@ -72,6 +77,58 @@ _BARE_TIME = re.compile(
 _DRAFT_HM = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)")
 _DRAFT_HMS = re.compile(
     r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)[:.]([0-5]\d)(?!\d)")
+
+# v1.25.09: calendar dates without a time (English and Indonesian month names).
+MAX_TOOL_DATES = 5
+MAX_DATE_CANDIDATES = 200
+_MONTH_NAMES = {
+    "jan": 1, "january": 1, "januari": 1,
+    "feb": 2, "february": 2, "februari": 2,
+    "mar": 3, "march": 3, "maret": 3,
+    "apr": 4, "april": 4,
+    "may": 5, "mei": 5,
+    "jun": 6, "june": 6, "juni": 6,
+    "jul": 7, "july": 7, "juli": 7,
+    "aug": 8, "august": 8, "agu": 8, "agt": 8, "agustus": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "okt": 10, "oktober": 10,
+    "nov": 11, "november": 11, "nop": 11, "nopember": 11,
+    "dec": 12, "december": 12, "des": 12, "desember": 12,
+}
+_MON_RE = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
+_ISO_DATE = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
+_DMY = re.compile(r"(?<!\d)(\d{1,2})\.? (" + _MON_RE + r")\.?,? (\d{4})(?!\d)",
+                  re.IGNORECASE)
+_MDY = re.compile(r"\b(" + _MON_RE + r")\.? (\d{1,2}),? (\d{4})(?!\d)",
+                  re.IGNORECASE)
+
+
+def _dates(text) -> list:
+    """Calendar dates written in text (v1.25.09) as 'YYYY-MM-DD': ISO,
+    '04 Dec 2026', '4 Desember 2026', 'Dec 4, 2026'. Distinct, valid dates
+    only, at most MAX_DATE_CANDIDATES. Digits only reach the checker."""
+    seen: dict = {}
+
+    def add(y, mo, d) -> bool:
+        try:
+            seen.setdefault(datetime(int(y), int(mo), int(d)).strftime("%Y-%m-%d"), None)
+        except ValueError:
+            pass
+        return len(seen) >= MAX_DATE_CANDIDATES
+
+    s = str(text or "")
+    for m in _ISO_DATE.finditer(s):
+        if add(*m.groups()):
+            return list(seen)
+    for m in _DMY.finditer(s):
+        d, mon, y = m.groups()
+        if add(y, _MONTH_NAMES[mon.lower()], d):
+            return list(seen)
+    for m in _MDY.finditer(s):
+        mon, d, y = m.groups()
+        if add(y, _MONTH_NAMES[mon.lower()], d):
+            return list(seen)
+    return list(seen)
 
 
 def _clean(value, limit: int) -> str:
@@ -255,10 +312,12 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
     # carries the timestamps printed in its own output, only when it ran.
     times = (_tool_times(text)
              if status == "ok" and name != "history_search" else [])
+    dates = (_dates(text)
+             if status == "ok" and name != "history_search" else [])
 
     return {"name": _clean(name, 40), "status": status, "count": count,
             "args": _args_text(name, args or {}), "sources": sources,
-            "times": times}
+            "times": times, "dates": dates}
 
 
 def record(conv, name: str, args, result, queued: bool = False) -> None:
@@ -270,7 +329,8 @@ def record(conv, name: str, args, result, queued: bool = False) -> None:
                        ok=getattr(result, "ok", True), queued=queued))
 
 
-def _line(no: int, e: dict, hms=frozenset(), hmss=frozenset()) -> str:
+def _line(no: int, e: dict, hms=frozenset(), hmss=frozenset(),
+          draft_dates=frozenset()) -> str:
     st = e["status"]
     if e.get("count") is not None:
         st += f", {e['count']} results"
@@ -290,6 +350,11 @@ def _line(no: int, e: dict, hms=frozenset(), hmss=frozenset()) -> str:
         shown = exact + near[:max(0, MAX_TOOL_TIMES - len(exact))]
         if shown:
             out += " times: " + " | ".join(shown)
+    if draft_dates and e.get("dates"):
+        # v1.25.09: a date the draft also writes, with or without a time.
+        days = [d for d in e["dates"] if d in draft_dates][:MAX_TOOL_DATES]
+        if days:
+            out += " dates: " + " | ".join(days)
     return out
 
 
@@ -306,7 +371,8 @@ def render(trace, draft: str = "") -> tuple[str, dict]:
 
     hms = _draft_hms(draft)
     hmss = _draft_hmss(draft)
-    lines = {i: _line(i + 1, e, hms, hmss) for i, e in enumerate(trace)}
+    ddays = frozenset(_dates(draft))
+    lines = {i: _line(i + 1, e, hms, hmss, ddays) for i, e in enumerate(trace)}
     order = ([i for i, e in enumerate(trace) if e["name"] in RETRIEVAL]
              + [i for i, e in enumerate(trace) if e["name"] not in RETRIEVAL])
     chosen, used = set(), 0
