@@ -47,6 +47,8 @@ MAX_SOURCES = 3
 MAX_HIT_TIMES = 5
 RETRIEVAL = ("memory_search", "history_search", "web_search", "fetch_url")
 MAX_TOOL_TIMES = 5
+# v1.25.05: times the draft quotes to the second always travel, up to this.
+MAX_EXACT_TIMES = 20
 MAX_TIME_CANDIDATES = 200
 
 _CONSENT_MARK = "[[CONSENT_BUTTONS:hash="
@@ -68,6 +70,8 @@ _UTC_SUFFIX = re.compile(r"(?:[.,]\d+)?(?:\+00(?::?00)?|Z|\s?UTC)(?![\w+-])")
 _BARE_TIME = re.compile(
     r"(?<![\d:.,-])([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:[.,]\d+)?(?![\d:])")
 _DRAFT_HM = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)")
+_DRAFT_HMS = re.compile(
+    r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)[:.]([0-5]\d)(?!\d)")
 
 
 def _clean(value, limit: int) -> str:
@@ -166,6 +170,12 @@ def _draft_hms(draft) -> frozenset:
                      for h, m in _DRAFT_HM.findall(str(draft or "")))
 
 
+def _draft_hmss(draft) -> frozenset:
+    """Every HH:MM:SS written in the draft (14:36:05 or 14.36.05)."""
+    return frozenset(f"{int(h):02d}:{m}:{sec}"
+                     for h, m, sec in _DRAFT_HMS.findall(str(draft or "")))
+
+
 def _args_text(name: str, args: dict) -> str:
     args = args if isinstance(args, dict) else {}
     if name == "memory_search":
@@ -252,7 +262,7 @@ def record(conv, name: str, args, result, queued: bool = False) -> None:
                        ok=getattr(result, "ok", True), queued=queued))
 
 
-def _line(no: int, e: dict, hms=frozenset()) -> str:
+def _line(no: int, e: dict, hms=frozenset(), hmss=frozenset()) -> str:
     st = e["status"]
     if e.get("count") is not None:
         st += f", {e['count']} results"
@@ -262,7 +272,14 @@ def _line(no: int, e: dict, hms=frozenset()) -> str:
     if e.get("sources"):
         out += " sources: " + " | ".join(e["sources"])
     if hms and e.get("times"):
-        shown = [t for t in e["times"] if t[11:16] in hms][:MAX_TOOL_TIMES]
+        # v1.25.05 (Riyo, 22 Dec 2026): a time the draft quotes to the second
+        # comes first and is never cut by the cap of same-minute times. Before,
+        # the first 5 same-minute times in output order filled the list, so a
+        # quoted time printed later never reached the checker (DATE_VERIFY
+        # failed one reply 5 times on 14:36:05 and 14:36:56).
+        exact = [t for t in e["times"] if t[11:19] in hmss][:MAX_EXACT_TIMES]
+        near = [t for t in e["times"] if t[11:16] in hms and t not in exact]
+        shown = exact + near[:max(0, MAX_TOOL_TIMES - len(exact))]
         if shown:
             out += " times: " + " | ".join(shown)
     return out
@@ -280,7 +297,8 @@ def render(trace, draft: str = "") -> tuple[str, dict]:
                     "status": by_status}
 
     hms = _draft_hms(draft)
-    lines = {i: _line(i + 1, e, hms) for i, e in enumerate(trace)}
+    hmss = _draft_hmss(draft)
+    lines = {i: _line(i + 1, e, hms, hmss) for i, e in enumerate(trace)}
     order = ([i for i, e in enumerate(trace) if e["name"] in RETRIEVAL]
              + [i for i, e in enumerate(trace) if e["name"] not in RETRIEVAL])
     chosen, used = set(), 0
