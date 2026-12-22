@@ -834,6 +834,7 @@ All configuration lives in the `config` table. Change via conversation or `updat
 | `security.rewrite_budget` | `10` | Rewrites one reply may use, shared by the checks |
 | `memory.guard_enabled` | `true` | Memory guard on/off (`/guard`) |
 | `citation.enabled` | `true` | Citation check on/off (`/citation`) |
+| `security.keep_rejected_drafts` | `false` | Keep rejected drafts in `turn_stats.rewrites.rejected` (`/drafts`) |
 | `kg.extract_enabled` | `true` | Background KG extraction on/off (`/kgextract`) |
 | `abilities.self_modification_enabled` | `false` | Ability creation by Syne (`/createability`) |
 
@@ -925,9 +926,10 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 | `/vision` | Manage vision provider (for OCR / image analysis). Any /models entry (Claude, ChatGPT/Codex, Grok, Gemini, OpenAI-compatible, Ollama, ...); the chat model can stay different. A model that cannot read images shows its own API error. Picking the chat model itself sends images to it directly | Owner |
 | `/imagegen` | Manage image generation provider. Any /models entry (Together, OpenAI, Vertex/Gemini, ChatGPT/Codex, Grok, OpenAI-compatible, ...); chat-only models (Claude, Ollama, ...) draw SVG, rendered to PNG; a model that cannot make images shows its own error | Owner |
 | `/checker` | Rule checker: off, default model, or any /models entry (incl. Ollama); `timeout <sec>` | Owner |
-| `/guard` | Memory guard: on/off and the model that judges drafts (any /models entry, incl. Ollama) | Owner |
+| `/guard` | Memory guard: off, default model, or any /models entry (incl. Ollama) | Owner |
 | `/citation` | Citation check on/off | Owner |
-| `/kgextract` | KG extraction on/off and its model (any /models entry) | Owner |
+| `/drafts` | Keep rejected drafts with the sent reply, on/off | Owner |
+| `/kgextract` | KG extraction: off, default model, or any /models entry | Owner |
 | `/search` | Web search providers (Tavily, Brave, SerpApi, Exa) and their order | Owner |
 | `/writing` | Model used by the writing ability | Owner |
 | `/createability` | Ability creation by Syne on/off (off by default) | Owner |

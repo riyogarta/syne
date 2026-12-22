@@ -239,6 +239,15 @@ async def _checker_default_model_label() -> str:
     return await _gc("provider.chat_model", "?")
 
 
+def _on_off_row(on: bool, prefix: str) -> list:
+    """ON and OFF buttons side by side, the current one ticked (the /consent
+    style, used by every on/off switch; Riyo, 22 Dec 2026). Callback data is
+    <prefix>:on / <prefix>:off."""
+    return [
+        InlineKeyboardButton(f"{'✅ ' if on else ''}ON", callback_data=f"{prefix}:on"),
+        InlineKeyboardButton(f"{'✅ ' if not on else ''}OFF", callback_data=f"{prefix}:off"),
+    ]
+
 class TelegramChannel(WebSearchMenuMixin):
     """Telegram bot adapter for Syne."""
 
@@ -333,6 +342,7 @@ class TelegramChannel(WebSearchMenuMixin):
         self.app.add_handler(CommandHandler("consent", self._cmd_consent))
         self.app.add_handler(CommandHandler("checker", self._cmd_checker))
         self.app.add_handler(CommandHandler("citation", self._cmd_citation))
+        self.app.add_handler(CommandHandler("drafts", self._cmd_drafts))
         self.app.add_handler(CommandHandler("guard", self._cmd_guard))
         self.app.add_handler(CommandHandler("kgextract", self._cmd_kgextract))
         self.app.add_handler(CommandHandler("identity", self._cmd_identity))
@@ -454,11 +464,12 @@ class TelegramChannel(WebSearchMenuMixin):
             BotCommand("citation", "Citation check: on/off (owner only)"),
             BotCommand("consent", "Toggle consent gate for destructive tools (on/off)"),
             BotCommand("createability", "Toggle ability-creation gate (owner only, on/off)"),
+            BotCommand("drafts", "Keep rejected drafts: on/off (owner only)"),
             BotCommand("dcmembers", "Manage Discord members (owner only)"),
             BotCommand("embedding", "Manage embedding models (owner only)"),
-            BotCommand("guard", "Memory guard: on/off and judge model (owner only)"),
+            BotCommand("guard", "Memory guard: off / default / any /models entry (owner only)"),
             BotCommand("help", "Available commands"),
-            BotCommand("kgextract", "KG extraction: on/off and model (owner only)"),
+            BotCommand("kgextract", "KG extraction: off / default / any /models entry (owner only)"),
             BotCommand("identity", "Show agent identity"),
             BotCommand("imagegen", "Switch image generation provider (owner only)"),
             BotCommand("memory", "Memory statistics"),
@@ -2894,8 +2905,9 @@ class TelegramChannel(WebSearchMenuMixin):
 /consent — Toggle consent gate for destructive tools
 /checker — Rule checker: off, default model, any /models entry, or timeout <sec>
 /citation — Citation check: on/off
-/guard — Memory guard: on/off and judge model (from /models)
-/kgextract — KG extraction: on/off and model (from /models)
+/drafts — Keep rejected drafts: on/off
+/guard — Memory guard: off, default model, or any /models entry
+/kgextract — KG extraction: off, default model, or any /models entry
 /createability — Toggle the self-modification gate (ability creation)
 /allowlist — Manage shell allowlist (add/remove/list)
 /denylist — Manage shell denylist (add/remove/list)
@@ -3306,7 +3318,9 @@ Or just send me a message!"""
         await self._guard_menu_main(update)
 
     async def _guard_menu_main(self, update_or_query, note: str = ""):
-        """Render the memory-guard menu: on/off toggle + model picker (from /models)."""
+        """Render the memory-guard menu the /checker way (Riyo, 22 Dec 2026):
+        one list, Off, Default, then every /models entry. Picking Default or
+        a model also turns the guard on; Off keeps the chosen model."""
         import html as _html
         from ..memory_guard import load_config as _guard_cfg
 
@@ -3316,9 +3330,14 @@ Or just send me a message!"""
         default_label = await _checker_default_model_label()
         current_key = cfg["model"]
 
-        if not current_key:
+        if not cfg["enabled"]:
+            active = "off"
+            current_text = "<b>Off</b> — replies are not checked against memories"
+        elif not current_key:
+            active = ""
             current_text = f"<b>Default</b> ({_html.escape(default_label)})"
         else:
+            active = current_key
             entry = next((m for m in models if m.get("key") == current_key), None)
             if entry:
                 current_text = (
@@ -3331,33 +3350,27 @@ Or just send me a message!"""
                     f"check is skipped"
                 )
 
-        state = "ON" if cfg["enabled"] else "OFF"
-        buttons = [[InlineKeyboardButton(
-            f"{'🟢' if cfg['enabled'] else '⚪'} Guard {state} — tap to turn "
-            f"{'off' if cfg['enabled'] else 'on'}",
-            callback_data=f"guard:toggle:{'off' if cfg['enabled'] else 'on'}",
-        )]]
-        buttons.append([InlineKeyboardButton(
-            f"{'✅ ' if not current_key else ''}Default ({default_label})",
-            callback_data="guard:set:",
-        )])
+        def _row(label, value, data):
+            mark = "✅ " if value == active else ""
+            return [InlineKeyboardButton(f"{mark}{label}", callback_data=data)]
+
+        buttons = [
+            _row("Off", "off", "guard:toggle:off"),
+            _row(f"Default ({default_label})", "", "guard:set:"),
+        ]
         for m in self._sort_models_for_display(models, active_key):
             key = m.get("key", "")
             # Telegram caps callback_data at 64 bytes; one oversized key used
             # to make Telegram reject the whole menu. Same rule as /checker.
             if not key or len(f"guard:set:{key}".encode()) > 64:
                 continue
-            label = m.get("label", key)
-            buttons.append([InlineKeyboardButton(
-                f"{'✅ ' if key == current_key else ''}{label}",
-                callback_data=f"guard:set:{key}",
-            )])
+            buttons.append(_row(m.get("label", key), key, f"guard:set:{key}"))
 
         text = (
-            f"<b>Memory Guard</b>: {state}\n\n"
+            f"<b>Memory Guard</b>: {current_text}\n\n"
             f"Every final reply is checked against stored decisions, preferences "
-            f"and lessons before it is sent; a conflict triggers one rewrite.\n\n"
-            f"Judge model: {current_text}"
+            f"and lessons before it is sent; a conflict triggers a rewrite from the "
+            f"shared budget. <b>Default</b> is the default model (provider.active_model)."
         )
         if note:
             text = f"{note}\n\n{text}"
@@ -3384,18 +3397,20 @@ Or just send me a message!"""
         if data.startswith("guard:set:"):
             model_key = data.split(":", 2)[2]
             if not model_key:
+                await set_config("memory.guard_enabled", True)
                 await set_config("memory.guard_model", "")
-                await self._guard_menu_main(query, note="Judge model set to <b>Default</b>.")
+                await self._guard_menu_main(query, note="Memory guard set to <b>Default</b>.")
                 return
             models = await get_config("provider.models", []) or []
             entry = next((m for m in models if m.get("key") == model_key), None)
             if not entry:
                 await query.edit_message_text("Model not found in /models.")
                 return
+            await set_config("memory.guard_enabled", True)
             await set_config("memory.guard_model", model_key)
             await self._guard_menu_main(
                 query,
-                note=f"Judge model set to <b>{_html.escape(entry.get('label', model_key))}</b>.",
+                note=f"Memory guard set to <b>{_html.escape(entry.get('label', model_key))}</b>.",
             )
 
     # ── Citation check: on/off only (deterministic, no model) ──
@@ -3416,11 +3431,7 @@ Or just send me a message!"""
 
         on = await _cit_on(get_config)
         state = "ON" if on else "OFF"
-        buttons = [[InlineKeyboardButton(
-            f"{'🟢' if on else '⚪'} Citation check {state} — tap to turn "
-            f"{'off' if on else 'on'}",
-            callback_data=f"cit:toggle:{'off' if on else 'on'}",
-        )]]
+        buttons = [_on_off_row(on, "cit:toggle")]
         text = (
             f"<b>Citation Check</b>: {state}\n\n"
             f"First step of every rewrite round, no model. References in the draft "
@@ -3446,6 +3457,51 @@ Or just send me a message!"""
             return
         await self._citation_menu_main(query)
 
+    # ── Rejected drafts: on/off (Riyo, 22 Dec 2026) ──
+
+    async def _cmd_drafts(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /drafts - keep rejected drafts in turn_stats on/off."""
+        user = update.effective_user
+        existing_user = await get_user("telegram", str(user.id))
+        access_level = existing_user.get("access_level", "public") if existing_user else "public"
+        if access_level != "owner":
+            await update.message.reply_text("Only the owner can manage rejected drafts.")
+            return
+        await self._drafts_menu_main(update)
+
+    async def _drafts_menu_main(self, update_or_query, note: str = ""):
+        """Render the rejected-drafts menu: ON and OFF buttons."""
+        from ..rule_checker import keep_rejected_enabled
+
+        on = await keep_rejected_enabled(get_config)
+        state = "ON" if on else "OFF"
+        buttons = [_on_off_row(on, "drafts:set")]
+        text = (
+            f"<b>Rejected Drafts</b>: {state}\n\n"
+            f"When ON, every draft rejected by the citation check, the rule checker "
+            f"or the memory guard is kept with the sent reply: round, step, what "
+            f"failed, the correction and the draft. Stored in messages.metadata "
+            f"turn_stats.rewrites.rejected, never sent to the model."
+        )
+        if note:
+            text = f"{note}\n\n{text}"
+        markup = InlineKeyboardMarkup(buttons)
+        if hasattr(update_or_query, 'message') and update_or_query.message and not hasattr(update_or_query, 'data'):
+            await update_or_query.message.reply_text(text, parse_mode="HTML", reply_markup=markup)
+        else:
+            await update_or_query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
+
+    async def _handle_drafts_callback(self, query, data: str):
+        """Handle drafts:* callbacks (owner gate is applied by _handle_callback)."""
+        from ..rule_checker import KEEP_REJECTED_KEY
+
+        if data.startswith("drafts:set:"):
+            on = data.split(":", 2)[2] == "on"
+            await set_config(KEEP_REJECTED_KEY, on)
+            await self._drafts_menu_main(query, note=f"Rejected drafts turned <b>{'ON' if on else 'OFF'}</b>.")
+            return
+        await self._drafts_menu_main(query)
+
     # ── KG extraction (KG-RAG stage 2): on/off + model picked from /models ──
 
     async def _cmd_kgextract(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3459,7 +3515,9 @@ Or just send me a message!"""
         await self._kgextract_menu_main(update)
 
     async def _kgextract_menu_main(self, update_or_query, note: str = ""):
-        """Render the KG-extraction menu: on/off toggle + model picker (from /models).
+        """Render the KG-extraction menu the /checker way (Riyo, 22 Dec 2026):
+        one list, Off, Default, then every /models entry. Picking Default or
+        a model also turns extraction on; Off keeps the chosen model.
 
         kg.extract_enabled / kg.extract_model are read by the KG worker every
         round, so a change applies without a restart.
@@ -3475,9 +3533,14 @@ Or just send me a message!"""
         active_key = await get_config("provider.active_model", "")
         default_label = await _checker_default_model_label()
 
-        if not current_key:
+        if not enabled:
+            active = "off"
+            current_text = "<b>Off</b> — nothing is extracted"
+        elif not current_key:
+            active = ""
             current_text = f"<b>Default</b> ({_html.escape(default_label)})"
         else:
+            active = current_key
             entry = next((m for m in models if m.get("key") == current_key), None)
             if entry:
                 current_text = (
@@ -3490,32 +3553,26 @@ Or just send me a message!"""
                     f"extraction waits until a valid model is chosen"
                 )
 
-        state = "ON" if enabled else "OFF"
-        buttons = [[InlineKeyboardButton(
-            f"{'🟢' if enabled else '⚪'} Extraction {state} — tap to turn "
-            f"{'off' if enabled else 'on'}",
-            callback_data=f"kgx:toggle:{'off' if enabled else 'on'}",
-        )]]
-        buttons.append([InlineKeyboardButton(
-            f"{'✅ ' if not current_key else ''}Default ({default_label})",
-            callback_data="kgx:set:",
-        )])
+        def _row(label, value, data):
+            mark = "✅ " if value == active else ""
+            return [InlineKeyboardButton(f"{mark}{label}", callback_data=data)]
+
+        buttons = [
+            _row("Off", "off", "kgx:toggle:off"),
+            _row(f"Default ({default_label})", "", "kgx:set:"),
+        ]
         for m in self._sort_models_for_display(models, active_key):
             key = m.get("key", "")
             # Telegram caps callback_data at 64 bytes (same rule as /guard).
             if not key or len(f"kgx:set:{key}".encode()) > 64:
                 continue
-            label = m.get("label", key)
-            buttons.append([InlineKeyboardButton(
-                f"{'✅ ' if key == current_key else ''}{label}",
-                callback_data=f"kgx:set:{key}",
-            )])
+            buttons.append(_row(m.get("label", key), key, f"kgx:set:{key}"))
 
         text = (
-            f"<b>KG Extraction</b>: {state}\n\n"
+            f"<b>KG Extraction</b>: {current_text}\n\n"
             f"New memories and chat messages are read in the background; the model "
-            f"extracts entities and relations into the knowledge graph.\n\n"
-            f"Model: {current_text}"
+            f"extracts entities and relations into the knowledge graph. "
+            f"<b>Default</b> is the default model (provider.active_model)."
         )
         if note:
             text = f"{note}\n\n{text}"
@@ -3542,18 +3599,20 @@ Or just send me a message!"""
         if data.startswith("kgx:set:"):
             model_key = data.split(":", 2)[2]
             if not model_key:
+                await set_config("kg.extract_enabled", True)
                 await set_config("kg.extract_model", "")
-                await self._kgextract_menu_main(query, note="Extraction model set to <b>Default</b>.")
+                await self._kgextract_menu_main(query, note="KG extraction set to <b>Default</b>.")
                 return
             models = await get_config("provider.models", []) or []
             entry = next((m for m in models if m.get("key") == model_key), None)
             if not entry:
                 await query.edit_message_text("Model not found in /models.")
                 return
+            await set_config("kg.extract_enabled", True)
             await set_config("kg.extract_model", model_key)
             await self._kgextract_menu_main(
                 query,
-                note=f"Extraction model set to <b>{_html.escape(entry.get('label', model_key))}</b>.",
+                note=f"KG extraction set to <b>{_html.escape(entry.get('label', model_key))}</b>.",
             )
 
     async def _cmd_allowlist(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3781,8 +3840,7 @@ Or just send me a message!"""
             current = await get_config("security.consent_enabled", True)
             state = "ON" if current else "OFF"
             buttons = [
-                InlineKeyboardButton(f"{'✅ ' if current else ''}ON", callback_data="consent_toggle:on"),
-                InlineKeyboardButton(f"{'✅ ' if not current else ''}OFF", callback_data="consent_toggle:off"),
+                *_on_off_row(current, "consent_toggle"),
             ]
             await update.message.reply_text(
                 f"🔒 **Consent gate:** {state}\n"
@@ -4070,8 +4128,7 @@ Or just send me a message!"""
             current = await get_config("abilities.self_modification_enabled", False)
             state = "ON" if current else "OFF"
             buttons = [
-                InlineKeyboardButton(f"{'✅ ' if current else ''}ON", callback_data="createability_toggle:on"),
-                InlineKeyboardButton(f"{'✅ ' if not current else ''}OFF", callback_data="createability_toggle:off"),
+                *_on_off_row(current, "createability_toggle"),
             ]
             await update.message.reply_text(
                 f"\U0001f9ea **Ability creation gate:** {state}\n\n"
@@ -11159,6 +11216,9 @@ Or just send me a message!"""
         elif data.startswith("cit:"):
             await self._handle_citation_callback(query, data)
 
+        elif data.startswith("drafts:"):
+            await self._handle_drafts_callback(query, data)
+
         elif data.startswith("guard:"):
             await self._handle_guard_callback(query, data)
 
@@ -11176,8 +11236,7 @@ Or just send me a message!"""
                 else "Destructive tools run immediately without asking."
             )
             buttons = [
-                InlineKeyboardButton(f"{'✅ ' if enabled else ''}ON", callback_data="consent_toggle:on"),
-                InlineKeyboardButton(f"{'✅ ' if not enabled else ''}OFF", callback_data="consent_toggle:off"),
+                *_on_off_row(enabled, "consent_toggle"),
             ]
             await query.edit_message_text(
                 f"🔒 **Consent gate:** {state}\n{detail}",
@@ -11199,8 +11258,7 @@ Or just send me a message!"""
                 else "Ability creation blocked (creation vector closed)."
             )
             buttons = [
-                InlineKeyboardButton(f"{'✅ ' if enabled else ''}ON", callback_data="createability_toggle:on"),
-                InlineKeyboardButton(f"{'✅ ' if not enabled else ''}OFF", callback_data="createability_toggle:off"),
+                *_on_off_row(enabled, "createability_toggle"),
             ]
             await query.edit_message_text(
                 f"\U0001f9ea **Ability creation gate:** {state}\n{detail}",

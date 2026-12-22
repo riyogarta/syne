@@ -186,6 +186,22 @@ def _parse_verdict_line(raw: str, known_codes=None) -> CheckResult:
     return CheckResult(VerdictState.ERROR, reason="unparseable checker output")
 
 
+# Rejected drafts kept in turn_stats.rewrites.rejected (Riyo, 22 Dec 2026).
+# Off by default; the owner switches it with /drafts.
+KEEP_REJECTED_KEY = "security.keep_rejected_drafts"
+
+
+async def keep_rejected_enabled(get_config) -> bool:
+    """security.keep_rejected_drafts, default off; an unreadable value is off."""
+    try:
+        v = await get_config(KEEP_REJECTED_KEY, False)
+    except Exception:
+        return False
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "yes", "on")
+    return bool(v)
+
+
 # How to read the evidence of a turn (the Current Time block and the tool
 # calls). Shared with the memory guard (Riyo, 22 Dec 2026), so both judges
 # accept the same proof: a shorter copy in the guard rejected dates taken

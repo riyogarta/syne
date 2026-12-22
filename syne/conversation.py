@@ -369,6 +369,11 @@ def _forced_tool_key(provider, chat_kwargs):
     return None if key in _FORCED_TOOL_REJECTED else key
 
 
+# security.keep_rejected_drafts: how much of each rejected draft and of the
+# judge's correction is kept in turn_stats.rewrites.rejected.
+REJECTED_DRAFT_CHARS = 2000
+REJECTED_NOTE_CHARS = 1000
+
 # Closes every rewrite note (Riyo, 22 Dec 2026). The note reaches the model as
 # a user message, so without this the rewrite answered it: it explained the
 # fix (BREVITY) or told the user about the rejections (NO_NOISE_REPORT), and
@@ -3377,6 +3382,11 @@ class Conversation:
             budget = REWRITE_BUDGET_DEFAULT
         budget = max(0, min(20, budget))
         stats = {"budget": budget, "used": 0, "triggers": [], "outcome": "clean"}
+        # Rejected drafts kept in turn_stats.rewrites.rejected (Riyo, 22 Dec
+        # 2026), to read later whether the writer broke a rule or the judge
+        # was too strict. Off by default; the owner switches it in config.
+        from .rule_checker import keep_rejected_enabled as _keep_rej
+        keep_rejected = await _keep_rej(get_config)
 
         cit_setup = None
         if not await _cit.is_enabled(get_config):
@@ -3503,6 +3513,14 @@ class Conversation:
             if failed is None:
                 break
             phase, nudge, what = failed
+            if keep_rejected:
+                stats.setdefault("rejected", []).append({
+                    "round": attempt,
+                    "phase": phase,
+                    "what": what,
+                    "note": nudge[:REJECTED_NOTE_CHARS],
+                    "draft": draft[:REJECTED_DRAFT_CHARS],
+                })
             out_of_time = _ts_time.monotonic() >= deadline
             if stats["used"] >= budget or out_of_time:
                 stats["outcome"] = "exhausted"

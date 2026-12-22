@@ -240,7 +240,10 @@ async def test_kgextract_menu_lists_models_and_skips_long_keys(monkeypatch):
     await T.TelegramChannel._kgextract_menu_main(_fake_channel(T), SimpleNamespace(message=msg))
     kw = msg.reply_text.call_args.kwargs
     datas = [b.callback_data for row in kw["reply_markup"].inline_keyboard for b in row]
+    # v1.25.06: the /checker layout, one list: Off, Default, then /models.
     assert datas[:3] == ["kgx:toggle:off", "kgx:set:", "kgx:set:ok"]
+    labels = [b.text for row in kw["reply_markup"].inline_keyboard for b in row]
+    assert labels[:2] == ["Off", "✅ Default (Def)"]
     assert f"kgx:set:{long_key}" not in datas
     assert all(len(d.encode()) <= 64 for d in datas)
     assert "Default</b> (Def)" in msg.reply_text.call_args.args[0]
@@ -259,8 +262,14 @@ async def test_kgextract_callbacks_write_config(monkeypatch):
     assert "<b>OK</b>" in q.edit_message_text.call_args.args[0]
     await T.TelegramChannel._handle_kgextract_callback(fake, q, "kgx:toggle:off")
     assert store["kg.extract_enabled"] is False
+    assert "✅ Off" in str(q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard[0][0].text)
     await T.TelegramChannel._handle_kgextract_callback(fake, q, "kgx:set:")
     assert store["kg.extract_model"] == ""
+    assert store["kg.extract_enabled"] is True  # picking Default turns it on
+    await T.TelegramChannel._handle_kgextract_callback(fake, q, "kgx:toggle:off")
+    await T.TelegramChannel._handle_kgextract_callback(fake, q, "kgx:set:ok")
+    assert store["kg.extract_enabled"] is True and store["kg.extract_model"] == "ok"
+    await T.TelegramChannel._handle_kgextract_callback(fake, q, "kgx:set:")
     await T.TelegramChannel._handle_kgextract_callback(fake, q, "kgx:set:missing")
     assert store["kg.extract_model"] == ""
     assert q.edit_message_text.call_args.args[0] == "Model not found in /models."

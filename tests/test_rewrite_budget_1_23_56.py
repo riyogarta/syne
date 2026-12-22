@@ -240,3 +240,89 @@ async def test_every_note_says_change_only_what_is_needed(monkeypatch):
         note = call.kwargs["messages"][-1].content
         assert note.endswith(REWRITE_NOTE)
     assert "never sees it" in REWRITE_NOTE and "do not make the reply longer" in REWRITE_NOTE
+
+
+# v1.25.05: rejected drafts kept in turn_stats when security.keep_rejected_drafts.
+
+async def _run_keep(monkeypatch, fake, keep):
+    async def gc(key, default=None):
+        if key == "security.keep_rejected_drafts":
+            return keep
+        return default
+    monkeypatch.setattr(DBM, "get_config", gc)
+    return await Conversation._verify_and_rewrite(
+        fake, response=ChatResponse(content="draf 0", model="m"), context=[],
+        tool_schemas=None, access_level="owner", chat_kwargs={},
+        user_message="pesan", tools_ran=False,
+    )
+
+
+async def test_rejected_drafts_not_kept_by_default(monkeypatch):
+    fake, st = _conv([BAD, CLEAN], [OK])
+    await _run(monkeypatch, fake)
+    assert "rejected" not in st
+
+
+async def test_rejected_drafts_kept_when_on(monkeypatch):
+    fake, st = _conv([BAD, CLEAN, CLEAN], [CONFLICT, OK])
+    await _run_keep(monkeypatch, fake, True)
+    rej = st["rejected"]
+    assert [r["phase"] for r in rej] == ["rule_check", "memory_guard"]
+    assert rej[0]["round"] == 1 and rej[0]["draft"] == "draf 0"
+    assert "NO_EMDASH" in rej[0]["what"] and "em dash" in rej[0]["note"]
+    assert rej[1]["draft"] == "draf 1" and "memories [7]" in rej[1]["what"]
+
+
+async def test_clean_reply_keeps_nothing(monkeypatch):
+    fake, st = _conv([CLEAN], [OK])
+    await _run_keep(monkeypatch, fake, "true")
+    assert "rejected" not in st
+
+
+def test_schema_seeds_switch_off():
+    src = (Path(__file__).resolve().parent.parent / "syne/db/schema.sql").read_text()
+    assert src.count("('security.keep_rejected_drafts', 'false'") == 2
+
+
+def test_keep_rejected_switch_values():
+    import asyncio
+    from syne.rule_checker import keep_rejected_enabled
+
+    def g(v=None, exc=False):
+        async def get(key, default=None):
+            assert key == "security.keep_rejected_drafts"
+            if exc:
+                raise RuntimeError("db down")
+            return default if v is None else v
+        return get
+    assert asyncio.run(keep_rejected_enabled(g())) is False
+    assert asyncio.run(keep_rejected_enabled(g(exc=True))) is False
+    for v in (True, "true", "on", "1"):
+        assert asyncio.run(keep_rejected_enabled(g(v))) is True, v
+    for v in (False, "false", "off", "0"):
+        assert asyncio.run(keep_rejected_enabled(g(v))) is False, v
+
+
+def test_telegram_drafts_command_wired():
+    src = (Path(__file__).resolve().parent.parent / "syne/communication/telegram.py").read_text()
+    assert 'CommandHandler("drafts", self._cmd_drafts)' in src
+    assert '_on_off_row(on, "drafts:set")' in src
+    assert 'data.startswith("drafts:")' in src
+    i = src.index("async def _handle_callback")
+    j = src.index('data.startswith("drafts:")', i)
+    assert src.index('if access_level != "owner"', i) < j  # owner gate first
+
+
+def test_every_on_off_switch_uses_the_consent_style():
+    # v1.25.06: /citation, /drafts, /consent and
+    # /createability all show ON and OFF side by side, the current one ticked.
+    import syne.communication.telegram as TG
+    row = TG._on_off_row(True, "x:toggle")
+    assert [b.text for b in row] == ["✅ ON", "OFF"]
+    assert [b.callback_data for b in row] == ["x:toggle:on", "x:toggle:off"]
+    assert [b.text for b in TG._on_off_row(False, "x")] == ["ON", "✅ OFF"]
+    src = (Path(__file__).resolve().parent.parent / "syne/communication/telegram.py").read_text()
+    assert "tap to turn" not in src
+    for p in ("cit:toggle", "drafts:set",
+              "consent_toggle", "createability_toggle"):
+        assert f'_on_off_row(' in src and f'"{p}")' in src, p

@@ -307,3 +307,46 @@ async def test_guard_menu_skips_oversized_keys(monkeypatch):
     assert "guard:set:ok" in datas
     assert all(len(d.encode()) <= 64 for d in datas)
     assert f"guard:set:{long_key}" not in datas
+
+
+# v1.25.06: /guard follows /checker: Off, or a model (which means on).
+
+async def test_guard_menu_is_off_or_a_model(monkeypatch):
+    import syne.communication.telegram as T
+    import syne.memory_guard as MG
+    from syne.communication.telegram import TelegramChannel
+
+    store = {"provider.models": [{"key": "ok", "label": "OK", "model_id": "m"}],
+             "provider.active_model": "ok", "memory.guard_enabled": False,
+             "memory.guard_model": "ok"}
+
+    async def gc(key, default=None):
+        return store.get(key, default)
+
+    async def sc(key, value):
+        store[key] = value
+
+    async def lc(_gc):
+        return {"enabled": store["memory.guard_enabled"], "model": store["memory.guard_model"]}
+
+    monkeypatch.setattr(T, "get_config", gc)
+    monkeypatch.setattr(T, "set_config", sc)
+    monkeypatch.setattr(T, "_checker_default_model_label", AsyncMock(return_value="Def"))
+    monkeypatch.setattr(MG, "load_config", lc)
+    fake = SimpleNamespace(_sort_models_for_display=TelegramChannel._sort_models_for_display)
+    fake._guard_menu_main = lambda *a, **k: TelegramChannel._guard_menu_main(fake, *a, **k)
+
+    msg = SimpleNamespace(reply_text=AsyncMock())
+    await TelegramChannel._guard_menu_main(fake, SimpleNamespace(message=msg))
+    rows = msg.reply_text.call_args.kwargs["reply_markup"].inline_keyboard
+    assert [r[0].text for r in rows] == ["✅ Off", "Default (Def)", "OK"]
+    assert [r[0].callback_data for r in rows] == ["guard:toggle:off", "guard:set:", "guard:set:ok"]
+
+    q = SimpleNamespace(data="x", message=None, edit_message_text=AsyncMock())
+    await TelegramChannel._handle_guard_callback(fake, q, "guard:set:ok")
+    assert store["memory.guard_enabled"] is True and store["memory.guard_model"] == "ok"
+    rows = q.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard
+    assert [r[0].text for r in rows] == ["Off", "Default (Def)", "✅ OK"]
+    await TelegramChannel._handle_guard_callback(fake, q, "guard:toggle:off")
+    await TelegramChannel._handle_guard_callback(fake, q, "guard:set:")
+    assert store["memory.guard_enabled"] is True and store["memory.guard_model"] == ""
