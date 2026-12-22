@@ -260,3 +260,16 @@ def test_conversation_gives_guard_the_evidence():
     body = src[i:i + 2500]
     assert 'time_context=getattr(self, "_last_time_context", "")' in body
     assert "tool_trace=trace_text" in body
+
+
+def test_guard_explains_evidence_like_the_rule_checker():
+    # v1.25.04: the guard's shorter copy left out history_search hit times
+    # and tool times a few minutes after the block.
+    from syne.rule_checker import TIME_EVIDENCE_NOTE, TRACE_EVIDENCE_NOTE, _build_prompt_parts
+    p = G.build_prompt("x", "y", LESSON, time_context="Current Time: 13:50 WIB",
+                       tool_trace="1. history_search ok")
+    assert TIME_EVIDENCE_NOTE in p and TRACE_EVIDENCE_NOTE in p
+    assert "created_at times" in p and "(UTC)" in p
+    assert "may be minutes after it" in p
+    _, user = _build_prompt_parts("x", "y", [], time_context="t", tool_trace="1. a ok")
+    assert TIME_EVIDENCE_NOTE in user and TRACE_EVIDENCE_NOTE in user
