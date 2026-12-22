@@ -190,6 +190,14 @@ def _args_text(name: str, args: dict) -> str:
         return f'query="{_clean(args.get("query"), 60)}"'
     if name == "fetch_url":
         return f"host={_host(args.get('url'))}"
+    if name == "update_config":
+        # v1.25.07 (Riyo, 22 Dec 2026): action and key only, never the value.
+        # Without them a plain read looked like a change to the checker, which
+        # failed a reply under ONE_CONFIRM for an action=get call.
+        out = f"action={_clean(args.get('action'), 10)}"
+        if args.get("key"):
+            out += f" key={_clean(args.get('key'), 60)}"
+        return out
     return ""
 
 
