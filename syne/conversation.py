@@ -3276,6 +3276,16 @@ class Conversation:
         from . import memory_guard as _mg
         from .rule_checker import record_judge_usage as _judge_usage
 
+        # The same evidence the rule checker gets (Riyo, 22 Dec 2026): a
+        # memory like "verify the time first" is judged against what was
+        # really checked, not against the draft alone.
+        from . import tool_trace as _tt
+        try:
+            trace_text, _ = _tt.render(getattr(self, "_tool_trace", None), draft=draft)
+        except Exception as e:
+            logger.debug(f"Memory guard: tool trace not rendered: {e}")
+            trace_text = ""
+
         _jsink: list = []
         with _judge_usage(_jsink):
             result = await _mg.check_draft(
@@ -3287,6 +3297,8 @@ class Conversation:
                 access_level=access_level,
                 cfg=setup["cfg"],
                 user_id=(getattr(self, "user", None) or {}).get("id"),
+                time_context=getattr(self, "_last_time_context", "") or "",
+                tool_trace=trace_text,
             )
         self._ts_note_judge("memory_guard_judge", attempt, _jsink)
         return result

@@ -217,3 +217,46 @@ def test_guard_command_registered():
     assert 'data.startswith("guard:")' in src
     assert 'set_config("memory.guard_model"' in src
     assert 'set_config("memory.guard_enabled"' in src
+
+
+# ── v1.25.03: the guard sees the turn's evidence (Riyo, 22 Dec 2026) ──────
+# A lesson "verify the time before writing it" was judged broken by every
+# draft that named a time: the guard saw neither the Current Time block nor
+# the tool calls. Five rewrites for one reply, all against that memory.
+
+LESSON = [{"id": 54537, "category": "lesson", "created_at": None, "updated_at": None,
+           "similarity": 0.7, "content": "Selalu verifikasi waktu sebelum menulisnya."}]
+
+
+def test_prompt_without_evidence_has_no_evidence_block():
+    p = G.build_prompt(DRAFT, "pesan", CANDS)
+    assert "TIME CONTEXT (authoritative" not in p and "TOOL CALLS THIS TURN" not in p
+    assert "{evidence}" not in p
+
+
+def test_prompt_carries_time_and_tool_calls():
+    p = G.build_prompt("Terkirim 13:49 WIB.", "kapan?", LESSON,
+                       time_context="Current Time: 2026-12-22 13:50 WIB",
+                       tool_trace="1. db_query ok times: 13:49")
+    assert "TIME CONTEXT" in p and "2026-12-22 13:50 WIB" in p
+    assert "TOOL CALLS THIS TURN" in p and "db_query ok times: 13:49" in p
+    assert "respected when the evidence above shows the check was done" in p
+
+
+async def test_check_draft_passes_evidence_to_judge(monkeypatch):
+    monkeypatch.setattr(G, "find_candidates", AsyncMock(return_value=LESSON))
+    judge = _judge("CLEAN")
+    r = await _check(draft="Pesan itu terkirim pukul 13:49 WIB tadi siang.", judge=judge,
+                     time_context="Current Time: 2026-12-22 13:50 WIB",
+                     tool_trace="1. db_query ok times: 13:49")
+    assert r.conflict is False
+    prompt = judge.call_args.args[0]
+    assert "2026-12-22 13:50 WIB" in prompt and "db_query ok times: 13:49" in prompt
+
+
+def test_conversation_gives_guard_the_evidence():
+    src = (Path(__file__).resolve().parent.parent / "syne/conversation.py").read_text()
+    i = src.index("async def _memory_guard_once")
+    body = src[i:i + 2500]
+    assert 'time_context=getattr(self, "_last_time_context", "")' in body
+    assert "tool_trace=trace_text" in body
