@@ -209,3 +209,34 @@ async def test_time_limit_stops_the_loop(monkeypatch):
     out = await _run(monkeypatch, fake)
     fake._llm_call.assert_not_called()
     assert "time limit" in out.content.split("\n")[0]
+
+
+# v1.25.02 (Riyo, 22 Dec 2026): a reply was rejected 5 times, NO_PHANTOM_ACTION
+# coming back after it was fixed, because corrections of the same step were
+# dropped and the rewrite explained itself.
+
+async def test_same_step_corrections_travel_too(monkeypatch):
+    first = CheckResult(VerdictState.VIOLATED, ["NO_PHANTOM_ACTION"], "says sent, not sent")
+    second = CheckResult(VerdictState.VIOLATED, ["BREVITY"], "too long")
+    fake, st = _conv([first, second, CLEAN], [OK])
+    await _run(monkeypatch, fake)
+    note2 = fake._llm_call.call_args_list[1].kwargs["messages"][-1].content
+    assert "BREVITY" in note2
+    assert "earlier corrections" in note2 and "NO_PHANTOM_ACTION" in note2
+
+
+async def test_same_correction_not_repeated(monkeypatch):
+    fake, st = _conv([BAD, BAD, CLEAN], [OK])
+    await _run(monkeypatch, fake)
+    note2 = fake._llm_call.call_args_list[1].kwargs["messages"][-1].content
+    assert "earlier corrections" not in note2
+
+
+async def test_every_note_says_change_only_what_is_needed(monkeypatch):
+    from syne.conversation import REWRITE_NOTE
+    fake, st = _conv([BAD, CLEAN, CLEAN], [CONFLICT, OK])
+    await _run(monkeypatch, fake)
+    for call in fake._llm_call.call_args_list:
+        note = call.kwargs["messages"][-1].content
+        assert note.endswith(REWRITE_NOTE)
+    assert "never sees it" in REWRITE_NOTE and "do not make the reply longer" in REWRITE_NOTE

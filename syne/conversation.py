@@ -369,6 +369,18 @@ def _forced_tool_key(provider, chat_kwargs):
     return None if key in _FORCED_TOOL_REJECTED else key
 
 
+# Closes every rewrite note (Riyo, 22 Dec 2026). The note reaches the model as
+# a user message, so without this the rewrite answered it: it explained the
+# fix (BREVITY) or told the user about the rejections (NO_NOISE_REPORT), and
+# rewrote the whole draft, which brought in new violations.
+REWRITE_NOTE = (
+    "\n\nThis note comes from the system's checks; the user never sees it. "
+    "Change only what the correction needs and keep the rest of the draft as "
+    "it is. Do not mention the check, the rules or this note, do not explain "
+    "what you changed, and do not make the reply longer."
+)
+
+
 def _fact_nudge(reason: str, names) -> str:
     tools = ", ".join(sorted(names))
     return (f"Your rewrite did not call {tools}. {FACT_RULE} is enforced by "
@@ -3501,15 +3513,23 @@ class Conversation:
             # accumulate stale drafts.
             retry_ctx = list(context)
             retry_ctx.append(ChatMessage(role="assistant", content=draft))
-            # Earlier corrections of other steps travel with this one, so two
-            # checks asking opposite things do not undo each other in turn.
-            others = [n for p, n in earlier if p != phase]
+            # Every earlier correction travels with this one, the same step's
+            # too (Riyo, 22 Dec 2026): each round sees only the base context,
+            # the last draft and this note, so a correction left out here is
+            # forgotten. A reply was rejected 5 times with NO_PHANTOM_ACTION
+            # back in rounds 4 and 5 after it was fixed in round 1, because
+            # all five came from the rule checker.
+            others: list = []
+            for _p, _n in earlier:
+                if _n != nudge and _n not in others:
+                    others.append(_n)
             full_nudge = nudge
             if others:
                 full_nudge += (
                     "\n\nYour rewrite must still satisfy these earlier corrections:\n- "
-                    + "\n- ".join(o[:600] for o in others[-3:])
+                    + "\n- ".join(o[:600] for o in others[-4:])
                 )
+            full_nudge += REWRITE_NOTE
             earlier.append((phase, nudge))
             retry_ctx.append(ChatMessage(role="user", content=full_nudge))
             _phase_label = {"citation": "citation_retry", "rule_check": "rule_retry",
