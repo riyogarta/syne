@@ -344,7 +344,7 @@
   <!-- L2 capabilities -->
   <section id="capabilities" style="padding-top:36px">
     <div class="wrap">
-      <div class="sec-head"><span class="depth">Layer 02 · <b>What it can do</b></span><h2>28 core tools. 6 bundled abilities.</h2><p class="sub">A working assistant out of the box, plus optional extensions you enable only when you need them.</p></div>
+      <div class="sec-head"><span class="depth">Layer 02 · <b>What it can do</b></span><h2>30 core tools. 7 bundled abilities.</h2><p class="sub">A working assistant out of the box, plus optional extensions you enable only when you need them.</p></div>
       <div class="caps">
         <span class="cap"><b>memory</b> — store · update · recall · graph · files</span>
         <span class="cap"><b>history</b> — semantic search across your chat log</span>
@@ -368,6 +368,7 @@
         <div class="abil"><span class="name">image_analysis</span><p>Describe and OCR images, including scanned pages.</p></div>
         <div class="abil"><span class="name">maps</span><p>Places, directions, and geocoding via Google Maps.</p></div>
         <div class="abil"><span class="name">website_screenshot</span><p>Capture a live screenshot of any page.</p></div>
+        <div class="abil"><span class="name">writing</span><p>Write or edit long text (news, novel, thesis) by a writing guide you upload once. Delivered as .md, .docx or .pdf.</p></div>
       </div>
 
       <h3 style="font-family:var(--serif);font-weight:500;font-size:22px;margin:40px 0 8px">It can write its own abilities</h3>
@@ -439,12 +440,25 @@
   <!-- L5 permissions -->
   <section id="trust" style="padding-top:36px">
     <div class="wrap">
-      <div class="sec-head"><span class="depth">Layer 05 · <b>Who can do what</b></span><h2>A Linux-inspired permission model.</h2><p class="sub">Every tool and ability declares its own 3-digit octal permission, the same idea as file permissions. The first person to message Syne becomes the owner.</p></div>
+      <div class="sec-head"><span class="depth">Layer 05 · <b>Who can do what</b></span><h2>chmod, for your memory.</h2><p class="sub">Every tool and ability declares a 3-digit octal permission, one digit each for <b>owner</b>, <b>family</b> and <b>public</b>, read exactly like Linux. The bits say what a call may do to your memory and database. The first person to message Syne becomes the owner.</p></div>
       <div class="perm">
-        <div class="lvl"><div class="oct">7</div><h4>Owner</h4><p>You. Full access to everything.</p></div>
-        <div class="lvl"><div class="oct">5</div><h4>Family</h4><p>Trusted people. Only what you allow.</p></div>
-        <div class="lvl"><div class="oct">0</div><h4>Public</h4><p>Strangers. Safe read-only tools only.</p></div>
-        <div class="lvl"><div class="oct">✕</div><h4>Blocked</h4><p>Denied users. No access at all.</p></div>
+        <div class="lvl"><div class="oct">r · 4</div><h4>Read</h4><p>May use the tool and read memory or database data.</p></div>
+        <div class="lvl"><div class="oct">w · 2</div><h4>Write</h4><p>May store, change or delete memory or database data.</p></div>
+        <div class="lvl"><div class="oct">x · 1</div><h4>Execute</h4><p>Shell, Python, processes the model drives. Always asks first through the consent gate.</p></div>
+        <div class="lvl"><div class="oct">0</div><h4>None</h4><p>No access at all to that tool.</p></div>
+      </div>
+      <div class="ref" style="margin-top:28px">
+        <div>
+          <h4>Real defaults · owner / family / public</h4>
+          <div class="cmd"><code>memory_search  444</code><span>everyone may read*</span></div>
+          <div class="cmd"><code>memory_store   660</code><span>owner &amp; family write</span></div>
+          <div class="cmd"><code>memory_delete  600</code><span>owner only</span></div>
+          <div class="cmd"><code>shell          700</code><span>owner only, with consent</span></div>
+        </div>
+        <div>
+          <p style="color:var(--muted);font-size:14.5px;line-height:1.7">*Read access for public users is narrowed further by category: strangers see nothing from memory unless you open a category to them.</p>
+          <p style="color:var(--muted);font-size:14.5px;line-height:1.7;margin-top:10px"><b style="color:var(--text);font-weight:500">Blocked</b> is not a digit: blocked users are refused before any permission is checked. Files on disk are governed by Linux file permissions and Syne's sandbox, not by these bits.</p>
+        </div>
       </div>
       <div class="term" style="margin-top:24px">
         <div class="term-bar"><i></i><i></i><i></i><span>a stranger tries their luck</span></div>

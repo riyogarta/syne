@@ -93,7 +93,7 @@ During `syne init`, the installer detects your server's CPU and RAM to recommend
 | Strong | 4+ core | 8-16 GB | qwen3-embedding:4b (2560d) |
 | Beast | 4+ core | 16+ GB | qwen3-embedding:8b (4096d) |
 
-> **Switching embedding models later** — to a model with the **same vector dimension**, memories are kept: run `syne memory reembed-memory --force` to re-embed every memory row (resumable, HNSW index refreshed automatically) and `syne memory reembed-history` for the messages table. Switching to a **different dimension** is not supported without loss: `/embedding` warns and deletes all memories. Choose the embedding model with your server's long-term capacity in mind.
+> **Switching embedding models later** — to a model with the **same vector dimension**, memories are kept: run `syne memory reembed-memory --force` to re-embed every memory row (resumable, HNSW index refreshed automatically) and `syne memory reembed-history` for the messages table. Switching to a **different dimension** is refused while memories hold vectors of the old dimension: Syne never deletes memories to switch models. If only chat history blocks the switch, `/embedding` offers to clear the history vectors after a confirmation (messages are kept and stay findable by keyword). Choose the embedding model with your server's long-term capacity in mind.
 
 ### Verify Installation
 
@@ -192,7 +192,7 @@ Syne:  Stored.
 
 **Ollama** is auto-installed during `syne init` — binary, server, and model are all set up automatically. The installer recommends the best model for your hardware (see [Server Tiers](#server-tiers)).
 
-> **Switching embedding providers.** Different models produce incompatible vector spaces, so you must re-embed after switching. With the **same vector dimension** no data is lost: `syne memory reembed-memory --force` re-embeds every memory row (resumable, HNSW auto-rebuilt), and `syne memory reembed-history` re-embeds the messages table. A **different dimension** cannot be re-embedded in place — `/embedding` deletes all memories after a confirmation. Use the `/embedding` command in Telegram to change providers. See [Server Tiers](#server-tiers) for the same guidance.
+> **Switching embedding providers.** Different models produce incompatible vector spaces, so you must re-embed after switching. With the **same vector dimension** no data is lost: `syne memory reembed-memory --force` re-embeds every memory row (resumable, HNSW auto-rebuilt), and `syne memory reembed-history` re-embeds the messages table. A **different dimension** is refused while memories hold vectors of the old dimension (Syne never deletes memories to switch models); when only chat history blocks it, `/embedding` can clear the history vectors after a confirmation, keeping the messages findable by keyword. Use the `/embedding` command in Telegram to change providers. See [Server Tiers](#server-tiers) for the same guidance.
 
 The knowledge graph is not filled by AI extraction. Links are built from written references (verse numbers, hadith numbers, chunk order) without a model; every source of a link is kept.
 
@@ -220,10 +220,10 @@ A memory can have a **binary file attached** — image, PDF, document, anything 
 
 | Tool | Permission | Purpose |
 |---|---|---|
-| `memory_store_file` | 0o770 | Store memory + attached file in one call |
-| `memory_get_file` | 0o555 | Retrieve attached file, deliver as document to user |
-| `memory_analyze_file` | 0o555 | Re-extract content for LLM analysis (PDF → text + vision OCR, Office → text, image → vision). User-triggered only. |
-| `memory_search` | 0o555 | Now indicates `📎` + filename/size per result |
+| `memory_store_file` | 0o660 | Store memory + attached file in one call |
+| `memory_get_file` | 0o444 | Retrieve attached file, deliver as document to user |
+| `memory_analyze_file` | 0o444 | Re-extract content for LLM analysis (PDF → text + vision OCR, Office → text, image → vision). User-triggered only. |
+| `memory_search` | 0o444 | Now indicates `📎` + filename/size per result |
 
 **Re-analysis vs Retrieve:**
 - `memory_get_file` — sends the file to user as a document. User-facing.
@@ -447,16 +447,16 @@ syne update              # Update the node (restarts the node service)
 
 ## Permission System
 
-Syne uses a Linux-inspired 3-digit octal permission system. Every tool and ability declares its own permission (e.g., `0o770` = owner + family can use).
+Syne uses Linux-style 3-digit octal permissions. Every tool and ability declares its own permission: one digit each for **owner**, **family** and **public**, read exactly like `chmod`. The bits describe what a call may do to memory and database data.
 
 ### Access Levels
 
 | Level | Who | Description |
 |-------|-----|-------------|
-| **owner** | System administrator | Full access to everything |
-| **family** | Trusted users (household, close friends) | Access based on tool/ability permission |
-| **public** | Anyone else who messages the bot | Limited to safe, read-only tools |
-| **blocked** | Denied users | No access to anything |
+| **owner** | System administrator | Gets the first digit of every permission |
+| **family** | Trusted users (household, close friends) | Gets the second digit |
+| **public** | Anyone else who messages the bot | Gets the third digit; memory reads are further limited to categories you open (Rule 765) |
+| **blocked** | Denied users | Not a digit: refused before any permission is checked |
 
 The first user to message Syne automatically becomes `owner`.
 
@@ -477,14 +477,27 @@ On `/wamembers`, Delete only removes the entry from the allowlist.
 
 ### Permission Format: `0oOFP`
 
-Each digit controls access for Owner / Family / Public. Bits: `r`(4) read, `w`(2) write, `x`(1) execute.
+Each digit is the sum of its bits:
+
+| Bit | Value | Meaning |
+|-----|-------|---------|
+| `r` | 4 | May use the tool; reads memory / database data |
+| `w` | 2 | Writes, changes or deletes memory / database data |
+| `x` | 1 | Executes: shell commands, Python, a process the model drives. Only an action that needs `x` goes through the consent gate |
+| | 0 | No access at all |
+
+A tool that touches neither memory nor execution (web search, sending a message, making a PDF) needs only `r`: digit 4 means "may use it". Each call needs one bit, declared per action (`TOOL_ACTION_BITS` in `syne/security.py`, `action_bits` on abilities); anything not listed needs `r`.
+
+Not governed by the octal: files on disk (Linux file permissions plus the `file_ops` sandbox decide), and who may *see* certain data (that is a rule, not a bit).
 
 | Permission | Meaning | Example tools |
 |------------|---------|---------------|
-| `0o700` | Owner only | exec, db_query, file_write, update_config |
-| `0o770` | Owner + family | send_message, memory_store, manage_schedule |
-| `0o555` / `0o444` | Everyone (read/exec, or read-only) | web_search, fetch_url |
-| `0o550` | Owner + family (read/exec) | memory_search, subagent_status |
+| `0o444` | Everyone may use / read | web_search, fetch_url, memory_search, history_search |
+| `0o440` | Owner + family may use | send_message, send_file, subagent_status |
+| `0o400` | Owner only, read | db_query, read_source, file_read |
+| `0o660` | Owner + family read and write | memory_store, manage_schedule, wa_proxy |
+| `0o600` | Owner only, read and write | memory_delete, update_config, update_soul, manage_user |
+| `0o700` | Owner only, read, write and execute (consent gate) | shell, spawn_subagent |
 
 Manage users via conversation: *"Make @alice family"*, *"Remove @bob's access"*
 
@@ -559,38 +572,42 @@ Shell guard is standalone: no imports from Syne internals, no DB, no I/O in `ana
 
 ---
 
-## Core Tools (28 visible to the LLM)
+## Core Tools (30 visible to the LLM)
+
+What the LLM sees depends on who is asking: tools whose digit for that level is 0 are left out of the schema, so the owner sees 30, family 18 and public 9. Three more are callable but hidden from the schema: `exec` (deprecated alias of `shell`), `manage_group` and `manage_user`.
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `web_search` | 555 | Search the web (Brave Search API) |
+| `web_search` | 444 | Search the web (Brave Search API) |
 | `fetch_url` | 444 | Fetch and extract content from URLs (SSRF-hardened, in `_UNTRUSTED_TOOLS` for provenance taint). Replaces the retired `web_fetch` |
 | `shell` | 700 | Execute shell commands (routed through shell_guard for parse + consent). Alias: `exec` |
-| `db_query` | 700 | Read-only SQL queries (SELECT only, credentials redacted) |
-| `file_read` | 500 | Read files in workspace (max 100KB) |
-| `file_write` | 700 | Write files (restricted to safe directories) |
-| `read_source` | 500 | Read Syne's own source code (for self-healing) |
-| `send_message` | 770 | Send messages to any chat |
-| `send_file` | 770 | Send files/media to chat |
-| `send_voice` | 770 | Text-to-speech voice messages |
-| `send_reaction` | 771 | Emoji reactions on messages |
-| `manage_schedule` | 770 | Create/list/delete scheduled tasks |
-| `spawn_subagent` | 750 | Spawn background sub-agents |
-| `subagent_status` | 550 | Check sub-agent status |
-| `node_status` | 700 | List connected remote nodes and their WebSocket status |
-| `memory_search` | 555 | Semantic search over memories (Rule 760/765 filters by category) |
-| `history_search` | 440 | Semantic search over user messages across the entire chat log — returns anchor previews. Owner + family; cross-session by default |
-| `history_expand` | 440 | Fetch full turn context (all roles) around anchor IDs from `history_search` — call selectively after promising previews |
-| `memory_store` | 770 | Store new text memory |
-| `memory_store_file` | 770 | Store memory + binary file attachment (image, PDF, etc.) |
-| `memory_get_file` | 555 | Retrieve a memory's attached file and deliver it as document |
-| `memory_analyze_file` | 555 | Re-analyze a memory's attached file (PDF/Office text extract or image vision) — returns content to LLM, not media |
-| `memory_update` | 770 | Overwrite an existing memory in place (with old→new diff + 'ya' confirmation) and re-embed. Unlike `memory_store` which appends |
-| `memory_delete` | 700 | Delete memories (owner only) |
-| `update_config` | 700 | Change runtime configuration |
-| `update_ability` | 700 | Enable/disable/create abilities |
-| `update_soul` | 700 | Modify personality and behavioral rules |
-| `check_auth` | 700 | OAuth token management |
+| `db_query` | 400 | Read-only SQL queries (SELECT only, credentials redacted) |
+| `file_read` | 400 | Read files in workspace (max 100KB) |
+| `file_write` | 400 | Write files (restricted to safe directories) |
+| `read_source` | 400 | Read Syne's own source code (for self-healing) |
+| `send_message` | 440 | Send messages to any chat |
+| `send_file` | 440 | Send files/media to chat |
+| `send_voice` | 440 | Text-to-speech voice messages |
+| `wa_proxy` | 660 | WhatsApp investigation proxy: chats from the caller's own paired WhatsApp number (owner and family) |
+| `send_reaction` | 444 | Emoji reactions on messages |
+| `manage_schedule` | 660 | Create/list/delete scheduled tasks |
+| `spawn_subagent` | 700 | Spawn background sub-agents |
+| `subagent_status` | 440 | Check sub-agent status |
+| `node_status` | 400 | List connected remote nodes and their WebSocket status |
+| `memory_search` | 444 | Semantic search over memories (Rule 760/765 filters by category) |
+| `history_search` | 444 | Semantic search over user messages across the entire chat log — returns anchor previews. Owner + family; cross-session by default |
+| `history_expand` | 444 | Fetch full turn context (all roles) around anchor IDs from `history_search` — call selectively after promising previews |
+| `history_judge` | 666 | Record whether a `history_search` found what was needed; writes a verdict on the asker's own search log only |
+| `memory_store` | 660 | Store new text memory |
+| `memory_store_file` | 660 | Store memory + binary file attachment (image, PDF, etc.) |
+| `memory_get_file` | 444 | Retrieve a memory's attached file and deliver it as document |
+| `memory_analyze_file` | 444 | Re-analyze a memory's attached file (PDF/Office text extract or image vision) — returns content to LLM, not media |
+| `memory_update` | 660 | Overwrite an existing memory in place (with old→new diff + 'ya' confirmation) and re-embed. Unlike `memory_store` which appends |
+| `memory_delete` | 600 | Delete memories (owner only) |
+| `update_config` | 600 | Change runtime configuration |
+| `update_ability` | 600 | Enable/disable/create abilities |
+| `update_soul` | 600 | Modify personality and behavioral rules |
+| `check_auth` | 400 | OAuth token management |
 
 `manage_group` and `manage_user` are owner-only tools registered in the engine but **not exposed to the LLM** — group and member changes are more reliable via the `/groups` and `/members` Telegram menus. The tools exist for future automation but the model doesn't see them today. Similarly, `exec` is registered as a hidden deprecated alias of `shell` so old habits keep working.
 
@@ -602,12 +619,13 @@ Since v1.18.18, the LLM sees the **full toolset every turn** (subject to the acc
 
 | Ability | Permission | Description | Requires |
 |---------|-----------|-------------|----------|
-| `image_gen` | 777 | Generate images from text (Gemini 3.1 Flash Image via Vertex / FLUX.2 via Together AI / GPT Image 2 via OpenAI) | API key per provider |
-| `image_analysis` | 555 | Analyze and describe images (Gemini 3.8 Flash default; Vertex / Ollama / OpenAI) | Provider-specific (Vertex auto, OpenAI key) |
-| `maps` | 555 | Places, directions, geocoding | Google Maps API key |
-| `pdf` | 770 | **Read** PDFs (text + vision OCR for scanned/CAD pages) and **create** PDFs from text or URL | PyMuPDF, reportlab, beautifulsoup4 (auto-installed) |
-| `office` | 770 | **Create and read** Microsoft Office documents — Word (.docx), Excel (.xlsx), PowerPoint (.pptx) | python-docx, openpyxl, python-pptx (auto-installed) |
-| `website_screenshot` | 550 | Capture website screenshots | Playwright + Chromium (auto-installed) |
+| `image_gen` | 440 | Generate images from text (Gemini 3.1 Flash Image via Vertex / FLUX.2 via Together AI / GPT Image 2 via OpenAI) | API key per provider |
+| `image_analysis` | 444 | Analyze and describe images (Gemini 3.8 Flash default; Vertex / Ollama / OpenAI) | Provider-specific (Vertex auto, OpenAI key) |
+| `maps` | 444 | Places, directions, geocoding | Google Maps API key |
+| `pdf` | 440 | **Read** PDFs (text + vision OCR for scanned/CAD pages) and **create** PDFs from text or URL | PyMuPDF, reportlab, beautifulsoup4 (auto-installed) |
+| `office` | 440 | **Create and read** Microsoft Office documents — Word (.docx), Excel (.xlsx), PowerPoint (.pptx) | python-docx, openpyxl, python-pptx (auto-installed) |
+| `website_screenshot` | 440 | Capture website screenshots | Playwright + Chromium (auto-installed) |
+| `writing` | 640 | Write or edit text (news, novel, thesis, ...) by a stored writing guide. Owner manages guides (upload a .md in chat), family may use them; result goes out as a file (.md, .docx or .pdf). Pick the model with `/writing` | A model from `/models` |
 
 Each ability manages its own dependencies via `ensure_dependencies()` — external binaries and packages are auto-installed when you enable the ability.
 
@@ -884,7 +902,7 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 |  |  [Graph]  [Gateway]                                  |  |
 |  |  (KG)    (remote)                                    |  |
 |  |                                                      |  |
-|  |  Core Tools (28):                                    |  |
+|  |  Core Tools (30):                                    |  |
 |  |  exec · db_query · memory · web · config · files     |  |
 |  |  send · schedule · reactions · voice · subagent      |  |
 |  +------------------------------------------------------+  |
@@ -914,7 +932,7 @@ Config snapshots (`syne config backup` or `/backupconf` on Telegram) live in `~/
 |                                                            |
 |  +------------------------------------------------------+  |
 |  |              PostgreSQL + pgvector                   |  |
-|  |  18 tables — all state in one database              |  |
+|  |  30 tables, all state in one database               |  |
 |  |  memory · sessions · messages · config · abilities   |  |
 |  |  users · groups · identity · soul · capabilities     |  |
 |  |  rules · scheduled_tasks · subagent_runs             |  |
@@ -1016,9 +1034,9 @@ syne/
 │   ├── tools/               # 28 core tools
 │   ├── abilities/           # Bundled + self-created abilities
 │   │   ├── custom/          # User-created abilities (only writable dir)
-│   │   └── ...              # 6 bundled abilities (image_gen, image_analysis, maps, pdf, office, website_screenshot)
+│   │   └── ...              # 7 bundled abilities (image_gen, image_analysis, maps, pdf, office, website_screenshot, writing)
 │   ├── db/
-│   │   ├── schema.sql       # Database schema (18 tables)
+│   │   ├── schema.sql       # Database schema (30 tables)
 │   │   ├── migrations.py    # Versioned schema migrations
 │   │   ├── connection.py    # Async connection pool (asyncpg)
 │   │   ├── config_snapshot.py # Config-only snapshots (syne config backup/restore)
