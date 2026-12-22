@@ -2304,7 +2304,8 @@ class Conversation:
                         _access = self.user.get("access_level", "public")
                         if self._inb() and self._inb().sender_access:
                             _access = self._inb().sender_access
-                        return classify_error(e, model=_model, access_level=_access)
+                        return classify_error(e, model=_model, access_level=_access,
+                                              is_dm=not getattr(self, "is_group", False))
                     raise
             finally:
                 self._processing = False
@@ -3572,6 +3573,11 @@ class Conversation:
             f"rewrites={stats['used']}/{budget} triggers={stats['triggers']}"
         )
         self._ts_note_rewrites(stats)
+        # Warning tags reach the chat in the owner's DM only (Riyo, 22 Dec 2026).
+        from .communication.errors import shows_errors as _shows_errors
+        if warnings and not _shows_errors(access_level, not getattr(self, "is_group", False)):
+            logger.warning(f"Reply warnings not shown (not the owner's DM): {warnings}")
+            warnings = []
         if warnings:
             current = ChatResponse(
                 content="\n".join(warnings) + "\n\n" + (current.content or ""),
@@ -5092,8 +5098,12 @@ class ConversationManager:
             await _eh.gate(getattr(conv.memory, "provider", None) or conv.provider)
             response = await conv.chat(message, message_metadata=message_metadata)
         except EmbeddingUnavailableError:
+            # Owner DM only (Riyo, 22 Dec 2026); elsewhere a silent drop.
+            from .communication.errors import shows_errors as _se
             _is_group = bool(inbound and getattr(inbound, "is_group", False))
-            if _eh.should_reply(_is_group, platform, chat_id):
+            _lvl = (getattr(inbound, "sender_access", None)
+                    or (getattr(conv, "user", None) or {}).get("access_level", "public"))
+            if _se(_lvl, not _is_group):
                 return _eh.user_notice()
             return None
 

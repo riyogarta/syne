@@ -53,7 +53,7 @@ def test_format_model_tag():
 
 def test_classify_error_with_model_tag():
     hp = HybridProvider(chat_provider=_chat(), embed_provider=NS(name="ollama"))
-    msg = classify_error(RuntimeError("boom"), model=model_tag(hp), access_level="owner")
+    msg = classify_error(RuntimeError("boom"), model=model_tag(hp), access_level="owner", is_dm=True)
     assert msg == "⚠️ [API Claude 5.5 (anthropic, claude-opus-5-5)] RuntimeError: boom"
 
 

@@ -15,20 +15,20 @@ def test_ability_error_tag_replaces_chat_model():
     e = AbilityError("image_analysis",
                      'HTTP 503: { "error": {"message": "Service unavailable"} }',
                      source="Vision API Together Qwen (together, Qwen/Qwen3.5-9B)")
-    msg = classify_error(e, model="anthropic+ollama", access_level="owner")
+    msg = classify_error(e, model="anthropic+ollama", access_level="owner", is_dm=True)
     assert msg == ("⚠️ [image_analysis: Vision API Together Qwen (together, Qwen/Qwen3.5-9B)] "
                    "HTTP 503: Service unavailable")
     assert "anthropic" not in msg
 
 
 def test_ability_error_without_source():
-    msg = classify_error(AbilityError("pdf", "boom"), model="x", access_level="family")
+    msg = classify_error(AbilityError("pdf", "boom"), model="x", access_level="owner", is_dm=True)
     assert msg == "⚠️ [pdf] boom"
 
 
-def test_ability_error_still_generic_for_public():
+def test_ability_error_hidden_for_public():
     e = AbilityError("image_analysis", "HTTP 503", source="s")
-    assert classify_error(e, model="x", access_level="public") == GENERIC_ERROR_MESSAGE
+    assert classify_error(e, model="x", access_level="public", is_dm=True) == ""
 
 
 def test_ability_error_is_runtime_error():
@@ -36,7 +36,7 @@ def test_ability_error_is_runtime_error():
 
 
 def test_plain_errors_keep_model_tag():
-    msg = classify_error(RuntimeError("boom"), model="anthropic+ollama", access_level="owner")
+    msg = classify_error(RuntimeError("boom"), model="anthropic+ollama", access_level="owner", is_dm=True)
     assert msg == "⚠️ [anthropic+ollama] RuntimeError: boom"
 
 

@@ -39,7 +39,7 @@ def test_humanize_leaves_plain_text_alone():
 
 
 def test_owner_error_is_single_line():
-    msg = classify_error(LLMBadRequestError(RAW), model="openai+ollama", access_level="owner")
+    msg = classify_error(LLMBadRequestError(RAW), model="openai+ollama", access_level="owner", is_dm=True)
     assert msg.startswith("⚠️ [openai+ollama] LLMBadRequestError: OpenAI 400: Function tools")
     assert "\n" not in msg
 

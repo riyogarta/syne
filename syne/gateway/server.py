@@ -676,7 +676,11 @@ class Gateway:
                 _lvl = (_row or {}).get("access_level", "public")
             except Exception:
                 pass
-            await node.send(ErrorMsg(message=classify_error(e, access_level=_lvl), code="chat_error"))
+            _err = classify_error(e, access_level=_lvl, is_dm=True)
+            if _err:
+                await node.send(ErrorMsg(message=_err, code="chat_error"))
+            else:
+                await node.send(ResponseChunkMsg(text="", done=True))
 
     async def _handle_slash_command(self, node: NodeConnection, cmd: str, cwd: str) -> bool:
         """Handle slash commands from the node. Returns True if handled."""

@@ -1236,9 +1236,10 @@ class DiscordChannel:
                     _model = model_tag(_conv.provider)
             except Exception:
                 pass
-            await self._safe_send(
-                message.channel, classify_error(e, model=_model, access_level=_access)
-            )
+            _err = classify_error(e, model=_model, access_level=_access,
+                                  is_dm=getattr(message, "guild", None) is None)
+            if _err:
+                await self._safe_send(message.channel, _err)
             return
 
         if not response:

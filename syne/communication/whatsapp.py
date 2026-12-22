@@ -1903,6 +1903,17 @@ class WhatsAppChannel:
             if response is None:
                 return
             if not response:
+                # Owner DM only (Riyo, 22 Dec 2026); elsewhere nothing is sent.
+                from .errors import shows_errors
+                _lvl = inbound.sender_access
+                if not _lvl:
+                    try:
+                        _lvl = ((await get_user("whatsapp", sender_pn)) or {}).get("access_level")
+                    except Exception:
+                        _lvl = None
+                if not shows_errors(_lvl or "public", not str(chat_jid).endswith("@g.us")):
+                    logger.warning("[whatsapp] empty response for %s, nothing sent", chat_jid)
+                    return
                 response = "LLM returned an empty response. Please try again."
 
             await self.send_response(chat_jid, response)
@@ -1930,9 +1941,10 @@ class WhatsAppChannel:
                     _model = model_tag(_conv.provider)
             except Exception:
                 pass
-            await self.send_response(
-                chat_jid, classify_error(e, model=_model, access_level=_access)
-            )
+            _err = classify_error(e, model=_model, access_level=_access,
+                                  is_dm=not str(chat_jid).endswith("@g.us"))
+            if _err:
+                await self.send_response(chat_jid, _err)
         finally:
             self._turns.drop(chat_jid, msg_id, _me)
             await presence.stop()

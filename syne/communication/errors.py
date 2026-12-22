@@ -1,9 +1,10 @@
 """Channel-agnostic error formatting for user-facing messages.
 
-Policy (owner-approved):
-- Sender with access_level "owner" or "family" (DM or group, any channel)
-  sees the ORIGINAL error: ``⚠️ [<model>] <ExceptionType>: <str(e)>``.
-- Everyone else gets one generic message (GENERIC_ERROR_MESSAGE).
+Policy (Riyo, 22 Dec 2026):
+- Only the owner, in a DM, sees an error: the ORIGINAL error,
+  ``⚠️ [<model>] <ExceptionType>: <str(e)>``.
+- Everywhere else (groups, family, public) classify_error returns "" and the
+  caller sends nothing.
 
 Callers are responsible for logging the full error (logger.error with
 exc_info) — this function only builds the text shown to the user.
@@ -125,19 +126,25 @@ def model_tag(provider) -> str:
         return ""
 
 
-def classify_error(e: Exception, model: str = "", access_level: str = "public") -> str:
+def shows_errors(access_level: str, is_dm: bool) -> bool:
+    """True when error text may reach the chat: the owner's DM only."""
+    return bool(is_dm) and (access_level or "").lower() == "owner"
+
+
+def classify_error(e: Exception, model: str = "", access_level: str = "public",
+                   is_dm: bool = False) -> str:
     """Build the user-facing error message for an exception.
 
-    Owner/family get the raw error (type + message, model-tagged), with API
-    keys redacted; all other access levels get GENERIC_ERROR_MESSAGE.
+    Owner in a DM gets the raw error (type + message, model-tagged), with API
+    keys redacted. Anywhere else the result is "": the caller sends nothing.
     """
+    if not shows_errors(access_level, is_dm):
+        return ""
+
     from ..llm.provider import EmbeddingUnavailableError
     if isinstance(e, EmbeddingUnavailableError):
         from ..embed_health import user_notice
         return user_notice()
-
-    if (access_level or "").lower() not in _PRIVILEGED_LEVELS:
-        return GENERIC_ERROR_MESSAGE
 
     from ..abilities.base import AbilityError
     if isinstance(e, AbilityError):

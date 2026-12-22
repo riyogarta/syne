@@ -160,11 +160,12 @@ def test_notice_text_and_group_once(eh, monkeypatch):
     assert eh.should_reply(True, "telegram", -5) is False
 
 
-def test_classify_error_maps_embedding_error_for_everyone():
+def test_classify_error_maps_embedding_error_owner_dm_only():
     from syne.communication.errors import classify_error
     from syne.llm.provider import EmbeddingUnavailableError
-    for lvl in ("owner", "public"):
-        assert "not processed" in classify_error(EmbeddingUnavailableError("x"), access_level=lvl)
+    e = EmbeddingUnavailableError("x")
+    assert "not processed" in classify_error(e, access_level="owner", is_dm=True)
+    assert classify_error(e, access_level="public", is_dm=True) == ""
 
 
 async def test_handle_message_refuses_turn_and_skips_llm(eh, monkeypatch):
@@ -179,7 +180,7 @@ async def test_handle_message_refuses_turn_and_skips_llm(eh, monkeypatch):
     mgr = ConversationManager.__new__(ConversationManager)
     mgr._stream_callbacks = None
     mgr.get_or_create_session = _AM(return_value=conv)
-    inbound = _NS(is_group=False)
+    inbound = _NS(is_group=False, sender_access="owner")
     out = await mgr.handle_message("telegram", "1", {"id": 1}, "halo apa kabar",
                                    message_metadata={"inbound": inbound})
     assert "not processed" in out
@@ -189,10 +190,12 @@ async def test_handle_message_refuses_turn_and_skips_llm(eh, monkeypatch):
                                    message_metadata={"inbound": inbound})
     assert "not processed" in out
     conv.chat.assert_not_called()
-    # a group gets the notice once, then silence
-    g = _NS(is_group=True)
-    assert "not processed" in await mgr.handle_message("telegram", "-9", {"id": 1}, "a b", message_metadata={"inbound": g})
+    # a group never gets the notice (1.24.98: owner DM only)
+    g = _NS(is_group=True, sender_access="owner")
     assert await mgr.handle_message("telegram", "-9", {"id": 1}, "a b", message_metadata={"inbound": g}) is None
+    # nor a DM that is not the owner's
+    p = _NS(is_group=False, sender_access="public")
+    assert await mgr.handle_message("telegram", "2", {"id": 1}, "a b", message_metadata={"inbound": p}) is None
 
 
 async def test_build_context_recall_uses_quick_embed():

@@ -46,7 +46,8 @@ from ..db.models import (
 logger = logging.getLogger("syne.telegram")
 
 
-def _classify_error(e: Exception, model: str = "", access_level: str = "public") -> str:
+def _classify_error(e: Exception, model: str = "", access_level: str = "public",
+                    is_dm: bool = False) -> str:
     """Turn any exception into the user-facing message for Telegram.
 
     Delegates to the channel-agnostic classify_error(), which already
@@ -61,10 +62,10 @@ def _classify_error(e: Exception, model: str = "", access_level: str = "public")
     try:
         import telegram.error as _tg_err
         if isinstance(e, _tg_err.TelegramError):
-            return classify_error(e, model='', access_level=access_level)
+            return classify_error(e, model='', access_level=access_level, is_dm=is_dm)
     except ImportError:
         pass
-    return classify_error(e, model=model, access_level=access_level)
+    return classify_error(e, model=model, access_level=access_level, is_dm=is_dm)
 
 
 async def _sender_access_level(tg_user) -> str:
@@ -79,6 +80,19 @@ async def _sender_access_level(tg_user) -> str:
         return (_u or {}).get("access_level") or "public"
     except Exception:
         return "public"
+
+
+async def _send_error(message, e: Exception, model: str = "", tg_user=None) -> None:
+    """Reply with the error text, in the owner's DM only (Riyo, 22 Dec 2026).
+    Anywhere else nothing is sent; the caller has already logged the error."""
+    try:
+        level = await _sender_access_level(tg_user)
+        is_dm = getattr(getattr(message, "chat", None), "type", "") == "private"
+        text = _classify_error(e, model=model, access_level=level, is_dm=is_dm)
+        if text:
+            await message.reply_text(text)
+    except Exception:
+        logger.warning("Could not send the error reply", exc_info=True)
 
 
 def _make_model_key(model_id: str, driver: str = "") -> str:
@@ -881,7 +895,10 @@ class TelegramChannel(WebSearchMenuMixin):
                         _model = model_tag(_conv.provider)
                 except Exception:
                     pass
-                await self.app.bot.send_message(chat_id, _classify_error(e, model=_model, access_level=access_level))
+                _err = _classify_error(e, model=_model, access_level=access_level,
+                                       is_dm=not str(chat_id).startswith("-"))
+                if _err:
+                    await self.app.bot.send_message(chat_id, _err)
             except Exception:
                 pass
 
@@ -1111,13 +1128,13 @@ class TelegramChannel(WebSearchMenuMixin):
                             _model = model_tag(_conv.provider)
                     except Exception:
                         pass
-                    # Model name only for owner/family, like classify_error
-                    # (review v1.23.38-77: public and group users saw it).
-                    from .errors import _PRIVILEGED_LEVELS
+                    # Owner DM only (Riyo, 22 Dec 2026); elsewhere nothing is sent.
+                    from .errors import shows_errors
                     _lvl = await _sender_access_level(user)
-                    _tag = f"[{_model}] " if _model and _lvl.lower() in _PRIVILEGED_LEVELS else ""
-                    response = f"⚠️ {_tag}No response received. Please try again."
-                    logger.warning(f"Empty response for chat {chat.id} ({_model}) — sending fallback")
+                    if shows_errors(_lvl, chat.type == "private"):
+                        _tag = f"[{_model}] " if _model else ""
+                        response = f"⚠️ {_tag}No response received. Please try again."
+                    logger.warning(f"Empty response for chat {chat.id} ({_model})")
 
                 if response:
                     # Check if per-model reasoning visibility is ON — prepend thinking if available
@@ -1159,10 +1176,7 @@ class TelegramChannel(WebSearchMenuMixin):
                         _model = model_tag(_conv.provider)
                 except Exception:
                     pass
-                await update.message.reply_text(_classify_error(
-                    e, model=_model,
-                    access_level=await _sender_access_level(update.effective_user),
-                ))
+                await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
             finally:
                 self._drop_turn(chat.id, message_id, _me)
 
@@ -1769,10 +1783,7 @@ class TelegramChannel(WebSearchMenuMixin):
                         _model = model_tag(_conv.provider)
                 except Exception:
                     pass
-                await update.message.reply_text(_classify_error(
-                    e, model=_model,
-                    access_level=await _sender_access_level(update.effective_user),
-                ))
+                await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
             finally:
                 self._drop_turn(chat.id, message_id, _me)
 
@@ -2041,10 +2052,7 @@ class TelegramChannel(WebSearchMenuMixin):
                         _model = model_tag(_conv.provider)
                 except Exception:
                     pass
-                await update.message.reply_text(_classify_error(
-                    e, model=_model,
-                    access_level=await _sender_access_level(update.effective_user),
-                ))
+                await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
                 return
 
         if response:
@@ -2193,10 +2201,7 @@ class TelegramChannel(WebSearchMenuMixin):
                         _model = model_tag(_conv.provider)
                 except Exception:
                     pass
-                await update.message.reply_text(_classify_error(
-                    e, model=_model,
-                    access_level=await _sender_access_level(update.effective_user),
-                ))
+                await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
 
     async def _handle_document(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle document/file uploads — download, save to disk, pass path to LLM."""
@@ -2373,10 +2378,7 @@ class TelegramChannel(WebSearchMenuMixin):
                         _model = model_tag(_conv.provider)
                 except Exception:
                     pass
-                await update.message.reply_text(_classify_error(
-                    e, model=_model,
-                    access_level=await _sender_access_level(update.effective_user),
-                ))
+                await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
             finally:
                 self._drop_turn(chat.id, message_id, _me)
 
@@ -2487,10 +2489,7 @@ class TelegramChannel(WebSearchMenuMixin):
                         _model = model_tag(_conv.provider)
                 except Exception:
                     pass
-                await update.message.reply_text(_classify_error(
-                    e, model=_model,
-                    access_level=await _sender_access_level(update.effective_user),
-                ))
+                await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
 
     async def _reverse_geocode(self, lat: float, lng: float) -> str | None:
         """Reverse geocode coordinates to address using Google Maps API."""
@@ -4476,10 +4475,7 @@ Or just send me a message!"""
                     # until it is fixed — shown here in full, unchanged.
                     logger.error(f"Default model '{model_key}' failed to load: {e}", exc_info=True)
                     await query.answer(f"Default → {entry.get('label', model_key)} (failed to load)")
-                    await query.message.reply_text(_classify_error(
-                        e, model=entry.get('label', model_key),
-                        access_level=await _sender_access_level(query.from_user),
-                    ))
+                    await _send_error(query.message, e, model=entry.get('label', model_key), tg_user=query.from_user)
                     await self._models_menu_main(query)
                     return
             await query.answer(f"Default → {entry.get('label', model_key)}")
@@ -6709,10 +6705,7 @@ Or just send me a message!"""
                     await update.message.reply_text("⚠️ Empty response from remote node.")
             except Exception as e:
                 logger.error(f"Remote message error: {e}", exc_info=True)
-                from ..communication.errors import classify_error
-                await update.message.reply_text(classify_error(
-                    e, access_level=await _sender_access_level(user),
-                ))
+                await _send_error(update.message, e, tg_user=user)
 
     async def _remote_slash_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE, cmd: str, node_id: str):
         """Handle slash commands in remote mode (server-side, like gateway does)."""
