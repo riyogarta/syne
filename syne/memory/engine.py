@@ -55,6 +55,32 @@ def format_relative_time(dt, now: Optional[datetime] = None, locale: str = "id")
     return f"{years} tahun lalu" if locale == "id" else f"{years} yr{'s' if years != 1 else ''} ago"
 
 
+
+def format_local_time(dt, tz=None) -> str:
+    """created_at as 'YYYY-MM-DD HH:MM ZONE' in the Syne timezone (v1.25.01).
+
+    Written next to the relative phrase so a date taken from a memory is
+    already in the user's zone with its date, the form the rule checker
+    accepts. tz: a tzinfo; None = the server's local zone. "" when dt is not
+    a datetime."""
+    if not isinstance(dt, datetime):
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local = dt.astimezone(tz) if tz is not None else dt.astimezone()
+    label = local.strftime("%Z").strip() or local.strftime("UTC%z")
+    return local.strftime("%Y-%m-%d %H:%M") + f" {label}"
+
+
+def resolve_tz(name):
+    """tzinfo for a zone name such as 'Asia/Jakarta'; None when unknown."""
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(str(name)) if name else None
+    except Exception:
+        return None
+
+
 class MemoryEngine:
     """Handles storing and recalling memories using PostgreSQL + pgvector."""
 

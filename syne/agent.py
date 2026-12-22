@@ -2261,17 +2261,23 @@ class SyneAgent:
         if not results:
             return "No relevant memories found."
 
-        from .memory.engine import format_relative_time
+        from .memory.engine import format_relative_time, format_local_time, resolve_tz
         from .db.models import get_config as _get_locale
         try:
             _mem_locale = await _get_locale("time.locale", "id")
         except Exception:
             _mem_locale = "id"
+        try:
+            _mem_tz = resolve_tz(await _get_locale("system.timezone", "UTC"))
+        except Exception:
+            _mem_tz = None
         lines = []
         for mem in results:
             score = f"{mem['similarity']:.0%}"
             rel = format_relative_time(mem.get("created_at"), locale=_mem_locale)
-            when = f" [{rel}]" if rel else ""
+            abs_t = format_local_time(mem.get("created_at"), _mem_tz)
+            parts = [x for x in (rel, abs_t) if x]
+            when = f" [{', '.join(parts)}]" if parts else ""
             attach = ""
             if mem.get("has_attachment"):
                 fname = mem.get("attachment_filename") or "file"

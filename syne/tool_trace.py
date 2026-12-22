@@ -27,6 +27,9 @@ Times (v1.24.90): a call that ran also carries the timestamps printed in its
 own output (log lines, `date`). The checker sees only those whose hour:minute
 appears in the draft, so a time the draft read from a tool is not flagged as
 unverified.
+
+v1.25.01: a UTC timestamp (+00:00, Z, UTC) is also listed in the server's
+local zone, and a bare clock (date '+%H:%M:%S') gets today's local date.
 """
 
 from __future__ import annotations
@@ -61,6 +64,9 @@ _DATE_TIME = re.compile(
 _MONTHS = {m: i for i, m in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+_UTC_SUFFIX = re.compile(r"(?:[.,]\d+)?(?:\+00(?::?00)?|Z|\s?UTC)(?![\w+-])")
+_BARE_TIME = re.compile(
+    r"(?<![\d:.,-])([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:[.,]\d+)?(?![\d:])")
 _DRAFT_HM = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)")
 
 
@@ -107,22 +113,51 @@ def _tool_times(text: str) -> list:
     clock only, at most MAX_TIME_CANDIDATES. Digits and a short zone label
     only, so nothing from the output reaches the checker as instructions."""
     seen: dict = {}
+    spans: list = []
+
+    def add(s) -> bool:
+        seen.setdefault(s, None)
+        return len(seen) >= MAX_TIME_CANDIDATES
+
     for m in _ISO_TIME.finditer(text):
+        spans.append(m.span())
         day, hh, mi, ss = m.groups()
         if int(hh) > 23 or int(mi) > 59 or (ss and int(ss) > 59):
             continue
-        seen.setdefault(f"{day} {hh}:{mi}" + (f":{ss}" if ss else ""), None)
-        if len(seen) >= MAX_TIME_CANDIDATES:
+        if add(f"{day} {hh}:{mi}" + (f":{ss}" if ss else "")):
             return list(seen)
+        if _UTC_SUFFIX.match(text, m.end()):
+            try:
+                dt = datetime.strptime(f"{day} {hh}:{mi}:{ss or '00'}",
+                                       "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if add(_local(dt)):
+                return list(seen)
     for m in _DATE_TIME.finditer(text):
+        spans.append(m.span())
         mon, day, hh, mi, ss, tz, year = m.groups()
         if int(hh) > 23 or int(mi) > 59 or int(ss) > 59:
             continue
         s = f"{year}-{_MONTHS[mon]:02d}-{int(day):02d} {hh}:{mi}:{ss}"
-        seen.setdefault(s + (f" {tz}" if tz else ""), None)
-        if len(seen) >= MAX_TIME_CANDIDATES:
+        if add(s + (f" {tz}" if tz else "")):
+            return list(seen)
+    now = datetime.now().astimezone()
+    label = now.strftime("%Z").strip()
+    for m in _BARE_TIME.finditer(text):
+        if any(a <= m.start() < b for a, b in spans):
+            continue
+        hh, mi, ss = m.groups()
+        if add(f"{now:%Y-%m-%d} {hh}:{mi}:{ss}" + (f" {label}" if label else "")):
             break
     return list(seen)
+
+
+def _local(dt: datetime) -> str:
+    """An aware datetime in the server's local zone, 'YYYY-MM-DD HH:MM:SS ZONE'."""
+    loc = dt.astimezone()
+    label = loc.strftime("%Z").strip() or loc.strftime("UTC%z")
+    return loc.strftime("%Y-%m-%d %H:%M:%S") + f" {label}"
 
 
 def _draft_hms(draft) -> frozenset:

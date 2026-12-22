@@ -13,6 +13,7 @@ Credential columns are redacted in output.
 import logging
 import os
 import re
+from datetime import datetime
 
 logger = logging.getLogger("syne.tools.db_query")
 
@@ -143,6 +144,29 @@ def _redact_row(columns: list[str], row: tuple) -> tuple:
     return tuple(result)
 
 
+
+async def _syne_tz():
+    """tzinfo of system.timezone (v1.25.01); None = server local zone."""
+    try:
+        from zoneinfo import ZoneInfo
+        from ..db.models import get_config
+        name = await get_config("system.timezone", None)
+        return ZoneInfo(str(name)) if name else None
+    except Exception:
+        return None
+
+
+def _fmt_dt(v: datetime, tz) -> str:
+    """A timestamp as 'YYYY-MM-DD HH:MM:SS ZONE' in the Syne timezone, so the
+    date and the zone are copied together (v1.25.01). A naive value
+    (timestamp without time zone, or AT TIME ZONE) is printed as stored."""
+    if v.tzinfo is None:
+        return str(v)
+    local = v.astimezone(tz) if tz is not None else v.astimezone()
+    label = local.strftime("%Z").strip() or local.strftime("UTC%z")
+    return local.strftime("%Y-%m-%d %H:%M:%S") + f" {label}"
+
+
 async def db_query_handler(sql: str) -> str:
     """Execute a read-only SQL query against the Syne database.
 
@@ -204,10 +228,14 @@ async def db_query_handler(sql: str) -> str:
         lines.append(" | ".join(columns))
         lines.append("-+-".join("-" * max(len(c), 5) for c in columns))
 
+        tz = await _syne_tz()
         for row in clean_rows:
             vals = []
             for v in row:
-                s = str(v) if v is not None else "NULL"
+                if isinstance(v, datetime):
+                    s = _fmt_dt(v, tz)
+                else:
+                    s = str(v) if v is not None else "NULL"
                 if len(s) > 120:
                     s = s[:117] + "..."
                 vals.append(s)

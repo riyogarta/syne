@@ -1423,6 +1423,14 @@ class Conversation:
                 time_lines.append(f"SERVER (UTC{server_off}): {server_full} | {server_c['iso']}")
             time_lines.append(f"UTC: {utc_full} | {utc_c['iso']}")
             time_lines.append("Time policy: default=SYNE (no tz label), 'server'=SERVER+' (Server)', 'UTC'=UTC+' UTC', multiple=answer all")
+            # v1.25.01: write a time with its date and zone from the first draft,
+            # so the rule checker can match it against a tool timestamp.
+            _zl = syne_now.strftime('%Z') or syne_tz_name
+            time_lines.append(
+                f"Writing times: every time in a reply carries its date and zone in SYNE time, "
+                f"e.g. {syne_now.strftime('%Y-%m-%d %H:%M')} {_zl}. Convert a UTC time from a tool "
+                f"to SYNE first. To read the clock in shell print the date too: "
+                f"date '+%Y-%m-%d %H:%M:%S %Z'.")
 
             _time_block = '\n'.join(time_lines)
             messages.append(ChatMessage(role='system', content=_time_block,
@@ -1592,14 +1600,17 @@ class Conversation:
         #    This positioning ensures the LLM "sees" memories near the question,
         #    preventing long conversation history from drowning out memory context.
         if memories:
-            from .memory.engine import format_relative_time
+            from .memory.engine import format_relative_time, format_local_time
             # Pick locale from time.locale config (same source as the time context
             # block above). Falls back to 'id' to keep prior behavior intact when
             # config is unreachable.
             try:
-                _mem_locale = (await _load_time_config())['time.locale']
+                _mem_cfg = await _load_time_config()
+                _mem_locale = _mem_cfg['time.locale']
+                _mem_tz = _resolve_tz(_mem_cfg['system.timezone'])[0]
             except Exception:
                 _mem_locale = 'id'
+                _mem_tz = None
             memory_lines = [
                 "# Relevant Memories",
                 "Your stored facts about the owner and their world. Use these to answer questions.",
@@ -1609,7 +1620,9 @@ class Conversation:
             for mem in memories:
                 score = f"(confidence: {mem['similarity']:.0%})"
                 rel = format_relative_time(mem.get("created_at"), locale=_mem_locale)
-                when = f" [{rel}]" if rel else ""
+                abs_t = format_local_time(mem.get("created_at"), _mem_tz)
+                parts = [x for x in (rel, abs_t) if x]
+                when = f" [{', '.join(parts)}]" if parts else ""
                 # Conflict flags injected by memory engine (code-enforced)
                 conflict_status = mem.get("_conflict_status", "")
                 if conflict_status == "conflicted":
