@@ -296,15 +296,15 @@
   <!-- L1 memory -->
   <section id="memory" style="padding-top:36px">
     <div class="wrap">
-      <div class="sec-head"><span class="depth">Layer 01 · <b>How memory works</b></span><h2>Two ways to remember. One clean store.</h2><p class="sub">Memory isn't a chat log stuffed back into the prompt. It's a first-class store you search by meaning and traverse by relationship, backed by PostgreSQL + pgvector, and kept clean by a filter that runs the moment a fact is saved.</p></div>
+      <div class="sec-head"><span class="depth">Layer 01 · <b>How memory works</b></span><h2>Two ways to remember. One clean store.</h2><p class="sub">Memory isn't a chat log stuffed back into the prompt. It's a first-class store you search by meaning and traverse by relationship, backed by PostgreSQL + pgvector, and kept clean because only what you ask for is written and near-duplicates are skipped.</p></div>
       <div class="two">
-        <div class="card"><span class="tag">semantic</span><h3>Vector recall</h3><p>Every memory is embedded and searched by meaning, so "what do you know about my work?" finds the right notes even when you never used those words. HNSW-indexed, millisecond lookup as the store grows.</p></div>
-        <div class="card"><span class="tag">relational</span><h3>Knowledge graph</h3><p>Facts are parsed into entities and relationships you can traverse, so "who is Agha's mother?" resolves a structured answer, not a fuzzy guess. Two systems, one memory.</p></div>
+        <div class="card"><span class="tag">hybrid</span><h3>Meaning + keywords</h3><p>Every memory is embedded and indexed for keywords. Recall fuses both rankings, so "what do you know about my work?" finds the right notes even when you never used those words, and an exact name or verse number still hits.</p></div>
+        <div class="card"><span class="tag">relational</span><h3>Knowledge graph</h3><p>A background worker parses new memories and chats into entities and relationships you can traverse, so "who is Agha's mother?" resolves a structured answer, not a fuzzy guess. Every link keeps its source. Two systems, one memory.</p></div>
       </div>
 
       <div class="flow" aria-label="How memory is written">
         <div class="step"><span class="num">01</span><span>Memory is written <b>only when you ask</b>. Nothing is captured automatically, so only facts you confirmed get in, never the model's own guesses.</span></div>
-        <div class="step"><span class="num">02</span><span>Similarity picks <b>insert · update · skip</b>, so memory never fills with near-duplicates.</span></div>
+        <div class="step"><span class="num">02</span><span>A near-duplicate is <b>skipped</b>, and nothing is <b>overwritten</b>: when two memories disagree, recall trusts the more reliable, newer one. Changing a memory always asks you first.</span></div>
         <div class="step"><span class="num">03</span><span>Saved memories are <b>kept forever</b>: nothing fades or gets evicted. <span class="note">Everything else stays in chat history, searchable.</span></span></div>
       </div>
       <p style="color:var(--muted);font-size:14.5px;margin-top:18px;max-width:62ch;border-left:2px solid var(--gold-line);padding-left:16px;font-family:var(--mono);font-size:12.5px;line-height:1.8">This rule guards <b style="color:var(--text);font-weight:500">what enters your memory</b>, not what Syne says while chatting. It keeps stray guesses out of long-term storage, so your memory stays trustworthy over years. Answers in conversation are still the model's, review them like you would any assistant's.</p>
@@ -356,6 +356,7 @@
         <span class="cap"><b>send</b> — messages · files · voice · reactions</span>
         <span class="cap"><b>subagent</b> — background work · status</span>
         <span class="cap"><b>nodes</b> — remote node status</span>
+        <span class="cap"><b>wa_proxy</b> — chats on your WhatsApp to find something out</span>
         <span class="cap"><b>config · soul · ability</b> — change behaviour by talking</span>
         <span class="cap"><b>auth</b> — OAuth token check</span>
       </div>
@@ -364,7 +365,7 @@
       <p style="color:var(--muted-2);font-family:var(--mono);font-size:12.5px;margin-bottom:16px">opt-in · each ability auto-installs its own dependencies</p>
       <div class="abilities">
         <div class="abil"><span class="name">pdf · office</span><p>Read <em>and create</em> PDF, Word, Excel, PowerPoint. Uploads auto-extract to text, no tool call needed.</p></div>
-        <div class="abil"><span class="name">image_gen</span><p>Generate images from text (Gemini Image, FLUX.2, or GPT Image).</p></div>
+        <div class="abil"><span class="name">image_gen</span><p>Generate images from text with any model you pick in /imagegen (Vertex, OpenAI, Together, Grok, ChatGPT, Gemini).</p></div>
         <div class="abil"><span class="name">image_analysis</span><p>Describe and OCR images, including scanned pages.</p></div>
         <div class="abil"><span class="name">maps</span><p>Places, directions, and geocoding via Google Maps.</p></div>
         <div class="abil"><span class="name">website_screenshot</span><p>Capture a live screenshot of any page.</p></div>
@@ -390,7 +391,7 @@
         <div class="card">
           <span class="tag">shell guard</span>
           <h3>Deterministic parser</h3>
-          <p>Every shell command, from the model, a sub-agent, or an ability, routes through one chokepoint and gets a verdict <b style="color:var(--text);font-weight:500">before any process is spawned</b>. Pure, standalone, and exhaustively testable.</p>
+          <p>Every shell command, from the model or a sub-agent, including one bound for a remote node, routes through one chokepoint and gets a verdict <b style="color:var(--text);font-weight:500">before any process is spawned</b>. Pure, standalone, and exhaustively testable.</p>
         </div>
       </div>
 
@@ -416,7 +417,7 @@
       <div class="sec-head"><span class="depth">Layer 04 · <b>Models &amp; reach</b></span><h2>Any model. Anywhere. In parallel.</h2></div>
       <div class="split">
         <div>
-          <p style="color:var(--muted);font-size:15.5px;margin-bottom:6px">Many providers, switchable mid-conversation with no redeploy. Memory embedding runs locally on Ollama; the chat model uses your own API key or a ChatGPT sign-in.</p>
+          <p style="color:var(--muted);font-size:15.5px;margin-bottom:6px">Many providers, switchable mid-conversation with no redeploy. Memory embedding runs locally on Ollama; the chat model uses your own API key or a ChatGPT, Claude or Grok sign-in.</p>
           <div class="models">
             <span class="model on">Gemini</span><span class="model">Claude</span><span class="model">ChatGPT</span><span class="model">OpenAI</span><span class="model">Together AI</span><span class="model">Vertex</span><span class="model">Groq</span><span class="model">xAI</span><span class="model">Ollama · local</span>
           </div>
@@ -425,26 +426,26 @@
           <p style="color:var(--muted);font-size:15.5px">Reach it however you like, all sharing one memory:</p>
           <div class="caps" style="flex-direction:column;align-items:stretch;margin-top:12px">
             <span class="cap"><b>Telegram</b> — chat from anywhere, and the control panel</span>
-            <span class="cap"><b>WhatsApp</b> — answers when called by name · opt-in</span>
+            <span class="cap"><b>WhatsApp</b> — answers when called by name · one or more numbers per person · opt-in</span>
             <span class="cap"><b>Discord</b> — DMs and mentions, owner-approved · opt-in</span>
-            <span class="cap"><b>CLI</b> — terminal chat, resumes per-directory</span>
+            <span class="cap"><b>CLI</b> — terminal chat, resumes per-directory · on a node, files and abilities stay in your folder</span>
             <span class="cap"><b>Nodes</b> — pair a laptop over WebSocket, one shared mind</span>
             <span class="cap"><b>Sub-agents</b> — spawn background workers for parallel tasks</span>
           </div>
         </div>
       </div>
-      <p class="caveat" style="margin-top:26px">Remote nodes connect with a token from Telegram (shown again any time, one token for several machines), auto-reconnect with backoff, and resume when your laptop wakes from sleep. Sub-agents run in isolated sessions with shared memory, but cannot spawn other sub-agents or touch config and management tools.</p>
+      <p class="caveat" style="margin-top:26px">Remote nodes connect with a token from Telegram (shown again any time, one token for several machines), and auto-reconnect with backoff. Sub-agents run in isolated sessions with shared memory, but cannot spawn other sub-agents or touch config and management tools.</p>
     </div>
   </section>
 
   <!-- L5 permissions -->
   <section id="trust" style="padding-top:36px">
     <div class="wrap">
-      <div class="sec-head"><span class="depth">Layer 05 · <b>Who can do what</b></span><h2>chmod, for your memory.</h2><p class="sub">Every tool and ability declares a 3-digit octal permission, one digit each for <b>owner</b>, <b>family</b> and <b>public</b>, read exactly like Linux. The bits say what a call may do to your memory and database. The first person to message Syne becomes the owner.</p></div>
+      <div class="sec-head"><span class="depth">Layer 05 · <b>Who can do what</b></span><h2>chmod, for your memory.</h2><p class="sub">Every tool and ability declares a 3-digit octal permission, one digit each for <b>owner</b>, <b>family</b> and <b>public</b>, read exactly like Linux. The bits say what a call may do to your memory and database. The first person to DM Syne on Telegram becomes the owner.</p></div>
       <div class="perm">
         <div class="lvl"><div class="oct">r · 4</div><h4>Read</h4><p>May use the tool and read memory or database data.</p></div>
         <div class="lvl"><div class="oct">w · 2</div><h4>Write</h4><p>May store, change or delete memory or database data.</p></div>
-        <div class="lvl"><div class="oct">x · 1</div><h4>Execute</h4><p>Shell, Python, processes the model drives. Always asks first through the consent gate.</p></div>
+        <div class="lvl"><div class="oct">x · 1</div><h4>Execute</h4><p>Shell, Python, processes the model drives. Goes through the consent gate.</p></div>
         <div class="lvl"><div class="oct">0</div><h4>None</h4><p>No access at all to that tool.</p></div>
       </div>
       <div class="ref" style="margin-top:28px">
@@ -472,12 +473,12 @@
   <!-- L6 install -->
   <section id="install" style="padding-top:36px;padding-bottom:44px">
     <div class="wrap">
-      <div class="sec-head"><span class="depth">Layer 06 · <b>Install &amp; operate</b></span><h2>One command to install. Run the rest from chat.</h2><p class="sub">Runs on a 2 GB Linux box (Ubuntu 24.04+ or Debian 12+), or on Windows through WSL2. The installer pulls its own dependencies: it detects your CPU and RAM to pick the right local models, sets up PostgreSQL via Docker, installs Ollama, wires your Telegram bot, and registers the service.</p></div>
+      <div class="sec-head"><span class="depth">Layer 06 · <b>Install &amp; operate</b></span><h2>One command to install. Run the rest from chat.</h2><p class="sub">Runs on a 2-core, 2 GB Linux box (Ubuntu 24.04+ or Debian 12+), or on Windows through WSL2. The installer pulls its own dependencies: it detects your CPU and RAM to pick the right local embedding model, sets up PostgreSQL via Docker, installs Ollama, wires your Telegram bot, and registers the service.</p></div>
       <div class="term">
         <div class="term-bar"><i></i><i></i><i></i><span>your-server ~ zsh</span></div>
         <div class="term-body"><span class="c">$ curl -fsSL https://syne.codes/install.sh | bash</span>
 <span class="o">→ choose chat provider</span>
-<span class="o">→ auto-detect hardware, recommend models</span>
+<span class="o">→ auto-detect hardware, recommend embedding model</span>
 <span class="o">→ git + Python 3.11+ + Docker + PostgreSQL + pgvector</span>
 <span class="o">→ Ollama + embedding · Telegram bot · systemd</span>
 <span class="ok">✓ Syne is running. Say hi on Telegram.</span></div>
@@ -497,6 +498,7 @@
           <h4>From Telegram · control</h4>
           <div class="cmd"><code>/telemembers</code><span>Telegram users</span></div>
           <div class="cmd"><code>/wamembers · /dcmembers</code><span>WA &amp; Discord</span></div>
+          <div class="cmd"><code>/wapair</code><span>your WhatsApp numbers</span></div>
           <div class="cmd"><code>/allowlist · /denylist</code><span>shell policy</span></div>
           <div class="cmd"><code>/consent · /createability</code><span>safety gates</span></div>
           <div class="cmd"><code>/checker · /citation</code><span>answer checks</span></div>
@@ -508,7 +510,7 @@
           <div class="cmd"><code>syne start</code><span>start the agent</span></div>
           <div class="cmd"><code>syne cli</code><span>terminal chat</span></div>
           <div class="cmd"><code>syne status</code><span>status check</span></div>
-          <div class="cmd"><code>syne repair</code><span>diagnose &amp; repair</span></div>
+          <div class="cmd"><code>syne repair [--fix]</code><span>diagnose &amp; repair</span></div>
         </div>
         <div>
           <h4>Memory</h4>
@@ -528,7 +530,7 @@
           <div class="cmd"><code>syne update</code><span>latest release</span></div>
           <div class="cmd"><code>syne updatedev</code><span>force pull + reinstall</span></div>
           <div class="caveat" style="margin-top:22px">
-            <div><b>Runs local where it can:</b> memory embedding runs on Ollama on your own server. The chat model uses your own API key or a ChatGPT sign-in.</div>
+            <div><b>Runs local where it can:</b> memory embedding runs on Ollama on your own server. The chat model uses your own API key or a ChatGPT, Claude or Grok sign-in.</div>
             <div style="margin-top:10px"><b>Note:</b> switching to an embedding model with the same vector dimension is supported: <code>syne memory reembed-memory --force</code> re-embeds every row (resumable, HNSW index refreshed). A model with a different dimension is refused, and Syne never deletes memories to switch models, so choose with long-term capacity in mind.</div>
           </div>
         </div>
