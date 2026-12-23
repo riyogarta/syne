@@ -126,6 +126,15 @@ class WhatsAppHub:
             return self.is_default(ch)
         return n.get("user_id") == owner and bool(n.get("is_primary"))
 
+    @staticmethod
+    def is_online(ch: Any) -> bool:
+        """Is this channel's WhatsApp session up? A number started at boot
+        that never connected (or dropped) stays in _channels but can neither
+        see nor answer anything (v1.25.13: Yuli's number on 23 Dec 2026 took
+        her group turns and nobody answered). Objects without the flag
+        count as up."""
+        return ch is not None and bool(getattr(ch, "_online", True))
+
     def owner_primary(self) -> Optional[WhatsAppChannel]:
         for ch in self._channels.values():
             if self.is_owner_primary(ch):
@@ -156,14 +165,14 @@ class WhatsAppHub:
             return self._channels.get(suffix), raw
         if raw.endswith("@g.us"):
             pn = self._last_speaker.get(raw)
-            if pn and pn in self._channels:
+            if pn and self.is_online(self._channels.get(pn)):
                 return self._channels[pn], raw
             seen = self._group_seen.get(raw, ())
             prim = self.owner_primary()
-            if prim is not None and id(prim) in seen:
+            if self.is_online(prim) and id(prim) in seen:
                 return prim, raw
             for c in self._channels.values():
-                if id(c) in seen:
+                if id(c) in seen and self.is_online(c):
                     return c, raw
             return prim or self.default(), raw
         if self._owner_user_id is None:
@@ -185,6 +194,8 @@ class WhatsAppHub:
           * group, nobody known yet: the owner's primary when it is in the
             group, else whichever number saw the message first;
           * DM: whichever number saw it first (a DM lives on one number).
+        In a group a Syne number that is down (paired, not connected) is
+        skipped by every rule above, the next one picks (v1.25.13).
         """
         sender_ch = self._channels.get(sender_pn) if sender_pn else None
         if is_group:
@@ -192,7 +203,7 @@ class WhatsAppHub:
             seen.add(id(ch))
             if sender_ch is not None:
                 self._last_speaker[chat_jid] = sender_pn
-        if sender_ch is not None:
+        if sender_ch is not None and (not is_group or self.is_online(sender_ch)):
             return sender_ch is ch
         key = f"{chat_jid}|{msg_id}" if msg_id else ""
         holder = self._claims.get(key) if key else None
@@ -215,13 +226,13 @@ class WhatsAppHub:
     def _group_target(self, chat_jid: str, quoted_id: str = "") -> Optional[Any]:
         if quoted_id:
             for c in self._channels.values():
-                if quoted_id in (getattr(c, "_sent_ids", None) or ()):
+                if self.is_online(c) and quoted_id in (getattr(c, "_sent_ids", None) or ()):
                     return c
         pn = self._last_speaker.get(chat_jid)
-        if pn and pn in self._channels:
+        if pn and self.is_online(self._channels.get(pn)):
             return self._channels[pn]
         d = self.default()
-        if d is not None and id(d) in self._group_seen.get(chat_jid, ()):
+        if self.is_online(d) and id(d) in self._group_seen.get(chat_jid, ()):
             return d
         return None
 

@@ -7561,7 +7561,10 @@ Or just send me a message!"""
         hub = get_hub()
         live = set()
         if hub is not None:
-            live = {n["id"] for n in numbers if hub.channel_for_number(n["id"]) is not None}
+            # connected = the session is up, not just started (v1.25.13)
+            live = {n["id"] for n in numbers
+                    if (c := hub.channel_for_number(n["id"])) is not None
+                    and getattr(c, "_online", True)}
         text, rows = wn.wapair_menu(numbers, live)
         markup = InlineKeyboardMarkup(
             [[InlineKeyboardButton(t, callback_data=d) for t, d in row] for row in rows]

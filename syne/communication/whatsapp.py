@@ -375,6 +375,11 @@ class WhatsAppChannel:
         # Our own number, learned on connect. Needed to tell a self-chat from a
         # DM to someone else.
         self._own_pn: str = ""
+        # True while whatsmeow holds a live session: ConnectedEv seen, no
+        # Disconnected/LoggedOut since. The hub hands group turns and the
+        # /wapair menu reads it, so a number that is paired but never came
+        # up does not swallow messages (v1.25.13, Riyo 23 Dec 2026).
+        self._online = False
 
         # Inbound dedup: whatsmeow can redeliver on reconnect, and a
         # double-processed message is a double LLM call and a double reply.
@@ -485,6 +490,7 @@ class WhatsAppChannel:
     async def stop(self) -> None:
         """Disconnect and drop the registry entry."""
         self._running = False
+        self._online = False
         if getattr(self, "_hub", None) is None:
             unregister_channel(CHANNEL_WHATSAPP)
         sweeper, self._wa_proxy_sweeper = getattr(self, "_wa_proxy_sweeper", None), None
@@ -538,6 +544,7 @@ class WhatsAppChannel:
             me = getattr(_client, "me", None)
             self._own_pn = self._own_number(me)
             logger.info("WhatsApp connected (own number: %s)", self._own_pn or "?")
+            self._online = True
             if self._hub is not None:
                 await self._hub.on_channel_up(self, me)
                 return
@@ -569,10 +576,12 @@ class WhatsAppChannel:
         async def on_disconnected(_client: NewAClient, _ev: DisconnectedEv):
             # neonize/whatsmeow reconnects on its own; log and keep the channel
             # registered so a transient drop does not surface as "no WhatsApp".
+            self._online = False
             logger.warning("WhatsApp disconnected (whatsmeow will retry).")
 
         @client.event(LoggedOutEv)
         async def on_logged_out(_client: NewAClient, _ev: LoggedOutEv):
+            self._online = False
             logger.error(
                 "WhatsApp session logged out — the pairing is gone. Re-pair by "
                 "scanning the QR again."

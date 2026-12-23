@@ -138,7 +138,8 @@ async def wa_proxy_handler(
             return f"Error: {from_number} bukan nomor WhatsApp-mu di Syne (lihat /wapair)."
         if num["phone"] == p:
             return "Error: tidak bisa menginvestigasi nomormu sendiri."
-        if hub.channel_for_number(num["id"]) is None:
+        _ch = hub.channel_for_number(num["id"])
+        if _ch is None or not getattr(_ch, "_online", True):
             return f"Error: nomor +{num['phone']} belum tersambung. Cek /wapair."
         existing = await wp.open_task_for(p, num["id"])
         if existing:
