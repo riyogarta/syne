@@ -2371,6 +2371,9 @@ class Conversation:
         # just before this turn opened.
         self._tool_trace = list(getattr(self, "_tool_trace_carry", None) or [])
         self._tool_trace_carry = None
+        # v1.25.10: tool calls of earlier turns end where this turn starts.
+        self._reuse_turn_start = datetime.now(timezone.utc)
+        self._earlier_trace_cache = None
 
         # ═══════════════════════════════════════════════════════════════
         # ABILITY-FIRST PRE-PROCESSING
@@ -3236,6 +3239,13 @@ class Conversation:
         trace_text, trace_stats = _tt.render(getattr(self, "_tool_trace", None),
                                              draft=draft)
         _tt.note_stats(self, trace_stats)
+        earlier_text = ""
+        _earlier = getattr(type(self), "_earlier_trace_text", None)
+        if _earlier is not None:
+            try:
+                earlier_text = await _earlier(self, draft)
+            except Exception as e:
+                logger.debug(f"Rule checker: earlier tool calls not rendered: {e}")
 
         _jsink: list = []
         with _judge_usage(_jsink):
@@ -3250,6 +3260,7 @@ class Conversation:
                 time_context=self._last_time_context,
                 tool_trace=trace_text,
                 available_tools=setup.get("tool_names") or (),
+                earlier_trace=earlier_text,
                 timeout=setup["timeout"],
             )
         self._ts_note_judge("rule_check", attempt, _jsink)
@@ -3270,6 +3281,58 @@ class Conversation:
         except Exception as e:
             logger.debug(f"Rule checker: DATE_VERIFY evidence not logged: {e}")
         return verdict
+
+    async def _earlier_trace_text(self, draft: str) -> str:
+        """Tool calls of earlier turns of this chat that ran within
+        security.source_reuse_minutes, rendered for the rule checker
+        (v1.25.10, Riyo 23 Dec 2026). Read from the DB once per turn.
+        Empty when off, outside a turn, or on any error."""
+        from . import tool_trace as _tt
+        rows = getattr(self, "_earlier_trace_cache", None)
+        if rows is None:
+            rows = []
+            try:
+                from .db.models import get_config as _gc_reuse
+                minutes = _tt.reuse_minutes(await _gc_reuse(
+                    "security.source_reuse_minutes", _tt.REUSE_MINUTES_DEFAULT))
+                end = getattr(self, "_reuse_turn_start", None)
+                if minutes > 0 and end is not None and self.session_id:
+                    start = end - timedelta(minutes=minutes)
+                    async with get_connection() as conn:
+                        tool_rows = await conn.fetch("""
+                            SELECT content, created_at,
+                                   metadata->>'tool_name' AS name,
+                                   metadata->>'tool_call_id' AS call_id
+                            FROM messages
+                            WHERE session_id = $1 AND role = 'tool'
+                              AND created_at >= $2 AND created_at < $3
+                            ORDER BY created_at DESC
+                            LIMIT $4
+                        """, self.session_id, start, end, _tt.EARLIER_MAX_ROWS)
+                        call_rows = await conn.fetch("""
+                            SELECT metadata->'tool_calls' AS calls
+                            FROM messages
+                            WHERE session_id = $1 AND role = 'assistant'
+                              AND created_at >= $2 AND created_at < $3
+                              AND metadata ? 'tool_calls'
+                        """, self.session_id, start, end)
+                    args: dict = {}
+                    for cr in call_rows:
+                        calls = cr["calls"]
+                        if isinstance(calls, str):
+                            calls = json.loads(calls)
+                        for c in calls or []:
+                            if isinstance(c, dict) and c.get("id"):
+                                args[c["id"]] = c.get("args") or {}
+                    rows = _tt.earlier_entries([dict(r) for r in tool_rows], args)
+            except Exception as e:
+                logger.debug(f"Rule checker: earlier tool calls not read: {e}")
+                rows = []
+            self._earlier_trace_cache = rows
+        if not rows:
+            return ""
+        text, _ = _tt.render(rows, draft=draft)
+        return text
 
     async def _memory_guard_setup(self) -> Optional[dict]:
         """Memory-guard settings and judge for this turn, or None when the

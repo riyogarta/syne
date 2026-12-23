@@ -2034,6 +2034,20 @@ async def _m82_guard_checks_facts(conn) -> None:
     )
 
 
+async def _m83_source_reuse_minutes(conn) -> None:
+    """v1.25.10 (Riyo, 23 Dec 2026). Idempotent.
+
+    Seeds security.source_reuse_minutes (720): tool calls of earlier turns of
+    the same chat within this many minutes reach the rule checker.
+    """
+    await conn.execute(
+        "INSERT INTO config (key, value, description) VALUES ($1, $2::jsonb, $3) "
+        "ON CONFLICT (key) DO NOTHING",
+        "security.source_reuse_minutes", "720",
+        'Tool calls from earlier turns of the same chat that ran within this many minutes reach the rule checker as evidence (tool name, URL host or query, status, time; never the result text). A fact or date from such a source counts as verified; a value of any kind (price, rate, score, count, percentage, statistic) still needs a call in the current turn. 0 = off (only this turn counts). Clamped 0-10080. Default 720 (12 hours).',
+    )
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2117,6 +2131,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (80, _m80_wa_proxy_per_investigator, "transactional"),
     (81, _m81_remove_evaluator, "transactional"),
     (82, _m82_guard_checks_facts, "transactional"),
+    (83, _m83_source_reuse_minutes, "transactional"),
 ]
 
 

@@ -1669,3 +1669,8 @@ ALTER TABLE wa_proxy_tasks ADD COLUMN IF NOT EXISTS investigator_user_id INTEGER
 ALTER TABLE wa_proxy_tasks ADD COLUMN IF NOT EXISTS number_id INTEGER REFERENCES wa_numbers(id) ON DELETE SET NULL;
 DROP INDEX IF EXISTS idx_wa_proxy_one_open;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_proxy_one_open_number ON wa_proxy_tasks (COALESCE(number_id, 0), phone) WHERE status IN ('active', 'paused');
+
+-- security.source_reuse_minutes (v1.25.10, Riyo 23 Dec 2026)
+INSERT INTO config (key, value, description) VALUES
+    ('security.source_reuse_minutes', '720', 'Tool calls from earlier turns of the same chat that ran within this many minutes reach the rule checker as evidence (tool name, URL host or query, status, time; never the result text). A fact or date from such a source counts as verified; a value of any kind (price, rate, score, count, percentage, statistic) still needs a call in the current turn. 0 = off (only this turn counts). Clamped 0-10080. Default 720 (12 hours).')
+ON CONFLICT (key) DO NOTHING;

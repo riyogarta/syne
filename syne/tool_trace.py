@@ -355,6 +355,9 @@ def _line(no: int, e: dict, hms=frozenset(), hmss=frozenset(),
         days = [d for d in e["dates"] if d in draft_dates][:MAX_TOOL_DATES]
         if days:
             out += " dates: " + " | ".join(days)
+    if e.get("at"):
+        # v1.25.10: when a call of an earlier turn ran.
+        out += f" at: {e['at']}"
     return out
 
 
@@ -410,3 +413,56 @@ def note_stats(conv, stats: dict) -> None:
         }
     except Exception:
         pass
+
+
+# ── Earlier turns (v1.25.10, Riyo 23 Dec 2026) ─────────────────────────
+# A source opened in an earlier turn of the same chat counts as checked for
+# security.source_reuse_minutes (default 720 = 12 hours). The checker gets the
+# same compact line per call (name, status, args, host, times/dates) plus when
+# it ran; the result text itself never reaches it. Values (price, rate, score,
+# count, ...) still need a call this turn: that is told to the checker in
+# rule_checker.EARLIER_TRACE_NOTE.
+REUSE_MINUTES_DEFAULT = 720
+REUSE_MINUTES_MAX = 10080
+EARLIER_MAX_ROWS = 60
+
+
+def reuse_minutes(value) -> int:
+    """security.source_reuse_minutes as an int, clamped 0-REUSE_MINUTES_MAX.
+    Unreadable -> the default. 0 = off."""
+    try:
+        n = int(float(str(value).strip().strip('"')))
+    except Exception:
+        return REUSE_MINUTES_DEFAULT
+    return max(0, min(REUSE_MINUTES_MAX, n))
+
+
+def earlier_entries(tool_rows, call_args=None) -> list:
+    """Trace entries for tool rows of earlier turns, oldest first.
+
+    tool_rows: dicts with name, content, created_at (aware datetime), call_id.
+    call_args: {call_id: args} taken from the assistant rows that made the
+    calls (args may be a dict or a JSON string). Calls that did not run
+    (error, held, skipped) are left out: they verified nothing."""
+    call_args = call_args or {}
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    out = []
+    for r in sorted(tool_rows or [], key=lambda r: r.get("created_at") or floor):
+        name = str(r.get("name") or "").strip()
+        if not name:
+            continue
+        args = call_args.get(r.get("call_id")) or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                args = {}
+        e = entry(name, args, r.get("content"))
+        if e["status"] in ("held", "skipped", "error"):
+            continue
+        at = r.get("created_at")
+        if isinstance(at, datetime):
+            s = _local(at)
+            e["at"] = s[:16] + s[19:]
+        out.append(e)
+    return out

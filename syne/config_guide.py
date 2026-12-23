@@ -407,10 +407,12 @@ bound to the specific action (op+target+content) and reusable within the TTL.
 | `security.rule_checker_timeout` | `120` | integer (seconds, 5-120) |
 | `security.rewrite_budget` | `10` | integer (0-20) |
 | `security.keep_rejected_drafts` | `false` | boolean |
+| `security.source_reuse_minutes` | `720` | integer (minutes, 0-10080) |
 
 Every final reply is judged against the hard rules before it is sent; a violation triggers a rewrite.
 - `rewrite_budget` — rewrites per reply, shared by the rule checker and the memory guard. Every rewrite goes back to the rule checker, then the guard. When it runs out the last draft is sent with a warning tag. Usage per reply: `messages.metadata->'turn_stats'->'rewrites'` (budget, used, triggers, outcome).
 - `keep_rejected_drafts` — when true, every rejected draft is kept in `messages.metadata->'turn_stats'->'rewrites'->'rejected'` of the sent reply (round, phase, what, note = the correction, draft), to judge later whether the writer broke a rule or the judge was too strict. Off by default; the owner switches it with `/drafts`.
+- `source_reuse_minutes` — tool calls from earlier turns of the same chat within this many minutes are shown to the rule checker (name, URL host or query, status, time; never the result text). A fact or date from such a source counts as verified without opening it again; a value of any kind (price, rate, score, count, percentage, statistic) still needs a call in the current turn. 0 = off. Default 720 (12 hours).
 - `rule_checker_driver` — always `"provider"`: a model from `/models` (below). The Ollama evaluator option was removed in 1.24.93.
 - `rule_checker_model` — used with `"provider"`. Empty = the default model (`provider.active_model`), never a per-chat override. Any key from `/models`; an Ollama entry is called directly on its `base_url`. A key that is missing or cannot be built is not replaced: the check fails open and the reply carries the "Rule checker unavailable" warning.
 - Owner picks Off / Default / any `/models` entry via `/checker`; `/checker timeout <sec>` sets the timeout.
