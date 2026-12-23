@@ -1369,6 +1369,17 @@ class WhatsAppChannel:
                 return True
         return False
 
+    async def _is_syne_reply(self, msg_id: str, text: str) -> bool:
+        """A message sent by a Syne number: its id is in some number's sent
+        set, or its first line is the reply marker (v1.25.17)."""
+        if msg_id in (getattr(self, "_sent_ids", None) or ()):
+            return True
+        hub = getattr(self, "_hub", None)
+        if hub is not None and hub.is_own_send(msg_id):
+            return True
+        marker = await self._reply_marker()
+        return bool(marker) and self._starts_with_marker(text, marker)
+
     @staticmethod
     def _starts_with_marker(text: str, marker: str) -> bool:
         """First line is exactly the marker, then a blank line or the end."""
@@ -1513,6 +1524,14 @@ class WhatsAppChannel:
 
         if not edited_of and self._is_duplicate(msg_id):
             logger.debug("Dropping duplicate WhatsApp message %s", msg_id)
+            return
+
+        # v1.25.17: a Molt reply (sent by any Syne number, or starting with
+        # the reply marker line) is never input, so a reply that names Molt
+        # cannot trigger the next turn (loop in Soeriodinotos Fam, 23 Dec
+        # 2026 15:14-15:18 WIB).
+        if is_group and await self._is_syne_reply(msg_id, text or caption):
+            logger.info("[whatsapp] drop: Molt's own reply in %s (%s)", chat_jid, msg_id)
             return
 
         logger.info(

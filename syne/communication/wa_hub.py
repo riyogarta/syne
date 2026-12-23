@@ -251,10 +251,22 @@ class WhatsAppHub:
     # the backup and answers when the sender's number has not handled it
     # within handoff_wait_s.
 
+    def is_own_send(self, msg_id: str) -> bool:
+        """Did any Syne number send this message? (v1.25.17)"""
+        if not msg_id:
+            return False
+        return any(msg_id in (getattr(c, "_sent_ids", None) or ())
+                   for c in self._channels.values())
+
     def handoff(self, ch: Any, chat_jid: str, msg_id: str, sender_pn: str) -> bool:
         """Is ch the backup for this group message of another Syne number?"""
         sender_ch = self._channels.get(sender_pn) if sender_pn else None
         if not msg_id or sender_ch is None or sender_ch is ch or not self.is_online(sender_ch):
+            return False
+        # v1.25.17: a Molt reply sent by that number is never a message to
+        # answer; backing it up made Syne answer itself in a loop
+        # (Soeriodinotos Fam, 23 Dec 2026 15:14-15:18 WIB).
+        if self.is_own_send(msg_id):
             return False
         key = f"{chat_jid}|{msg_id}"
         if key in self._handled:
