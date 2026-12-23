@@ -81,7 +81,7 @@ def test_attachment_metadata_image_and_document(tmp_path):
     assert open(doc["path"], "rb").read() == b"%PDF-1.4"
     assert notes[0].startswith("[Attachment: ss.png (image/png, 1 KB), pasted from the clipboard, saved at: ")
     assert "on the user's machine at /home/riyo/lap.pdf" in notes[1]
-    assert notes[2] == "[Attachment skipped: b.pdf, one document per message]"
+    assert notes[2].startswith("[Attachment: b.pdf (application/pdf, 1 KB), on the user's machine at /x/b.pdf")
     assert notes[3] == "[Attachment missing: lost.png did not arrive]"
     assert node._uploads == {}
 
@@ -98,7 +98,7 @@ def test_attachment_metadata_several_images(tmp_path):
 
 def test_chat_passes_metadata_and_notes():
     src = inspect.getsource(Gateway._handle_chat)
-    assert 'self._attachment_metadata(node, msg.get("attachments") or [])' in src
+    assert 'self._attachment_metadata(node, msg.get("attachments") or [],' in src
     assert "extra_metadata=extra_meta" in src
     from syne.gateway import conversation_remote as cr
     assert "**(extra_metadata or {})" in inspect.getsource(cr.handle_remote_message)
@@ -195,9 +195,9 @@ def test_file_attachments_images_and_documents(tmp_path, monkeypatch):
     assert blocks == ""
     kinds = [(f["name"], f["kind"]) for f in files]
     assert kinds == [("pasted-image-1.png", "image"), ("ss.png", "image"), ("lap.pdf", "document"),
-                     ("my shot.png", "image")]
+                     ("b.docx", "document"), ("my shot.png", "image")]
     assert files[2]["path"] == str(tmp_path / "lap.pdf") and files[2]["mime"] == "application/pdf"
-    assert "@b.docx: not sent, one document per message" in notes
+    assert len(files) == 5   # v1.25.16: no one-document limit
 
 
 def test_file_attachments_old_server_and_too_large(tmp_path):
@@ -249,6 +249,6 @@ def test_history_hides_server_notes():
 
 def test_send_uses_files_and_resets_images():
     src = inspect.getsource(C.run_cli)
-    assert "_file_attachments(user_input, cwd, node_client.max_file_size)" in src
+    assert "_file_attachments(user_input, cwd, node_client.max_file_size," in src
     assert "_pasted_images.clear()" in src
     assert "attachments=files" in src

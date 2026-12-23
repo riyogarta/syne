@@ -190,7 +190,8 @@ class NodeClient:
         except (TypeError, ValueError):
             return 0
 
-    async def send_message(self, text: str, cwd: str = "", attachments: Optional[list] = None) -> str:
+    async def send_message(self, text: str, cwd: str = "", attachments: Optional[list] = None,
+                           server: bool = False) -> str:
         """Send a chat message and wait for the complete response.
 
         Args:
@@ -219,6 +220,8 @@ class NodeClient:
 
         self._cwd = cwd or os.getcwd()
         payload = {"type": "message", "text": text, "cwd": self._cwd}
+        if server:
+            payload["mode"] = "server"   # /server (v1.25.16)
         if refs:
             payload["attachments"] = refs
         await self._ws.send(json.dumps(payload))

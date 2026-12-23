@@ -46,6 +46,7 @@ class ChatMsg:
     text: str
     cwd: str = ""
     attachments: list = field(default_factory=list)
+    mode: str = ""  # "server": tools/abilities run on the server, files uploaded (v1.25.16)
     type: str = field(default="message", init=False)
 
 
@@ -139,6 +140,7 @@ class MetaMsg:
     version: str = ""  # server's Syne version (v1.24.42; shown in the CLI header)
     max_file_size: int = 0  # >0: the server takes file attachments up to this size (v1.24.49)
     abilities_on_node: bool = False  # abilities run on the node: documents stay there (v1.24.69)
+    server_mode: bool = False  # this node may use /server: owner only (v1.25.16)
     type: str = field(default="meta", init=False)
 
 

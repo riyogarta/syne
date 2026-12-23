@@ -55,7 +55,7 @@ def test_cd_handler_switches_session():
                  "_history.clear()", "node_client.fetch_history(cwd=cwd)", "_render_history("):
         assert part in block, part
     # chat messages use the same cwd variable, so they go to the new folder's session
-    assert "await node_client.send_message(outgoing, cwd=cwd, attachments=files)" in src
+    assert "await node_client.send_message(outgoing, cwd=cwd, attachments=files, server=_server_mode)" in src
 
 
 def test_header_shows_folder(monkeypatch):

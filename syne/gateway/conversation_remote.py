@@ -109,6 +109,7 @@ async def handle_remote_message(
     message: str,
     cwd: str,
     extra_metadata: Optional[dict] = None,
+    server_mode: bool = False,
 ) -> str:
     """Handle a chat message from a remote node.
 
@@ -150,7 +151,19 @@ async def handle_remote_message(
     # Set up the node tool interceptor on the conversation manager.
     # This tells _execute_single_tool to route NODE_TOOLS to the node.
     # We store it on the manager keyed by chat_id so concurrent nodes don't clash.
-    agent.conversations._node_connections[chat_id] = node
+    # /server (v1.25.16): no node is registered, so every tool and ability
+    # runs on the server, as from Telegram. A consent held in the other
+    # mode is dropped, so a "ya" never runs it in the wrong place.
+    _conv0 = agent.conversations._active.get(f"node:{chat_id}")
+    if _conv0 is not None and bool(getattr(_conv0, "_node_server_mode", False)) != server_mode:
+        try:
+            _conv0._clear_pending_consent()
+        except Exception:
+            pass
+    if not server_mode:
+        agent.conversations._node_connections[chat_id] = node
+    else:
+        agent.conversations._node_connections.pop(chat_id, None)
 
     # --- Wire streaming callbacks so LLM output reaches the node in real time ---
     loop = asyncio.get_running_loop()
@@ -201,13 +214,15 @@ async def handle_remote_message(
         # node, which saves them in its folder (v1.24.68).
         text, media = extract_all_media(response or "")
         conv = agent.conversations._active.get(f"node:{chat_id}")
+        if conv is not None:
+            conv._node_server_mode = server_mode
         if text and getattr(conv, "_last_reply_revised", False):
             await node.send(ResponseChunkMsg(
                 text=f"\n\n[Revised reply (after checks)]\n{text}"))
         for path in media:
             sent = await send_file_to_node(node, path, getattr(agent, "workspace", ""))
             # v1.24.69: the user's copy is on the node; none stays here
-            if sent and getattr(node, "can_run_abilities", False):
+            if sent and getattr(node, "can_run_abilities", False) and not server_mode:
                 try:
                     os.remove(path)
                 except OSError as e:

@@ -346,19 +346,19 @@ def _draw_prompt(buf="", cursor_col=0, status_left="", status_right="", buf_line
 
         for i, line in enumerate(visible):
             row = new_input_start + i
-            prefix = "> " if i == 0 and (not buf_lines or len(buf_lines) <= max_vis or start == 0) else "  "
+            prefix = _prompt() if i == 0 and (not buf_lines or len(buf_lines) <= max_vis or start == 0) else _pad()
             if i > 0 or (buf_lines and len(buf_lines) > max_vis and start > 0):
-                prefix = "  "  # continuation
+                prefix = _pad()  # continuation
             if i == 0 and start == 0:
-                prefix = "> "
+                prefix = _prompt()
             _write(f"\033[{row};1H\033[2K{prefix}{line}")
 
         # Position cursor on the right line and column
         cursor_row = new_input_start + vis_cursor_line
-        _write(f"\033[{cursor_row};{cursor_col + 3}H")
+        _write(f"\033[{cursor_row};{cursor_col + _pw() + 1}H")
     else:
-        _write(f"\033[{new_input_start};1H\033[2K> {buf}")
-        _write(f"\033[{new_input_start};{cursor_col + 3}H")
+        _write(f"\033[{new_input_start};1H\033[2K{_prompt()}{buf}")
+        _write(f"\033[{new_input_start};{cursor_col + _pw() + 1}H")
 
     _write("\0338")  # restore cursor
 
@@ -366,7 +366,7 @@ def _draw_prompt(buf="", cursor_col=0, status_left="", status_right="", buf_line
 def _move_to_input(buf="", cursor_col=0):
     """Move cursor to the input line for typing."""
     _note_output_row()
-    _write(f"\033[{_input_row};{cursor_col + 3}H")
+    _write(f"\033[{_input_row};{cursor_col + _pw() + 1}H")
 
 
 def _scroll_print(text: str):
@@ -699,9 +699,27 @@ _SLASH_COMMANDS = [
 ]
 # syne node cli (v1.24.38): only these work there. run_cli swaps the list
 # in place so Tab completion offers what the mode really has.
-_REMOTE_SLASH_COMMANDS = ["/help", "/new", "/cd", "/copy", "/update", "/token", "/cost", "/exit"]
+_REMOTE_SLASH_COMMANDS = ["/help", "/new", "/cd", "/copy", "/update", "/token", "/server", "/cost", "/exit"]
 # Set by run_cli in node mode: "!" and "@" work there (v1.24.49).
 _remote_cli = False
+# /server (v1.25.16): tools, abilities and @files go to the server until
+# /exit, like ssh. The prompt shows [server] the whole time.
+_server_mode = False
+_SERVER_MARK = "[server]"
+
+
+def _prompt() -> str:
+    """The prompt mark: "> ", or "[server] > " in server mode."""
+    return f"\033[1;33m{_SERVER_MARK}\033[0m > " if _server_mode else "> "
+
+
+def _pw() -> int:
+    """Visible width of the prompt mark."""
+    return len(_SERVER_MARK) + 3 if _server_mode else 2
+
+
+def _pad() -> str:
+    return " " * _pw()
 
 # One-line descriptions, shown above the prompt while a /command is typed.
 _COMMAND_HINTS = {
@@ -715,11 +733,12 @@ _COMMAND_HINTS = {
     "/cd": "Move to another folder and its conversation (/cd ~/project)",
     "/copy": "Copy the last answer (/copy 2 = its second code block)",
     "!": "Run a command here; Syne sees the output with your next message",
-    "@": "Attach a file, image, PDF/Office file or folder: type part of its name",
+    "@": "Attach one file: type part of its name (a folder leads to its files)",
     "/update": "Update Syne on this machine",
     "/token": "Replace this machine's node token and address",
     "/cost": "Show token usage of this session",
-    "/exit": "Exit the CLI",
+    "/server": "Work on the server: tools, abilities and @files go there (/exit comes back)",
+    "/exit": "Exit the CLI (in server mode: back to this machine)",
 }
 
 
@@ -1160,7 +1179,7 @@ def _uris_to_mentions(text: str) -> str:
         line = line.strip()
         if line.startswith("file://"):
             path = unquote(urlparse(line).path)
-            if os.path.exists(path):
+            if os.path.isfile(path):
                 paths.append(path)
     return " ".join(_mention_for(p) for p in paths)
 
@@ -1354,7 +1373,7 @@ def _redraw_input(buf: str, cursor: int):
 
     h = _term_rows
     w = _term_cols
-    wrap_width = max(1, w - 2)  # 2 for "> " prefix
+    wrap_width = max(1, w - _pw())  # width of the prompt mark
 
     visual, logical = _layout_visual_lines(buf, wrap_width)
     vis_cursor, vis_col = _find_visual_cursor(visual, logical, cursor)
@@ -1461,14 +1480,14 @@ def _redraw_input(buf: str, cursor: int):
         row = new_input_start + i
         # First visual line of first logical line gets "> ", rest get "  "
         if li == 0 and col_start == 0 and (start == 0 or i == 0 and start == 0):
-            prefix = "> "
+            prefix = _prompt()
         else:
-            prefix = "  "
+            prefix = _pad()
         # Only show "> " for the very first visual line
         if start + i == 0:
-            prefix = "> "
+            prefix = _prompt()
         else:
-            prefix = "  "
+            prefix = _pad()
         _write(f"\033[{row};1H\033[2K{prefix}{text}")
 
     # Clear leftover rows from previous taller editor
@@ -1480,7 +1499,7 @@ def _redraw_input(buf: str, cursor: int):
     _prev_editor_height = editor_lines
 
     cursor_row = new_input_start + vis_cursor_row
-    _write(f"\033[{cursor_row};{vis_col + 3}H")
+    _write(f"\033[{cursor_row};{vis_col + _pw() + 1}H")
 
 
 def _reset_editor_to_single():
@@ -1639,7 +1658,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
 
             elif key == "home":
                 # Go to start of current visual line
-                wrap_w = max(1, _term_cols - 2)
+                wrap_w = max(1, _term_cols - _pw())
                 vis, logic = _layout_visual_lines(buf, wrap_w)
                 vi, vc = _find_visual_cursor(vis, logic, cursor)
                 _text, _li, _cs = vis[vi]
@@ -1650,7 +1669,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
 
             elif key == "end":
                 # Go to end of current visual line
-                wrap_w = max(1, _term_cols - 2)
+                wrap_w = max(1, _term_cols - _pw())
                 vis, logic = _layout_visual_lines(buf, wrap_w)
                 vi, vc = _find_visual_cursor(vis, logic, cursor)
                 _text, _li, _cs = vis[vi]
@@ -1692,7 +1711,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
 
             elif key == "up":
                 # Navigate visual lines (including wrapped), history at top
-                wrap_w = max(1, _term_cols - 2)
+                wrap_w = max(1, _term_cols - _pw())
                 vis, logic = _layout_visual_lines(buf, wrap_w)
                 vi, vc = _find_visual_cursor(vis, logic, cursor)
                 if vi > 0:
@@ -1719,7 +1738,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
 
             elif key == "down":
                 # Navigate visual lines (including wrapped), history at bottom
-                wrap_w = max(1, _term_cols - 2)
+                wrap_w = max(1, _term_cols - _pw())
                 vis, logic = _layout_visual_lines(buf, wrap_w)
                 vi, vc = _find_visual_cursor(vis, logic, cursor)
                 if vi < len(vis) - 1:
@@ -1853,7 +1872,7 @@ _TERM_BLOCK_RE = re.compile(r'<syne-terminal command="[^"\n]*" exit="-?\d+">\n.*
 _FILE_BLOCK_RE = re.compile(r'\n\n<syne-file path="[^"\n]*">\n.*?\n</syne-file>', re.S)
 _MENTION_RE = re.compile(r'(?<![\w@/])@(?:"([^"\n]+)"|(\S+))')
 _IMAGE_TAG_RE = re.compile(r"\[Image #(\d+)\]")
-_NOTE_LINES_RE = re.compile(r"^(?:\[Attachment(?: missing| skipped)?: [^\n]*\]\n)+\n?")
+_NOTE_LINES_RE = re.compile(r"^(?:\[(?:Attachment(?: missing| skipped)?|Server mode): [^\n]*\]\n)+\n?")
 _IMAGE_SEND_MAX = int(7.5 * 1024 * 1024)   # the API takes 10 MB of base64 per image
 _IMAGE_MAX_PX = 8000                       # and at most 8000 px a side
 _SHELL_CTX_MAX = 10_000        # "!" output given to the model (the end of it)
@@ -1939,20 +1958,37 @@ def _prepare_image(data: bytes, mime: str) -> tuple[bytes, str, str]:
     return b"", "", "could not be made small enough"
 
 
-def _file_attachments(text: str, cwd: str, max_file: int = 0) -> tuple[str, list[str], list[dict]]:
-    """What a message's "@" mentions and [Image #N] tags attach:
-    - text files and folder listings: blocks appended to the text;
-    - images and PDF/Office files (v1.24.49): files sent beside it, when
-      the server takes them (max_file > 0), up to max_file bytes; one
-      document per message.
+_UPLOAD_MAX_FILES = 8   # files one message carries (the server keeps 8)
+
+
+def _location_block(shown: str, path: str) -> str:
+    """Laptop mode (v1.25.16): an @file's location goes, not its content;
+    the model reads it on this machine with file_read / shell."""
+    return (f'\n\n<syne-file path="{_attr(shown)}">\n'
+            f"[on the user's machine at {path}; content not sent, read it with file_read]"
+            "\n</syne-file>")
+
+
+def _file_attachments(text: str, cwd: str, max_file: int = 0,
+                      upload: bool = False) -> tuple[str, list[str], list[dict]]:
+    """What a message's "@" mentions and [Image #N] tags attach (v1.25.16).
+    "@" picks ONE file: a folder only leads to its files and is never
+    attached; several files are mentioned one by one (or dragged here).
+    - laptop mode: images go beside the text (the model sees them), a
+      PDF/Office file goes as a file the caller turns into its location,
+      any other file as its location only;
+    - server mode (upload=True): every file is uploaded as it is.
     Returns (blocks, one note per item for the screen, files)."""
-    blocks, notes, files, seen, total = [], [], [], set(), 0
-    docs = 0
+    import mimetypes
+    blocks, notes, files, seen = [], [], [], set()
+    verb = "uploaded" if upload else "attached"
 
     def _add_file(label, name, data, mime, kind, path):
-        nonlocal docs
         if not max_file:
             notes.append(f"{label}: not sent, the server is too old for files (run syne update there)")
+            return
+        if len(files) >= _UPLOAD_MAX_FILES:
+            notes.append(f"{label}: not sent, at most {_UPLOAD_MAX_FILES} files per message")
             return
         if len(data) > max_file:
             notes.append(f"{label}: too large ({_human_size(len(data))}, at most {_human_size(max_file)})")
@@ -1963,13 +1999,8 @@ def _file_attachments(text: str, cwd: str, max_file: int = 0) -> tuple[str, list
             if not data:
                 notes.append(f"{label}: not sent, {note}")
                 return
-        elif docs:
-            notes.append(f"{label}: not sent, one document per message")
-            return
-        else:
-            docs += 1
         files.append({"name": name, "mime": mime, "kind": kind, "path": path, "data": data})
-        notes.append(f"{label}: attached ({_human_size(len(data))}{', ' + note if note else ''})")
+        notes.append(f"{label}: {verb} ({_human_size(len(data))}{', ' + note if note else ''})")
 
     for m in _IMAGE_TAG_RE.finditer(text):
         n = int(m.group(1))
@@ -1989,58 +2020,36 @@ def _file_attachments(text: str, cwd: str, max_file: int = 0) -> tuple[str, list
         if path in seen:
             continue
         seen.add(path)
+        if os.path.isdir(path):
+            notes.append(f"@{shown}: folder, not attached (@ takes one file)")
+            continue
+        if not os.path.isfile(path):
+            continue
         ext = os.path.splitext(path)[1].lower()
-        if os.path.isfile(path) and (ext in _IMAGE_MIMES or ext in _DOC_MIMES):
+        if upload or ext in _IMAGE_MIMES or ext in _DOC_MIMES:
             if not max_file:
                 notes.append(f"@{shown}: not sent, the server is too old for files (run syne update there)")
                 continue
             try:
-                if os.path.getsize(path) > max_file:
-                    notes.append(f"@{shown}: too large ({_human_size(os.path.getsize(path))}, "
-                                 f"at most {_human_size(max_file)})")
+                size = os.path.getsize(path)
+                if size > max_file:
+                    notes.append(f"@{shown}: too large ({_human_size(size)}, at most {_human_size(max_file)})")
                     continue
                 with open(path, "rb") as f:
                     data = f.read()
             except OSError as e:
                 notes.append(f"@{shown}: cannot be read ({e.strerror})")
                 continue
-            kind = "image" if ext in _IMAGE_MIMES else "document"
-            mime = _IMAGE_MIMES.get(ext) or _DOC_MIMES[ext]
+            if ext in _IMAGE_MIMES:
+                kind, mime = "image", _IMAGE_MIMES[ext]
+            elif ext in _DOC_MIMES:
+                kind, mime = "document", _DOC_MIMES[ext]
+            else:
+                kind, mime = "file", mimetypes.guess_type(path)[0] or "application/octet-stream"
             _add_file(f"@{shown}", os.path.basename(path), data, mime, kind, path)
             continue
-        if os.path.isdir(path):
-            try:
-                names = sorted(os.listdir(path))
-            except OSError as e:
-                notes.append(f"@{shown}: cannot be read ({e.strerror})")
-                continue
-            body = "\n".join(n + ("/" if os.path.isdir(os.path.join(path, n)) else "")
-                             for n in names[:300])
-            if len(names) > 300:
-                body += f"\n… and {len(names) - 300} more"
-            note = f"@{shown}: folder listing ({len(names)} entries)"
-        else:
-            try:
-                size = os.path.getsize(path)
-                with open(path, "rb") as f:
-                    raw = f.read(_FILE_MAX * 4 + 1)
-            except OSError as e:
-                notes.append(f"@{shown}: cannot be read ({e.strerror})")
-                continue
-            if b"\x00" in raw[:8192]:
-                notes.append(f"@{shown}: binary file, not attached")
-                continue
-            body = raw.decode("utf-8", errors="replace")
-            cut = len(body) > _FILE_MAX
-            if cut:
-                body = body[:_FILE_MAX] + "\n… (rest of the file not attached)"
-            note = f"@{shown}: attached ({_human_size(size)}{', cut' if cut else ''})"
-        if total + len(body) > _FILES_TOTAL_MAX:
-            notes.append(f"@{shown}: not attached, the attachments are too large")
-            continue
-        total += len(body)
-        notes.append(note)
-        blocks.append(f'\n\n<syne-file path="{_attr(shown)}">\n{body}\n</syne-file>')
+        blocks.append(_location_block(shown, path))
+        notes.append(f"@{shown}: location sent, the file stays here")
     return "".join(blocks), notes, files
 
 
@@ -2825,6 +2834,12 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             if user_input.startswith("/"):
                 cmd_word = user_input.split()[0].lower()
                 if cmd_word in ("/exit", "/quit", "/q"):
+                    if remote_mode and _server_mode:
+                        # like leaving ssh (v1.25.16): back to this machine
+                        globals()["_server_mode"] = False
+                        _out(f"  {_DIM}Back on this machine: {_short_path(cwd)}{_RESET}\n\n")
+                        _draw_prompt()
+                        continue
                     break
 
                 if remote_mode and cmd_word in _RECORDED_COMMANDS:
@@ -2842,9 +2857,10 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                                f"  /update  — Update Syne on this machine (syne update)\n"
                                f"  /token   — Replace this machine's node token (and address)\n"
                                f"  /cost    — Show session token usage\n"
-                               f"  /exit    — Exit CLI\n\n"
+                               f"  /server  — Work on the server (tools, abilities, @file uploads)\n"
+                               f"  /exit    — Exit CLI (in server mode: back to this machine)\n\n"
                                f"\n  ! command — Run it on this machine; Syne sees the output with your next message\n"
-                               f"  @path     — Attach a file, image, PDF/Office file or folder (Tab completes)\n"
+                               f"  @file     — Attach one file (Tab completes; a folder only leads to its files)\n"
                                f"  Ctrl+V    — Paste a screenshot from the clipboard as [Image #1]; dragging a file here attaches it\n\n"
                                f"  {_DIM}Shift+Enter or \\+Enter for new line. Paste with Ctrl+Shift+V or Ctrl+V.{_RESET}\n\n")
                         await _record_command(node_client, user_input, cwd)
@@ -2860,6 +2876,20 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         continue
                     elif cmd_word == "/copy":
                         _node_cli_copy(user_input[5:])
+                        _draw_prompt()
+                        continue
+                    elif cmd_word == "/server":
+                        # Server mode (v1.25.16): tools and abilities run on
+                        # the server, @files are uploaded; /exit comes back.
+                        if _server_mode:
+                            _out(f"  {_DIM}Already in server mode; /exit goes back to this machine{_RESET}\n\n")
+                        elif not node_client.server_meta.get("server_mode"):
+                            _out(f"  {_DIM_YELLOW}Server mode is not available here (owner only; "
+                                 f"an older server needs syne update){_RESET}\n\n")
+                        else:
+                            globals()["_server_mode"] = True
+                            _out(f"  {_DIM}Server mode: tools and abilities run on the server, "
+                                 f"@file is uploaded there. /exit comes back to this machine.{_RESET}\n\n")
                         _draw_prompt()
                         continue
                     elif cmd_word == "/cd":
@@ -2950,8 +2980,9 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
                     # "@" mentions attach files; earlier "!" output goes
                     # first (v1.24.49). The screen shows what was attached.
-                    attached, notes, files = _file_attachments(user_input, cwd, node_client.max_file_size)
-                    if node_client.server_meta.get("abilities_on_node"):
+                    attached, notes, files = _file_attachments(user_input, cwd, node_client.max_file_size,
+                                                              upload=_server_mode)
+                    if node_client.server_meta.get("abilities_on_node") and not _server_mode:
                         # v1.24.70: the document stays here, only its location goes
                         attached += _document_paths(files)
                         files = [f for f in files if f.get("kind") != "document"]
@@ -2965,7 +2996,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     outgoing = "".join(_pending_terminal) + user_input + attached
                     _pending_terminal.clear()
                     _pasted_images.clear()   # [Image #N] counts again from 1
-                    await node_client.send_message(outgoing, cwd=cwd, attachments=files)
+                    await node_client.send_message(outgoing, cwd=cwd, attachments=files, server=_server_mode)
                     _stop_spinner()
                     _r_md.flush()
                     _r_md.reset()

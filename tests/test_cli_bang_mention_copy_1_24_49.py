@@ -53,28 +53,24 @@ def test_file_attachments(tmp_path):
     (tmp_path / "app.py").write_text("print('hi')\n")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "m.py").write_text("x = 1\n")
-    (tmp_path / "bin.dat").write_bytes(b"\x00\x01\x02")
-    text = "lihat @app.py, @src dan @bin.dat juga @nope.py serta email a@b.com"
+    text = "lihat @app.py, @src juga @nope.py serta email a@b.com"
     blocks, notes, files = C._file_attachments(text, str(tmp_path))
     assert files == []
-    assert '<syne-file path="app.py">\nprint(\'hi\')\n\n</syne-file>' in blocks
-    assert '<syne-file path="src">\nm.py\n</syne-file>' in blocks
-    assert "bin.dat" not in blocks
-    assert notes == ["@app.py: attached (12 B)", "@src: folder listing (1 entries)",
-                     "@bin.dat: binary file, not attached"]
+    # laptop mode (v1.25.16): the location goes, not the content
+    assert "print('hi')" not in blocks and "m.py" not in blocks
+    assert '<syne-file path="app.py">' in blocks and str(tmp_path / "app.py") in blocks
+    assert notes == ["@app.py: location sent, the file stays here",
+                     "@src: folder, not attached (@ takes one file)"]
     assert C._strip_attachments(text + blocks) == text
 
 
-def test_file_attachment_limits(tmp_path, monkeypatch):
-    monkeypatch.setattr(C, "_FILE_MAX", 10)
-    monkeypatch.setattr(C, "_FILES_TOTAL_MAX", 50)
-    (tmp_path / "big.txt").write_text("y" * 30)
-    (tmp_path / "b2.txt").write_text("z" * 30)
-    (tmp_path / "b3.txt").write_text("w" * 30)
-    blocks, notes, _ = C._file_attachments("@big.txt @b2.txt @b3.txt", str(tmp_path))
-    assert "y" * 10 + "\n… (rest of the file not attached)" in blocks
-    assert notes[0] == "@big.txt: attached (30 B, cut)"
-    assert notes[-1] == "@b3.txt: not attached, the attachments are too large"
+def test_file_attachment_count_limit(tmp_path):
+    for i in range(10):
+        (tmp_path / f"f{i}.txt").write_text("x")
+    text = " ".join(f"@f{i}.txt" for i in range(10))
+    _, notes, files = C._file_attachments(text, str(tmp_path), 1000, upload=True)
+    assert len(files) == C._UPLOAD_MAX_FILES
+    assert notes[-1] == f"@f9.txt: not sent, at most {C._UPLOAD_MAX_FILES} files per message"
 
 
 def test_complete_mention(tmp_path, monkeypatch):

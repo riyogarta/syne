@@ -318,6 +318,15 @@ class Gateway:
                 return conn
         return None
 
+    async def _node_level(self, node: NodeConnection) -> str:
+        """The node's access level, from its own users row (v1.24.21)."""
+        try:
+            from ..db.models import get_user as _get_user
+            row = await _get_user("node", f"node:{node.node_id}")
+            return (row or {}).get("access_level", "public")
+        except Exception:
+            return "public"
+
     async def _send_meta(self, node: NodeConnection) -> None:
         """Send server metadata to a node (for CLI header display)."""
         try:
@@ -344,6 +353,7 @@ class Gateway:
                 version=__import__("syne").__version__,
                 max_file_size=MAX_FILE_BYTES,
                 abilities_on_node=True,
+                server_mode=(await self._node_level(node)) == "owner",
             ))
         except Exception as e:
             logger.warning(f"Failed to send meta to {node.node_id}: {e}")
@@ -498,7 +508,8 @@ class Gateway:
         except Exception as e:
             logger.warning(f"Relay answer to {node.node_id} not sent: {e}")
 
-    def _attachment_metadata(self, node: NodeConnection, attachments: list) -> tuple[dict, list[str]]:
+    def _attachment_metadata(self, node: NodeConnection, attachments: list,
+                             server_mode: bool = False) -> tuple[dict, list[str]]:
         """Files of a node message (v1.24.49) in the form Telegram gives
         them: images as metadata image/images (the model sees them), the
         first PDF/Office file as metadata document (its text is read by the
@@ -522,7 +533,7 @@ class Gateway:
             saved = ""
             # v1.24.69: a node that runs abilities keeps its files; an image
             # only passes through to the model and is not saved here.
-            if uploads_dir and not (kind == "image" and node.can_run_abilities):
+            if uploads_dir and (server_mode or not (kind == "image" and node.can_run_abilities)):
                 try:
                     os.makedirs(uploads_dir, exist_ok=True)
                     safe = name.replace("/", "_").replace("..", "_")
@@ -540,9 +551,7 @@ class Gateway:
             elif kind == "document" and document is None:
                 document = {"path": saved, "filename": name, "mime_type": mime, "size": len(data),
                             "base64": base64.b64encode(data).decode("ascii")}
-            else:
-                notes.append(f"[Attachment skipped: {name}, one document per message]")
-                continue
+            # v1.25.16: further documents and other files get their note only
             # Where the server keeps it (v1.24.67), written as Telegram and
             # WhatsApp write it: tools such as idealis need a path inside
             # workspace/, not the path on the user's machine.
@@ -650,7 +659,16 @@ class Gateway:
             if handled:
                 return
 
-        extra_meta, notes = self._attachment_metadata(node, msg.get("attachments") or [])
+        # /server (v1.25.16): owner only, checked on every message
+        server_mode = msg.get("mode") == "server"
+        if server_mode and await self._node_level(node) != "owner":
+            await node.send(ErrorMsg(message="Server mode is for the owner only.", code="forbidden"))
+            return
+        extra_meta, notes = self._attachment_metadata(node, msg.get("attachments") or [],
+                                                      server_mode=server_mode)
+        if server_mode:
+            notes.insert(0, "[Server mode: the user typed /server; tools and abilities run on the "
+                            "server, not on the user's machine. Uploaded files: see saved at.]")
         if notes:
             text = "\n".join(notes) + "\n\n" + text
         try:
@@ -661,6 +679,7 @@ class Gateway:
                 message=text,
                 cwd=cwd,
                 extra_metadata=extra_meta,
+                server_mode=server_mode,
             )
 
             # Content was already streamed via callbacks; send completion signal

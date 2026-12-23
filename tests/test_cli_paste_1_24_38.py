@@ -41,7 +41,8 @@ def test_bracketed_paste_enabled_while_reading():
 
 def test_node_cli_commands():
     import inspect
-    assert C._REMOTE_SLASH_COMMANDS == ["/help", "/new", "/cd", "/copy", "/update", "/token", "/cost", "/exit"]
+    assert C._REMOTE_SLASH_COMMANDS == ["/help", "/new", "/cd", "/copy", "/update", "/token", "/server",
+                                       "/cost", "/exit"]
     src = inspect.getsource(C.run_cli)
     assert "_SLASH_COMMANDS[:] = _REMOTE_SLASH_COMMANDS" in src
     assert "Unknown command {cmd_word}" in src
@@ -186,7 +187,7 @@ def test_hints_drawn_above_input(monkeypatch):
     C._redraw_input("/", 1)
     text = "".join(out)
     assert "Replace this machine's node token" in text
-    assert C._input_row == 30 and C._sep_row == 21      # 8 hint rows between
+    assert C._input_row == 30 and C._sep_row == 20      # 9 hint rows between (/server, v1.25.16)
     out.clear()
     C._redraw_input("halo", 4)                           # hints gone: the text moves back down
-    assert C._sep_row == 29 and "\033[1;1H\033[8L" in "".join(out)
+    assert C._sep_row == 29 and "\033[1;1H\033[9L" in "".join(out)
