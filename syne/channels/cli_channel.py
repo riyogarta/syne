@@ -2239,6 +2239,68 @@ def _render_history(rows: list, total: int, history: list) -> None:
     _write(f"\n  {_DIM}── end of history ──{_RESET}\n\n")
 
 
+# v1.25.20 (Riyo, 23 Dec 2026): a dropped connection no longer closes the
+# CLI, and an answer the server finished meanwhile is shown afterwards.
+_missed_turn = ""   # the message whose answer a dropped connection cut off
+
+
+def _conn_errors() -> tuple:
+    """Exceptions that mean the server cannot be reached."""
+    errs = (ConnectionError, OSError, asyncio.TimeoutError)
+    try:
+        import websockets
+        errs += (websockets.exceptions.WebSocketException,)
+    except Exception:
+        pass
+    return errs
+
+
+def _missed_answer(rows: list, sent: str) -> tuple:
+    """(found, answer) for the message `sent` in the server history rows:
+    found=False when the message is not there, answer="" when the server
+    has not finished it."""
+    sent = (sent or "").strip()
+    if not sent:
+        return False, ""
+    for i in range(len(rows) - 1, -1, -1):
+        r = rows[i]
+        if r.get("role") == "user" and sent in (r.get("content") or ""):
+            for later in rows[i + 1:]:
+                if later.get("role") == "assistant" and (later.get("content") or "").strip():
+                    return True, later["content"]
+            return True, ""
+    return False, ""
+
+
+async def _show_missed(node_client, cwd: str) -> None:
+    """Show the answer cut off by the dropped connection, once the server
+    has it; asked again with the next message while it is not finished."""
+    global _missed_turn, _last_answer
+    sent = _missed_turn
+    if not sent:
+        return
+    hist = await node_client.fetch_history(cwd=cwd, limit=6)
+    if hist is None:
+        return   # no reply: asked again with the next message
+    found, text = _missed_answer(hist.get("messages") or [], sent)
+    if text:
+        _missed_turn = ""
+        _write(f"  {_DIM}── answer missed while disconnected ──{_RESET}\n")
+        _last_answer = text
+        _mark_answer_block()
+        md = _MarkdownStream()
+        md.feed(text.strip() + "\n")
+        md.flush()
+        md.reset()
+        _write(f"{_RESET}\n  {_DIM}── end of missed answer ──{_RESET}\n\n")
+    elif found:
+        _write(f"  {_DIM_YELLOW}The server is still working on your earlier message; "
+               f"its answer is shown with your next message.{_RESET}\n")
+    else:
+        _missed_turn = ""
+        _write(f"  {_DIM_YELLOW}Your earlier message did not reach the server.{_RESET}\n")
+
+
 def _to_output() -> None:
     """Put the cursor where the conversation goes on: the row noted when
     output last stopped (v1.24.55), else the bottom of the area."""
@@ -3000,9 +3062,13 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     if not node_client._connected.is_set():
                         _stop_spinner()
                         _write(f"  {_DIM_YELLOW}Reconnecting...{_RESET}\n")
+                        if listen_task:
+                            listen_task.cancel()   # the dead socket's loop (v1.25.20)
                         await node_client.connect()
                         listen_task = asyncio.create_task(node_client.listen())
                         _write(f"  {_DIM_GREEN}Reconnected.{_RESET}\n")
+                    if _missed_turn:
+                        await _show_missed(node_client, cwd)
 
                     # "@" mentions attach files; earlier "!" output goes
                     # first (v1.24.49). The screen shows what was attached.
@@ -3031,9 +3097,25 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         _write("\n")
                     if node_client._last_response.strip():
                         globals()["_last_answer"] = node_client._last_response
+                    if not node_client._connected.is_set():
+                        # v1.25.20: the connection dropped during the answer
+                        globals()["_missed_turn"] = user_input
+                        _write(f"\n  {_DIM_YELLOW}Connection lost during the answer. The server goes on; "
+                               f"the rest is shown with your next message.{_RESET}\n\n")
                 except (KeyboardInterrupt, asyncio.CancelledError):
                     _stop_spinner()
                     _write(f"{_RESET}\n  {_DIM_YELLOW}Cancelled{_RESET}\n")
+                except Exception as e:
+                    # v1.25.20: no connection no longer closes the CLI; the
+                    # mode ([server] or not) stays as it was
+                    if not isinstance(e, _conn_errors()):
+                        raise
+                    _stop_spinner()
+                    if listen_task:
+                        listen_task.cancel()
+                    node_client._connected.clear()
+                    _write(f"{_RESET}\n  {_FG_ERROR}Not sent, the server cannot be reached ({e or type(e).__name__}). "
+                           f"Press \u2191 to send it again.{_RESET}\n\n")
 
             else:
                 # ── Local mode message handling ──
