@@ -12,6 +12,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import sys
 import time
 import termios
@@ -247,6 +248,41 @@ def _setup_screen():
     # and the empty rows above went into the scrollback.
     _write("\033[1;1H")
     _out_row = 1
+
+
+
+def _on_resize() -> None:
+    """The terminal window changed size (v1.25.21). xterm, VTE, kitty and
+    alacritty reset the scroll region to the whole screen on a resize, so a
+    long answer then scrolled the separator and the prompt up with it and
+    the busy indicator was drawn over the answer's lines. Measure again, set
+    the region again and draw the prompt area at the new bottom."""
+    global _term_rows, _term_cols, _sr_end, _sep_row, _input_row, _out_row, _prev_editor_height
+    rows, cols = _term_height(), _term_width()
+    if rows < 4:
+        return
+    old_rows = _term_rows
+    _term_rows, _term_cols = rows, cols
+    _sr_end = rows - 2
+    _sep_row = rows - 1
+    _input_row = rows
+    _prev_editor_height = 1
+    if _out_row is not None:
+        _out_row = min(_out_row, _sr_end)
+    # DECSTBM moves the cursor home, so keep it around the call
+    _write(f"\0337\033[1;{_sr_end}r\0338")
+    _write("\0337")
+    _draw_separator()
+    _write(f"\033[{_input_row};1H\033[2K")
+    if _at_prompt:
+        _write(_prompt())
+    _write("\0338")
+    if _at_prompt:
+        # the typed text comes back with the next key
+        _write(f"\033[{_input_row};{_pw() + 1}H")
+    elif rows < old_rows:
+        # the cursor may now be below the area: go on inside it
+        _write(f"\033[{_sr_end};1H\n")
 
 
 def _set_region_bottom(new_end: int) -> None:
@@ -2622,6 +2658,11 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
         # ── Set up screen with scroll region ──
         _setup_screen()
+        # v1.25.21: set the scroll region again when the window is resized
+        try:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGWINCH, _on_resize)
+        except (NotImplementedError, RuntimeError, ValueError, AttributeError):
+            pass
 
         # ── Print header in scroll region ──
         if remote_mode:
