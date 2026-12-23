@@ -251,8 +251,8 @@ EARLIER_TRACE_NOTE = (
     "searched again this turn. Exception: a value of any kind (price, "
     "exchange rate, score, count, amount, percentage, temperature, balance, "
     "statistic, or any other number that measures something) is verified "
-    "only by a call THIS turn. A date is not a value. Status, times: and "
-    "dates: are read as above.\n"
+    "only by a call THIS turn. A date is not a value. Status is read as "
+    "above.\n"
 )
 
 

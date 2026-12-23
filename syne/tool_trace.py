@@ -418,8 +418,8 @@ def note_stats(conv, stats: dict) -> None:
 # ── Earlier turns (v1.25.10, Riyo 23 Dec 2026) ─────────────────────────
 # A source opened in an earlier turn of the same chat counts as checked for
 # security.source_reuse_minutes (default 720 = 12 hours). The checker gets the
-# same compact line per call (name, status, args, host, times/dates) plus when
-# it ran; the result text itself never reaches it. Values (price, rate, score,
+# compact line per call (name, status, args: URL host or query) plus when it
+# ran; nothing read from the result text reaches it (no times, dates, hits). Values (price, rate, score,
 # count, ...) still need a call this turn: that is told to the checker in
 # rule_checker.EARLIER_TRACE_NOTE.
 REUSE_MINUTES_DEFAULT = 720
@@ -460,6 +460,10 @@ def earlier_entries(tool_rows, call_args=None) -> list:
         e = entry(name, args, r.get("content"))
         if e["status"] in ("held", "skipped", "error"):
             continue
+        # Decision #63346 (Riyo, 23 Dec 2026): only name, URL/query, status
+        # and when it ran. Nothing read from the result text goes along.
+        e["sources"] = [] if name != "fetch_url" else e["sources"]
+        e["times"], e["dates"] = [], []
         at = r.get("created_at")
         if isinstance(at, datetime):
             s = _local(at)

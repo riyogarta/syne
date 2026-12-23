@@ -36,9 +36,14 @@ def test_result_text_never_rendered():
     assert "Kanda" not in text and "Sita" not in text
 
 
-def test_date_from_earlier_page_reaches_checker():
-    text, _ = TT.render(TT.earlier_entries(_rows()[:1], {}), draft="terbit 4 Desember 2026")
-    assert "dates: 2026-12-04" in text
+def test_nothing_read_from_result_goes_along():
+    rows = _rows()[:1] + [{"name": "web_search", "created_at": AT, "call_id": "c3",
+                           "content": "1. **A**\n   https://a.com/x\n04 Dec 2026, 12:40"}]
+    text, _ = TT.render(TT.earlier_entries(rows, {"c3": {"query": "sita"}}),
+                        draft="4 Desember 2026 12:40")
+    assert "dates:" not in text and "times:" not in text
+    assert "sources:" not in text.split("web_search")[1]
+    assert 'query="sita"' in text
 
 
 def test_reuse_minutes_clamp():
