@@ -6250,6 +6250,7 @@ Or just send me a message!"""
             name = n["display_name"]
             node_model = n.get("model", "")
             online = node_id in connected_ids
+            access = ((await get_user("node", f"node:{node_id}")) or {}).get("access_level", "public")
             if not n["active"]:
                 status_icon = "⛔"
             else:
@@ -6260,7 +6261,7 @@ Or just send me a message!"""
             else:
                 mlabel = f"{default_label} (default)" if default_label else "default"
             buttons.append([InlineKeyboardButton(
-                f"{status_icon} {name} — {mlabel}",
+                f"{status_icon} {name} · {access.capitalize()} — {mlabel}",
                 callback_data=f"nodes:detail:{node_id}",
             )])
 
