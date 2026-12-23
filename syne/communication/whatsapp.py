@@ -1386,8 +1386,42 @@ class WhatsAppChannel:
             return "\n".join(lines[1:]).lstrip()
         return text
 
-    async def _handle_message(self, ev: MessageEv) -> None:
-        """Process one inbound WhatsApp message."""
+    def _has_payload(self, ev: MessageEv) -> bool:
+        """Does this event carry something to handle (text, media, reaction,
+        edit)? The sender-key carrier of a group message does not."""
+        try:
+            if self._extract_reaction(ev) is not None:
+                return True
+            if self._extract_edit(ev.Message) is not None:
+                return True
+            return any(self._extract_content(ev))
+        except Exception:
+            return True
+
+    async def _backup_after(self, ev: MessageEv, chat_jid: str, msg_id: str) -> None:
+        """v1.25.14: answer a group message for the Syne number that wrote it
+        when that number has not handled it after hub.handoff_wait_s."""
+        hub = getattr(self, "_hub", None)
+        if hub is None:
+            return
+        await asyncio.sleep(hub.handoff_wait_s)
+        if not hub.take_handoff(self, chat_jid, msg_id):
+            return
+        logger.warning(
+            "[whatsapp] %s in %s never reached the sender's own number; answering as backup",
+            msg_id, chat_jid,
+        )
+        try:
+            await self._handle_message(ev, _backup=True)
+        except Exception as e:
+            logger.error(
+                "WhatsApp backup handling of %s failed: %s: %s",
+                msg_id, type(e).__name__, e, exc_info=True,
+            )
+
+    async def _handle_message(self, ev: MessageEv, _backup: bool = False) -> None:
+        """Process one inbound WhatsApp message. _backup: this number answers
+        for a Syne number that never received the message (v1.25.14)."""
         src = ev.Info.MessageSource
         chat_jid = self._jid_str(src.Chat)
         sender_jid = self._jid_str(src.Sender)
@@ -1409,15 +1443,34 @@ class WhatsAppChannel:
         # Several Syne numbers can see the same message (a shared group, or a
         # DM between two of them); the hub lets exactly one handle it.
         hub = getattr(self, "_hub", None)
-        if hub is not None:
+        if hub is not None and not _backup:
             _qid = ""
             if is_group:
                 try:
                     _qid = self._extract_quote(ev)[0] or ""
                 except Exception:
                     _qid = ""
-            if not hub.admit(self, chat_jid, msg_id, alt_pn or self._local(sender_jid),
-                             from_me, is_group, _qid):
+            _spn = alt_pn or self._local(sender_jid)
+            if not hub.admit(self, chat_jid, msg_id, _spn, from_me, is_group, _qid):
+                # v1.25.14 (Riyo 23 Dec 2026): a group message written by
+                # another Syne number belongs to that number, but WhatsApp
+                # does not always deliver it to that number's own linked
+                # device (Yuli's "halo molt" in YBA, 12:15 WIB, reached only
+                # the other numbers and nobody answered). Keep it and answer
+                # it here when that number has not handled it in time.
+                if (is_group and self._has_payload(ev)
+                        and hub.handoff(self, chat_jid, msg_id, _spn)):
+                    logger.info(
+                        "[whatsapp] %s in %s handed to the sender's number %s; backup in %.0fs",
+                        msg_id, chat_jid, _spn, hub.handoff_wait_s,
+                    )
+                    hub._spawn(self._backup_after(ev, chat_jid, msg_id))
+                return
+            if (is_group and self._has_payload(ev)
+                    and not hub.mark_handled(self, chat_jid, msg_id)):
+                logger.info(
+                    "[whatsapp] %s in %s already answered by a backup number", msg_id, chat_jid,
+                )
                 return
 
         # A reaction carries no text, so it must be caught before the

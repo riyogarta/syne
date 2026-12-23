@@ -58,6 +58,9 @@ def split_session_chat(chat_id: str) -> tuple:
 class WhatsAppHub:
     """Runs and routes every WhatsApp number."""
 
+    # v1.25.14: how long a backup number waits for the sender's own number
+    handoff_wait_s = 5.0
+
     def __init__(self, agent: Any, store: Optional[str] = None):
         global _HUB
         _HUB = self
@@ -70,6 +73,9 @@ class WhatsAppHub:
         self._last_speaker: dict = {}
         # group jid -> id() of channels that have seen a message there
         self._group_seen: dict = {}
+        # v1.25.14: "<group>|<msg id>" -> backup channel / channel handling it
+        self._handoffs: OrderedDict = OrderedDict()
+        self._handled: OrderedDict = OrderedDict()
         self._members_lock = asyncio.Lock()
         self._owner_user_id: Optional[int] = None
         self._sweeper: Optional[asyncio.Task] = None
@@ -235,6 +241,51 @@ class WhatsAppHub:
         if self.is_online(d) and id(d) in self._group_seen.get(chat_jid, ()):
             return d
         return None
+
+    # ── Backup for undelivered own messages (v1.25.14) ──────
+    #
+    # admit() gives a group message written by a Syne number to that number.
+    # WhatsApp does not always deliver a message to the sender's own linked
+    # device, and then nobody answered (Yuli's "halo molt" in YBA, 23 Dec
+    # 2026 12:15 WIB). The first other number holding the message becomes
+    # the backup and answers when the sender's number has not handled it
+    # within handoff_wait_s.
+
+    def handoff(self, ch: Any, chat_jid: str, msg_id: str, sender_pn: str) -> bool:
+        """Is ch the backup for this group message of another Syne number?"""
+        sender_ch = self._channels.get(sender_pn) if sender_pn else None
+        if not msg_id or sender_ch is None or sender_ch is ch or not self.is_online(sender_ch):
+            return False
+        key = f"{chat_jid}|{msg_id}"
+        if key in self._handled:
+            return False
+        holder = self._handoffs.setdefault(key, ch)
+        self._trim(self._handoffs)
+        return holder is ch
+
+    def mark_handled(self, ch: Any, chat_jid: str, msg_id: str) -> bool:
+        """ch is handling this group message. False when another number
+        already is (a backup took over): ch drops it."""
+        if not msg_id:
+            return True
+        key = f"{chat_jid}|{msg_id}"
+        holder = self._handled.setdefault(key, ch)
+        self._trim(self._handled)
+        return holder is ch
+
+    def take_handoff(self, ch: Any, chat_jid: str, msg_id: str) -> bool:
+        """After the wait: True when ch is still the backup and no number
+        handled the message; ch then owns it."""
+        key = f"{chat_jid}|{msg_id}"
+        if self._handoffs.get(key) is not ch:
+            return False
+        del self._handoffs[key]
+        return self.mark_handled(ch, chat_jid, msg_id)
+
+    @staticmethod
+    def _trim(d: OrderedDict) -> None:
+        while len(d) > _CLAIMS_MAX:
+            d.popitem(last=False)
 
     # ── Lifecycle ────────────────────────────────────────────
 
