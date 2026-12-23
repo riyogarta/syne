@@ -1533,7 +1533,8 @@ def _blocking_read_line(history: list[str]) -> str | None:
 
     # Draw clean prompt; bracketed paste on while reading (off in finally).
     # The cursor shows only while it is the user's turn to type (v1.24.53).
-    _write(f"\033[{_input_row};1H\033[2K> \033[?2004h\033[?25h")
+    # v1.25.18: the mode's own mark, so [server] shows before anything is typed
+    _write(f"\033[{_input_row};1H\033[2K{_prompt()}\033[?2004h\033[?25h")
 
     try:
         tty.setraw(fd)
@@ -2805,7 +2806,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
             # Clear input line (the cursor comes back to the output, which
             # may not reach the bottom yet: v1.24.55)
-            _write(f"\0337\033[{_input_row};1H\033[2K> \0338")
+            _write(f"\0337\033[{_input_row};1H\033[2K{_prompt()}\0338")
             # Everything that follows (answers, tool boxes, command output)
             # goes to the conversation area, not onto the "> " line the
             # cursor was just left on. The old scroll-region spinner moved
