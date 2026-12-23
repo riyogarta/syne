@@ -721,6 +721,24 @@ def _pw() -> int:
 def _pad() -> str:
     return " " * _pw()
 
+
+# v1.25.19 (Riyo, 23 Dec 2026): in server mode the only command is /exit;
+# the others act on this machine and would blur where the user works.
+_SERVER_COMMANDS = ["/exit"]
+_SERVER_ONLY_EXIT = "In server mode only /exit works. /exit first for other commands."
+
+
+def _commands() -> list:
+    """The /commands of the current mode."""
+    return _SERVER_COMMANDS if _server_mode else _SLASH_COMMANDS
+
+
+def _cmd_hint(cmd: str) -> str:
+    """One-line description of a command (or of "!" / "@") in this mode."""
+    if _server_mode and cmd == "/exit":
+        return "Back to this machine"
+    return _COMMAND_HINTS.get(cmd, "")
+
 # One-line descriptions, shown above the prompt while a /command is typed.
 _COMMAND_HINTS = {
     "/help": "Show all commands and keys",
@@ -952,7 +970,7 @@ def _command_hints(buf: str) -> list[str]:
         return ["@"]
     if not buf.startswith("/") or " " in buf or "\n" in buf:
         return []
-    return [c for c in _SLASH_COMMANDS if c.startswith(buf.lower())]
+    return [c for c in _commands() if c.startswith(buf.lower())]
 
 # ── Token usage ──
 class _SessionUsage:
@@ -1394,10 +1412,10 @@ def _redraw_input(buf: str, cursor: int):
         rows = [(f, "", "dir") for f in folders]
         choices = folders
     elif buf.startswith("/"):
-        rows = [(c, _COMMAND_HINTS.get(c, ""), "cmd") for c in info]
+        rows = [(c, _cmd_hint(c), "cmd") for c in info]
         choices = info if len(info) > 1 else []
     else:
-        rows = [(c, _COMMAND_HINTS.get(c, ""), "info") for c in info]
+        rows = [(c, _cmd_hint(c), "info") for c in info]
         rows += [(pth, "folder" if pth.endswith("/") else "", "path") for pth in paths]
         choices = paths
     # The list scrolls (v1.24.62; before, it was cut at a third of the
@@ -1798,7 +1816,7 @@ def _blocking_read_line(history: list[str]) -> str | None:
                         tty.setraw(fd)
                 # Simple slash command completion
                 elif buf.startswith("/") and "\n" not in buf:
-                    matches = [c for c in _SLASH_COMMANDS if c.startswith(buf)]
+                    matches = [c for c in _commands() if c.startswith(buf)]
                     if matches:
                         # The chosen one of the list (v1.24.50; the first
                         # until an arrow moves it). "/cd" gets its space.
@@ -2842,6 +2860,13 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         _draw_prompt()
                         continue
                     break
+
+                if remote_mode and _server_mode:
+                    # v1.25.19: nothing else runs in server mode, and it is
+                    # not sent to the model either
+                    _out(f"  {_DIM_YELLOW}{_SERVER_ONLY_EXIT}{_RESET}\n\n")
+                    _draw_prompt()
+                    continue
 
                 if remote_mode and cmd_word in _RECORDED_COMMANDS:
                     # Saved in this folder's conversation, so it shows in
