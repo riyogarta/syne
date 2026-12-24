@@ -84,6 +84,7 @@ from typing import Any, Optional
 
 from neonize.aioze.client import NewAClient
 from neonize.events import (
+    ChatPresenceEv,
     ConnectedEv,
     DisconnectedEv,
     LoggedOutEv,
@@ -603,9 +604,43 @@ class WhatsAppChannel:
         async def on_pair_status(_client: NewAClient, ev: PairStatusEv):
             logger.info("WhatsApp pair status: %s", ev)
 
+        @client.event(ChatPresenceEv)
+        async def on_chat_presence(_client: NewAClient, ev: ChatPresenceEv):
+            try:
+                await self._handle_chat_presence(ev)
+            except Exception as e:
+                logger.debug("[whatsapp] chat presence handling failed: %s: %s",
+                             type(e).__name__, e)
+
         @client.qr
         async def on_qr(_client: NewAClient, qr: bytes):
             await self._deliver_qr(qr)
+
+    async def _handle_chat_presence(self, ev: ChatPresenceEv) -> None:
+        """Typing state of the other side in a DM with an open WA proxy
+        task: the proxy holds its answer while they type (Riyo, 24 Dec
+        2026). Every other chat is ignored.
+
+        whatsmeow documents chat presence as sent only to an account marked
+        online, and Syne does not broadcast online. If these events never
+        arrive, the proxy keeps its fixed pause (DEBOUNCE_S).
+        """
+        src = ev.MessageSource
+        if src.IsGroup or src.IsFromMe:
+            return
+        from . import wa_proxy
+        chat_jid = self._jid_str(src.Chat)
+        alt_pn = self._local(src.SenderAlt) if src.HasField("SenderAlt") else ""
+        if not alt_pn:
+            alt_pn = await self._resolve_lid_pn(chat_jid)
+        task = await wa_proxy.find_task(
+            chat_jid, alt_pn, (getattr(self, "number", None) or {}).get("id"))
+        if task is None:
+            return
+        composing = ev.State == ChatPresenceEv.COMPOSING
+        wa_proxy.note_typing(task["id"], composing)
+        logger.info("[wa_proxy] #%s other side %s", task["id"],
+                    "typing" if composing else "stopped typing")
 
     def _own_number(self, me: Any) -> str:
         """Best-effort own phone number from the client's own JID."""

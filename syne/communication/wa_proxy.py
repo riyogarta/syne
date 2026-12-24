@@ -23,6 +23,7 @@ import asyncio
 import logging
 import random
 import re
+import time
 from typing import Any, Optional
 
 from ..db.connection import get_connection
@@ -40,10 +41,19 @@ REPLY_DELAY_MAX_S = 15.0
 REPLY_DELAY_PER_CHAR_S = 0.15
 REPLY_DELAY_CAP_S = 120.0
 SWEEP_EVERY_S = 3600.0
+# Riyo, 24 Dec 2026: while the other side is still typing, hold the answer
+# so several bubbles get one reply. WhatsApp sends "composing" and keeps
+# refreshing it while the person types; a state older than TYPING_STALE_S
+# counts as finished (a lost "paused"). The extra wait is capped.
+TYPING_STALE_S = 20.0
+TYPING_WAIT_MAX_S = 60.0
+TYPING_POLL_S = 1.0
 
 _locks: dict[int, asyncio.Lock] = {}
 _ticks: dict[int, int] = {}
 _bg: set = set()
+_typing: dict[int, float] = {}  # task id -> time of the last "composing"
+_now = time.monotonic
 # Phones with an open task, so an ordinary DM costs no query. None = reload.
 _open_phones: Optional[set] = None
 
@@ -117,6 +127,34 @@ def reply_delay(text: str) -> float:
     wait = random.uniform(REPLY_DELAY_MIN_S, REPLY_DELAY_MAX_S)
     wait += REPLY_DELAY_PER_CHAR_S * len(text or "")
     return min(REPLY_DELAY_CAP_S, wait)
+
+
+def note_typing(task_id: int, composing: bool) -> None:
+    """Record the other side's chat state (whatsapp.py, ChatPresenceEv)."""
+    if composing:
+        _typing[task_id] = _now()
+    else:
+        _typing.pop(task_id, None)
+
+
+def is_typing(task_id: int) -> bool:
+    t = _typing.get(task_id)
+    return t is not None and _now() - t < TYPING_STALE_S
+
+
+async def wait_while_typing(task_id: int, tick: Optional[int] = None) -> bool:
+    """Wait while the other side types, at most TYPING_WAIT_MAX_S.
+
+    False when a newer bubble arrived meanwhile (tick changed): that
+    bubble's own turn answers.
+    """
+    waited = 0.0
+    while is_typing(task_id) and waited < TYPING_WAIT_MAX_S:
+        await asyncio.sleep(TYPING_POLL_S)
+        waited += TYPING_POLL_S
+        if tick is not None and _ticks.get(task_id) != tick:
+            return False
+    return True
 
 
 def parse_decision(text: str) -> dict:
@@ -390,6 +428,9 @@ async def run_turn(channel: Any, task_id: int, humanize: bool = False) -> dict:
         reply = d.get("reply", "")
         if reply and humanize:
             await asyncio.sleep(reply_delay(reply))
+            # Still typing: wait, then the history check below drops this
+            # reply if they sent something.
+            await wait_while_typing(task_id)
             # Stopped or paused meanwhile: send nothing.
             fresh = await get_task(task_id)
             if not fresh or fresh["status"] != "active":
@@ -432,6 +473,7 @@ async def handle_inbound(channel: Any, task: dict, chat_jid: str, text: str,
         return
     tid = task["id"]
     await add_message(tid, "them", body)
+    _typing.pop(tid, None)  # the bubble they were typing has arrived
     logger.info("[wa_proxy] #%s inbound from %s (%s): %s", tid, chat_jid, task["status"], body[:60])
     if task["status"] != "active":
         return
@@ -447,6 +489,8 @@ async def _debounced(channel: Any, tid: int, tick: int) -> None:
         await asyncio.sleep(DEBOUNCE_S)
         if _ticks.get(tid) != tick:
             return  # a newer bubble arrived; that one answers
+        if not await wait_while_typing(tid, tick):
+            return
         await run_turn(channel, tid, humanize=True)
     except asyncio.CancelledError:
         raise
