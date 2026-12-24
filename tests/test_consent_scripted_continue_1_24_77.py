@@ -39,7 +39,8 @@ def test_note_with_sent_reply_tells_model_to_continue():
 
 def test_note_without_sent_reply_unchanged():
     out = consent_approved_result("h1", "done")
-    assert "do not stop after the report" in out
+    assert "Do not report the result" in out
+    assert "Continue at once" in out
     assert "Continue only" not in out
 
 

@@ -280,10 +280,11 @@ HELD_TURN_NOTE = "[Yes/No confirmation buttons were sent to the user. Nothing el
 # request in the same reply (Riyo, 24 Dec 2026: "Sudah diperbarui." and then
 # nothing, while the code work was still to do).
 CONSENT_CONTINUE_NOTE = (
-    "Report the result in one short line, then continue in this same reply "
-    "with whatever is still left of the user's earlier request: call the "
-    "tools for the next steps now, do not stop after the report and do not "
-    "wait to be told."
+    "Do not report the result and do not write a status line such as "
+    "\"updated\" or \"done\". Continue at once with whatever is still left "
+    "of the user's earlier request: call the tools for the next steps now "
+    "and do not wait to be told. Only when nothing at all is left, say the "
+    "outcome in one short line."
 )
 
 # Enforced in code (Riyo, 24 Dec 2026: "Aku nggak mau kalau ini hanya

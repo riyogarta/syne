@@ -28,7 +28,8 @@ def test_not_stalled():
 def test_note_after_yes_says_continue():
     out = consent_approved_result("h", "done")
     assert "Just report the result." not in out
-    assert "do not stop after the report" in out
+    assert "Do not report the result" in out
+    assert "Continue at once" in out
 
 
 def test_wired_into_turn():
