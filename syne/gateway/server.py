@@ -54,6 +54,10 @@ DEFAULT_PORT = 8443
 _HISTORY_MAX_CHARS = 8000
 
 
+# Ids for node chat messages held by reply_wait (nodes send none).
+_NODE_MSG_SEQ = __import__("itertools").count(1)
+
+
 @dataclass
 class NodeConnection:
     """Represents a connected remote node."""
@@ -144,6 +148,9 @@ class Gateway:
         self._server = None
         # node_id → live connections, oldest first (one token, many machines)
         self._conns: dict[str, list[NodeConnection]] = {}
+        # 5 s reply pause shared by every channel (Riyo, 24 Dec 2026)
+        from ..communication.reply_wait import ReplyWait
+        self._reply_wait = ReplyWait()
 
     @property
     def _nodes(self) -> dict[str, NodeConnection]:
@@ -671,6 +678,16 @@ class Gateway:
                             "server, not on the user's machine. Uploaded files: see saved at.]")
         if notes:
             text = "\n".join(notes) + "\n\n" + text
+        # Reply pause (reply_wait): wait 5 s; a newer message starts the
+        # wait again; one answer for all held messages. A turn taken over
+        # by a newer message still closes its request on the node.
+        from ..communication.reply_wait import join_texts
+        _wait_key = (node.node_id, cwd)
+        _held = await self._reply_wait.collect(_wait_key, next(_NODE_MSG_SEQ), text)
+        if _held is None:
+            await node.send(ResponseChunkMsg(text="", done=True))
+            return
+        text = join_texts(_held)
         try:
             from .conversation_remote import handle_remote_message
             await handle_remote_message(
@@ -682,6 +699,7 @@ class Gateway:
                 server_mode=server_mode,
             )
 
+            self._reply_wait.answered(_wait_key, [m for m, _ in _held])
             # Content was already streamed via callbacks; send completion signal
             await node.send(ResponseChunkMsg(text="", done=True))
         except Exception as e:

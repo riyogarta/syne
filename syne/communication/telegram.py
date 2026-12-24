@@ -278,6 +278,9 @@ class TelegramChannel(WebSearchMenuMixin):
         # time per chat, the others wait behind it (/cancel, edited messages)
         self._active_tasks: dict[int, dict[int, asyncio.Task]] = {}
         self._edit_marks = EditMarks()
+        # 5 s reply pause shared by every channel (Riyo, 24 Dec 2026)
+        from .reply_wait import ReplyWait
+        self._reply_wait = ReplyWait()
         # Background xAI device-code polling tasks per user_id (/cancel aborts)
         self._xai_device_tasks: dict[int, asyncio.Task] = {}
         # True while /restore replaces the database (see _restore_gate)
@@ -994,6 +997,17 @@ class TelegramChannel(WebSearchMenuMixin):
         if not text:
             return
 
+        # Reply pause (reply_wait): wait 5 s; a newer message or an edit
+        # cancels the draft and starts the wait again; one answer for all
+        # held messages. A /command runs at once.
+        from .reply_wait import is_command, join_texts
+        _held = None
+        if not is_command(text):
+            _held = await self._reply_wait.collect(chat.id, message_id, text)
+            if _held is None:
+                return  # a newer message or edit answers
+            text = join_texts(_held)
+
         # ═══════════════════════════════════════════════════════════════
         # CREDENTIAL HANDLING: Detect credential patterns in normal chat.
         # Let the message through to the LLM (user may be setting a key),
@@ -1190,6 +1204,8 @@ class TelegramChannel(WebSearchMenuMixin):
                 await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
             finally:
                 self._drop_turn(chat.id, message_id, _me)
+                if _held is not None and not _me.cancelling():
+                    self._reply_wait.answered(chat.id, [m for m, _ in _held])
 
     async def _process_group_message(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str

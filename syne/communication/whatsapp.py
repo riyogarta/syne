@@ -84,7 +84,6 @@ from typing import Any, Optional
 
 from neonize.aioze.client import NewAClient
 from neonize.events import (
-    ChatPresenceEv,
     ConnectedEv,
     DisconnectedEv,
     LoggedOutEv,
@@ -390,6 +389,9 @@ class WhatsAppChannel:
         # turn of the message it replaces.
         self._turns = TurnTracker()
         self._edit_marks = EditMarks()
+        # 5 s reply pause shared by every channel (Riyo, 24 Dec 2026)
+        from .reply_wait import ReplyWait
+        self._reply_wait = ReplyWait()
         # Ids of messages Syne sent (bounded), for reply-without-trigger.
         self._sent_ids: set[str] = set()
         self._sent_order: list[str] = []
@@ -604,43 +606,9 @@ class WhatsAppChannel:
         async def on_pair_status(_client: NewAClient, ev: PairStatusEv):
             logger.info("WhatsApp pair status: %s", ev)
 
-        @client.event(ChatPresenceEv)
-        async def on_chat_presence(_client: NewAClient, ev: ChatPresenceEv):
-            try:
-                await self._handle_chat_presence(ev)
-            except Exception as e:
-                logger.debug("[whatsapp] chat presence handling failed: %s: %s",
-                             type(e).__name__, e)
-
         @client.qr
         async def on_qr(_client: NewAClient, qr: bytes):
             await self._deliver_qr(qr)
-
-    async def _handle_chat_presence(self, ev: ChatPresenceEv) -> None:
-        """Typing state of the other side in a DM with an open WA proxy
-        task: the proxy holds its answer while they type (Riyo, 24 Dec
-        2026). Every other chat is ignored.
-
-        whatsmeow documents chat presence as sent only to an account marked
-        online, and Syne does not broadcast online. If these events never
-        arrive, the proxy keeps its fixed pause (DEBOUNCE_S).
-        """
-        src = ev.MessageSource
-        if src.IsGroup or src.IsFromMe:
-            return
-        from . import wa_proxy
-        chat_jid = self._jid_str(src.Chat)
-        alt_pn = self._local(src.SenderAlt) if src.HasField("SenderAlt") else ""
-        if not alt_pn:
-            alt_pn = await self._resolve_lid_pn(chat_jid)
-        task = await wa_proxy.find_task(
-            chat_jid, alt_pn, (getattr(self, "number", None) or {}).get("id"))
-        if task is None:
-            return
-        composing = ev.State == ChatPresenceEv.COMPOSING
-        wa_proxy.note_typing(task["id"], composing)
-        logger.info("[wa_proxy] #%s other side %s", task["id"],
-                    "typing" if composing else "stopped typing")
 
     def _own_number(self, me: Any) -> str:
         """Best-effort own phone number from the client's own JID."""
@@ -1961,6 +1929,20 @@ class WhatsAppChannel:
         if from_me and (self.number or {}).get("user_access_level"):
             inbound.sender_access = self.number["user_access_level"]
 
+        # 👀 receipt first, then the reply pause (reply_wait): wait 5 s; a
+        # newer message or an edit cancels the draft and starts the wait
+        # again; one answer for all held messages. A /command runs at once.
+        # The trigger word is mandatory everywhere on WhatsApp (DM
+        # included), so anything reaching this line was addressed to us.
+        await self._react(chat_jid, sender_jid, msg_id, "👀")
+        from .reply_wait import is_command, join_texts
+        _held = None
+        if not is_command(text):
+            _held = await self._reply_wait.collect(chat_jid, edited_of or msg_id, text)
+            if _held is None:
+                return  # a newer message or edit answers
+            text = join_texts(_held)
+
         original_text = text
         if edited_of:
             text = f"{edit_marker(edited_of)}\n\n{text}"
@@ -1990,10 +1972,7 @@ class WhatsAppChannel:
             metadata["document"] = document_metadata
             metadata["_temp_upload_paths"] = [document_metadata["path"]]
 
-        # 👀 receipt + typing indicator. The trigger word is mandatory
-        # everywhere on WhatsApp (DM included), so anything reaching this
-        # line was addressed to us by name — no extra check needed.
-        await self._react(chat_jid, sender_jid, msg_id, "👀")
+        # Typing indicator while the answer is drafted.
         # v1.23.92: checked after the reaction's await, right before the turn
         # is registered, so an edit arriving during that await is not missed.
         if self._edit_marks.replaced(chat_jid, msg_id, bool(edited_of)):
@@ -2063,6 +2042,8 @@ class WhatsAppChannel:
                 await self.send_response(chat_jid, _err)
         finally:
             self._turns.drop(chat_jid, msg_id, _me)
+            if _held is not None and _me is not None and not _me.cancelling():
+                self._reply_wait.answered(chat_jid, [m for m, _ in _held])
             await presence.stop()
 
     # ── Outbound ─────────────────────────────────────────────

@@ -23,7 +23,6 @@ import asyncio
 import logging
 import random
 import re
-import time
 from typing import Any, Optional
 
 from ..db.connection import get_connection
@@ -33,7 +32,9 @@ logger = logging.getLogger("syne.wa_proxy")
 
 OPEN_STATUSES = ("active", "paused")
 IDLE_DAYS = 7          # no reply from the other side for this long: close
-DEBOUNCE_S = 6.0       # people send several bubbles; answer them together
+# Reply pause shared by every channel (communication/reply_wait.py, Riyo
+# 24 Dec 2026): several bubbles get one answer.
+from .reply_wait import PAUSE_S as DEBOUNCE_S
 # Riyo, 20 Dec 2026: an instant answer gives the bot away. Before an answer
 # to the other side goes out, wait like a person reading and typing.
 REPLY_DELAY_MIN_S = 1.0
@@ -41,19 +42,14 @@ REPLY_DELAY_MAX_S = 15.0
 REPLY_DELAY_PER_CHAR_S = 0.15
 REPLY_DELAY_CAP_S = 120.0
 SWEEP_EVERY_S = 3600.0
-# Riyo, 24 Dec 2026: while the other side is still typing, hold the answer
-# so several bubbles get one reply. WhatsApp sends "composing" and keeps
-# refreshing it while the person types; a state older than TYPING_STALE_S
-# counts as finished (a lost "paused"). The extra wait is capped.
-TYPING_STALE_S = 20.0
-TYPING_WAIT_MAX_S = 60.0
-TYPING_POLL_S = 1.0
 
 _locks: dict[int, asyncio.Lock] = {}
 _ticks: dict[int, int] = {}
 _bg: set = set()
-_typing: dict[int, float] = {}  # task id -> time of the last "composing"
-_now = time.monotonic
+# task id -> the turn drafting an answer; a new bubble cancels it until
+# the answer starts going out
+_drafts: dict[int, asyncio.Task] = {}
+_sending: set = set()
 # Phones with an open task, so an ordinary DM costs no query. None = reload.
 _open_phones: Optional[set] = None
 
@@ -129,32 +125,33 @@ def reply_delay(text: str) -> float:
     return min(REPLY_DELAY_CAP_S, wait)
 
 
-def note_typing(task_id: int, composing: bool) -> None:
-    """Record the other side's chat state (whatsapp.py, ChatPresenceEv)."""
-    if composing:
-        _typing[task_id] = _now()
-    else:
-        _typing.pop(task_id, None)
-
-
-def is_typing(task_id: int) -> bool:
-    t = _typing.get(task_id)
-    return t is not None and _now() - t < TYPING_STALE_S
-
-
-async def wait_while_typing(task_id: int, tick: Optional[int] = None) -> bool:
-    """Wait while the other side types, at most TYPING_WAIT_MAX_S.
-
-    False when a newer bubble arrived meanwhile (tick changed): that
-    bubble's own turn answers.
-    """
-    waited = 0.0
-    while is_typing(task_id) and waited < TYPING_WAIT_MAX_S:
-        await asyncio.sleep(TYPING_POLL_S)
-        waited += TYPING_POLL_S
-        if tick is not None and _ticks.get(task_id) != tick:
-            return False
+def cancel_draft(task_id: int) -> bool:
+    """A new bubble came in: drop the answer being drafted (or still in its
+    writing pause). An answer already going out is left alone."""
+    t = _drafts.get(task_id)
+    if t is None or t.done() or task_id in _sending or t is asyncio.current_task():
+        return False
+    t.cancel()
+    _drafts.pop(task_id, None)
     return True
+
+
+async def _writing_pause(sender: Any, chat_jid: str, text: str) -> None:
+    """Wait like a person typing the answer, with "typing..." showing."""
+    indicator = None
+    if sender is not None and getattr(sender, "client", None) is not None:
+        try:
+            from .whatsapp import _ChatPresenceIndicator
+            indicator = _ChatPresenceIndicator(sender, chat_jid)
+            await indicator.start()
+        except Exception as e:
+            logger.debug("[wa_proxy] typing indicator failed: %s", e)
+            indicator = None
+    try:
+        await asyncio.sleep(reply_delay(text))
+    finally:
+        if indicator is not None:
+            await indicator.stop()
 
 
 def parse_decision(text: str) -> dict:
@@ -390,8 +387,9 @@ async def summarize(channel: Any, task_id: int) -> str:
 async def run_turn(channel: Any, task_id: int, humanize: bool = False) -> dict:
     """Let the model take the next step on an active task.
 
-    humanize=True (answers to the other side) waits reply_delay() before
-    sending; a turn the owner starts (start/resume) sends at once.
+    humanize=True (answers to the other side) waits reply_delay() with
+    "typing..." showing before sending; a turn the owner starts
+    (start/resume) sends at once.
 
     Returns {"outcome": sent|wait|idle|escalated|done|send_failed|error|inactive|
     superseded, "detail": ...}.
@@ -427,10 +425,7 @@ async def run_turn(channel: Any, task_id: int, humanize: bool = False) -> dict:
         result: dict = {"outcome": "wait" if "wait" in d else "idle", "detail": d.get("wait", "")}
         reply = d.get("reply", "")
         if reply and humanize:
-            await asyncio.sleep(reply_delay(reply))
-            # Still typing: wait, then the history check below drops this
-            # reply if they sent something.
-            await wait_while_typing(task_id)
+            await _writing_pause(_sender(channel, task), task["chat_jid"], reply)
             # Stopped or paused meanwhile: send nothing.
             fresh = await get_task(task_id)
             if not fresh or fresh["status"] != "active":
@@ -440,6 +435,7 @@ async def run_turn(channel: Any, task_id: int, humanize: bool = False) -> dict:
             if len(await history(task_id)) != len(hist):
                 return {"outcome": "superseded", "detail": reply}
         if reply:
+            _sending.add(task_id)
             sender = _sender(channel, task)
             if sender is None or not await sender.send_plain(task["chat_jid"], reply):
                 await set_status(task_id, "paused")
@@ -473,7 +469,7 @@ async def handle_inbound(channel: Any, task: dict, chat_jid: str, text: str,
         return
     tid = task["id"]
     await add_message(tid, "them", body)
-    _typing.pop(tid, None)  # the bubble they were typing has arrived
+    cancel_draft(tid)  # the answer being drafted missed this bubble
     logger.info("[wa_proxy] #%s inbound from %s (%s): %s", tid, chat_jid, task["status"], body[:60])
     if task["status"] != "active":
         return
@@ -485,17 +481,22 @@ async def handle_inbound(channel: Any, task: dict, chat_jid: str, text: str,
 
 
 async def _debounced(channel: Any, tid: int, tick: int) -> None:
+    me = asyncio.current_task()
     try:
         await asyncio.sleep(DEBOUNCE_S)
         if _ticks.get(tid) != tick:
             return  # a newer bubble arrived; that one answers
-        if not await wait_while_typing(tid, tick):
-            return
+        _drafts[tid] = me
         await run_turn(channel, tid, humanize=True)
     except asyncio.CancelledError:
-        raise
+        logger.info("[wa_proxy] #%s draft dropped: a new bubble came in", tid)
+        return
     except Exception as e:
         logger.error("[wa_proxy] turn #%s failed: %s: %s", tid, type(e).__name__, e)
+    finally:
+        if _drafts.get(tid) is me:
+            _drafts.pop(tid, None)
+            _sending.discard(tid)
 
 
 async def sweep_idle(channel: Any) -> int:

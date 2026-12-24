@@ -173,6 +173,9 @@ class DiscordChannel:
         # turn of the message it replaces.
         self._turns = TurnTracker()
         self._edit_marks = EditMarks()
+        # 5 s reply pause shared by every channel (Riyo, 24 Dec 2026)
+        from .reply_wait import ReplyWait
+        self._reply_wait = ReplyWait()
         # Approval prompts already delivered to the owner, keyed "dm:<id>" /
         # "guild:<id>", so a stranger hammering the bot produces exactly one
         # Telegram notification instead of one per message. In-memory by
@@ -448,6 +451,17 @@ class DiscordChannel:
             joined = "\n".join(notes)
             text = f"{joined}\n\n{text}" if text else joined
 
+        # Reply pause (reply_wait): wait 5 s; a newer message or an edit
+        # cancels the draft and starts the wait again; one answer for all
+        # held messages. A /command runs at once.
+        from .reply_wait import is_command, join_texts
+        _held = None
+        if not is_command(text):
+            _held = await self._reply_wait.collect(message.channel.id, message.id, text)
+            if _held is None:
+                return  # a newer message or edit answers
+            text = join_texts(_held)
+
         if self._edit_marks.replaced(message.channel.id, message.id, edit_key is not None):
             logger.info("Discord message %s was edited before its turn started; answering the edit only", message.id)
             return
@@ -459,6 +473,8 @@ class DiscordChannel:
             logger.info("Discord turn of %s cancelled (message edited)", message.id)
         finally:
             self._turns.drop(message.channel.id, message.id, _me)
+            if _held is not None and _me is not None and not _me.cancelling():
+                self._reply_wait.answered(message.channel.id, [m for m, _ in _held])
 
     async def _handle_reaction(self, payload: Any, added: bool) -> None:
         """A reaction on one of Syne's replies is routed to the agent
