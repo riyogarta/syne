@@ -262,7 +262,7 @@ def consent_approved_result(hash_hex: str, result: str, sent_reply: str = "") ->
             f"exactly {SCRIPTED_NOTHING_LEFT}.]\n"
         )
     else:
-        tail = "Just report the result.]\n"
+        tail = CONSENT_CONTINUE_NOTE + "]\n"
     return (
         f"{CONSENT_APPROVED_PREFIX}{tag}; the action below ran after that "
         f"approval. The user's following \"ya\" message is that button press. "
@@ -275,6 +275,42 @@ def consent_approved_result(hash_hex: str, result: str, sent_reply: str = "") ->
 
 
 HELD_TURN_NOTE = "[Yes/No confirmation buttons were sent to the user. Nothing else was said.]"
+
+# After Yes the model reports the result and goes on with the rest of the
+# request in the same reply (Riyo, 24 Dec 2026: "Sudah diperbarui." and then
+# nothing, while the code work was still to do).
+CONSENT_CONTINUE_NOTE = (
+    "Report the result in one short line, then continue in this same reply "
+    "with whatever is still left of the user's earlier request: call the "
+    "tools for the next steps now, do not stop after the report and do not "
+    "wait to be told."
+)
+
+# Enforced in code (Riyo, 24 Dec 2026: "Aku nggak mau kalau ini hanya
+# aturan, aku ingin masuk dalam script"). A reply after Yes that is only a
+# short report, with no question for the user, gets one forced follow-up:
+# do the steps that are left, or answer CONSENT_ALL_DONE when nothing is.
+CONSENT_ALL_DONE = "ALL_DONE"
+CONSENT_STALL_MAX_CHARS = 300
+CONSENT_FOLLOWUP_NOTE = (
+    "The user pressed Yes and the approved action already ran; the system "
+    "reported it. Your reply above only reports, it does not go on. Look at "
+    "the user's earlier request in this conversation. If any step of it is "
+    "still left, do it now: call the tools, and finish with the outcome or "
+    "the question that needs the user's decision. If every step is already "
+    f"done, reply with exactly {CONSENT_ALL_DONE}."
+)
+
+
+def consent_reply_stalled(text) -> bool:
+    """True when a reply after Yes is only a short report: no question for
+    the user and short enough to be a status line."""
+    t = (text or "").strip()
+    if not t or t.upper() in (SCRIPTED_NOTHING_LEFT, CONSENT_ALL_DONE):
+        return False
+    if "?" in t or "[[CONSENT_BUTTONS:hash=" in t:
+        return False
+    return len(t) <= CONSENT_STALL_MAX_CHARS
 
 
 def held_turn_transcript_text(content: str, pending_hash: str) -> str:
@@ -2045,6 +2081,7 @@ class Conversation:
         # continuation: _chat_inner saves that merged text, not a bare
         # NO_REPLY (review of v1.24.77).
         self._scripted_prefix = _scripted
+        self._consent_followup_pending = True
         try:
             llm_response = await self._chat_inner(user_message, message_metadata=None)
             if _scripted is not None:
@@ -2069,6 +2106,7 @@ class Conversation:
             )
         finally:
             self._scripted_prefix = None
+            self._consent_followup_pending = False
 
         if _scripted is not None:
             # Continuation crashed: the fixed line still reports the action.
@@ -2087,6 +2125,34 @@ class Conversation:
             from .communication.outbound import strip_media_lines
             result_str = strip_media_lines(result_str)
         return f"{head}\n\n{result_str}"
+
+    @_keeps_lock_alive
+    async def _consent_followup(self, response, context, tool_schemas,
+                                access_level, chat_kwargs):
+        """One forced round after Yes when the reply only reported.
+
+        The model either does the steps left of the earlier request (tool
+        calls run here) or answers CONSENT_ALL_DONE, and then the first
+        reply stands."""
+        draft = response.content or ""
+        logger.info(f"Consent follow-up: reply after Yes only reports ({draft[:80]!r}), forcing the rest")
+        ctx = list(context)
+        ctx.append(ChatMessage(role="assistant", content=draft))
+        ctx.append(ChatMessage(role="user", content=CONSENT_FOLLOWUP_NOTE + REWRITE_NOTE))
+        new = await self._llm_call(
+            "consent_followup", messages=ctx,
+            tools=tool_schemas if tool_schemas else None,
+            stream_callbacks=None, **chat_kwargs,
+        )
+        if new.tool_calls:
+            new = await self._handle_tool_calls(new, ctx, access_level, tool_schemas)
+        text = (new.content or "").strip()
+        if getattr(self, "_pending_consent_hash", ""):
+            return new  # the next step needs its own Yes
+        if not text or text.upper() == CONSENT_ALL_DONE:
+            logger.info("Consent follow-up: nothing left, first reply stands")
+            return response
+        return new
 
     async def _patch_held_tool_result(
         self, tool_name: str, expected_hash: str, actual_result: str,
@@ -2620,6 +2686,18 @@ class Conversation:
         # ran. Skipped when a pending consent will replace this response.
         # It must never break the main response path: on a crash the draft
         # is sent as is and the traceback is logged.
+        # After Yes: a bare report does not end the work (Riyo, 24 Dec 2026).
+        if getattr(self, "_consent_followup_pending", False):
+            self._consent_followup_pending = False
+            if (not getattr(self, "_pending_consent_hash", "")
+                    and consent_reply_stalled(response.content)):
+                try:
+                    response = await self._consent_followup(
+                        response, context, tool_schemas, access_level, chat_kwargs)
+                    tools_ran_this_turn = True
+                except Exception:
+                    logger.exception("Consent follow-up crashed, sending the reply as is")
+
         if (response.content or "").strip() and not getattr(self, "_pending_consent_hash", ""):
             try:
                 response = await self._verify_and_rewrite(

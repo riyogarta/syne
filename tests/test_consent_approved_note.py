@@ -23,5 +23,5 @@ def test_note_has_no_consent_marker():
 def test_note_tells_model_not_to_retract_waiting_message():
     out = consent_approved_result("abc123", "done")
     assert "do not correct, retract" in out
-    assert "Just report the result." in out
+    assert "do not stop after the report" in out
     assert out.endswith("done")
