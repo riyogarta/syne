@@ -1697,7 +1697,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chess_games_active
 
 INSERT INTO config (key, value, description) VALUES
     ('chess.opponent', '"off"', 'Chess opponent: "off", "model" (the chat model picks from the legal moves) or "stockfish" (needs the stockfish binary on the server: sudo apt install stockfish). Set via /chess (owner).'),
-    ('chess.level', '5', 'Stockfish level 1-20 when chess.opponent is "stockfish". Set via /chess.')
+    ('chess.level', '5', 'Stockfish level 1-20 when chess.opponent is "stockfish": level 1-19 = Elo 1350-3150 (+100 per level, UCI_Elo), 20 = full strength. Set via /chess.')
 ON CONFLICT (key) DO NOTHING;
 
 -- Chess analysis on/off (v1.25.33)

@@ -372,3 +372,43 @@ def test_piece_pictures_used(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "_sprites", {})
     p = C.render_board(chess.Board(), str(tmp_path / "b.png"))
     assert os.path.isfile(p) and C._sprite("K", 64) is None
+
+
+
+def test_levels_by_elo():
+    assert C.level_elo(1) == 1350 and C.level_elo(6) == 1850 and C.level_elo(19) == 3150
+    assert C.level_elo(20) is None
+    assert C.level_label(6) == "6 (Elo 1850)" and C.level_label(20) == "20 (Max)"
+    assert C.strength_options(6) == {"UCI_LimitStrength": True, "UCI_Elo": 1850}
+    assert C.strength_options(20)["UCI_LimitStrength"] is False
+    assert C.strength_options(None) == {"UCI_LimitStrength": False, "Skill Level": 20}
+    assert all(1320 <= C.level_elo(lv) <= 3190 for lv in range(1, 20))   # Stockfish's UCI_Elo range
+
+
+def test_session_switches_strength_between_judging_and_playing():
+    sent = []
+
+    class Eng:
+        async def configure(self, opts):
+            sent.append(opts)
+        async def analyse(self, board, limit):
+            from chess.engine import PovScore, Cp
+            return {"score": PovScore(Cp(10), board.turn), "pv": [next(iter(board.legal_moves))]}
+        async def play(self, board, limit):
+            assert limit.time == C.MOVE_TIME
+            return SimpleNamespace(move=next(iter(board.legal_moves)))
+
+    s = C.EngineSession("x")
+    s.engine = Eng()
+    b = chess.Board()
+    asyncio.run(s.evaluate(b))
+    asyncio.run(s.evaluate(b))        # same strength: not sent again
+    asyncio.run(s.play(b, 6))
+    assert {"UCI_LimitStrength": False} in sent and {"UCI_Elo": 1850} in sent
+    assert sent.index({"UCI_Elo": 1850}) > sent.index({"UCI_LimitStrength": False})
+    assert sent.count({"UCI_LimitStrength": False}) == 1
+
+
+def test_pgn_names_the_elo():
+    g = {"human_color": "white", "opponent": "stockfish", "level": 6, "moves": "e2e4", "players": []}
+    assert "Stockfish level 6 (Elo 1850)" in C.pgn_of(g)

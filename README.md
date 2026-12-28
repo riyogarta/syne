@@ -836,7 +836,7 @@ All configuration lives in the `config` table. Change via conversation or `updat
 | `citation.enabled` | `true` | Citation check on/off (`/citation`) |
 | `security.keep_rejected_drafts` | `false` | Keep rejected drafts in `turn_stats.rewrites.rejected` (`/drafts`) |
 | `chess.opponent` | `"off"` | Chess opponent: `off`, `model` or `stockfish` (`/chess`; Stockfish: `sudo apt install stockfish`) |
-| `chess.level` | `5` | Stockfish level 1-20 (`/chess`) |
+| `chess.level` | `5` | Stockfish level 1-20: 1-19 = Elo 1350-3150 (+100 per level), 20 = full strength (`/chess`) |
 | `chess.analysis` | `true` | Analysis and comment after every move on/off (`/chess`) |
 | `chess.undo` | `false` | Undo on request on/off (`/chess`) |
 | `kg.extract_enabled` | `true` | Background KG extraction on/off (`/kgextract`) |

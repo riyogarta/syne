@@ -2923,7 +2923,7 @@ class TelegramChannel(WebSearchMenuMixin):
 /imagegen — Switch image-generation provider
 /vision — Switch image-analysis provider
 /writing — Switch writing model
-/chess — Chess opponent: off, the chat model, or Stockfish (level 1-20)
+/chess — Chess opponent: off, the chat model, or Stockfish (level 1-20, Elo 1350-3150, 20 = max)
 
 *Security* (owner)
 /consent — Toggle consent gate for destructive tools
@@ -3542,22 +3542,22 @@ Or just send me a message!"""
         """One list, the /checker way: Off, Model, Stockfish; a level row when
         Stockfish is picked. Picking Model or Stockfish turns the chess
         ability on, Off turns it off."""
-        from ..abilities.chess import get_settings, get_analysis, get_undo, stockfish_path, INSTALL_HINT
+        from ..abilities.chess import (get_settings, get_analysis, get_undo, stockfish_path,
+                                       INSTALL_HINT, level_label)
 
         opponent, level = await get_settings()
         analysis = await get_analysis()
         undo = await get_undo()
         sf = stockfish_path()
-        names = {"off": "Off", "model": "Model (the chat model)", "stockfish": f"Stockfish (level {level})"}
+        names = {"off": "Off", "model": "Model (the chat model)", "stockfish": f"Stockfish level {level_label(level)}"}
         buttons = [[InlineKeyboardButton(f"{'✅ ' if opponent == k else ''}{label}",
                                          callback_data=f"chess:opp:{k}")]
                    for k, label in (("off", "Off"), ("model", "Model"), ("stockfish", "Stockfish"))]
         if opponent == "stockfish":
-            row1, row2 = [], []
-            for lv in range(1, 21):
-                btn = InlineKeyboardButton(f"{'✅' if lv == level else ''}{lv}", callback_data=f"chess:lvl:{lv}")
-                (row1 if lv <= 10 else row2).append(btn)
-            buttons += [row1[:5], row1[5:], row2[:5], row2[5:]]
+            # '6 (Elo 1850)', three per row (Riyo, 28 Dec 2026)
+            lv_btns = [InlineKeyboardButton(f"{'✅ ' if lv == level else ''}{level_label(lv)}",
+                                            callback_data=f"chess:lvl:{lv}") for lv in range(1, 21)]
+            buttons += [lv_btns[i:i + 3] for i in range(0, 20, 3)]
         if opponent != "off":
             buttons.append([
                 InlineKeyboardButton(f"{'✅ ' if analysis else ''}Analysis ON", callback_data="chess:ana:on"),
@@ -3575,7 +3575,9 @@ Or just send me a message!"""
             "side). Moves are board coordinates: <code>e2e4</code>, <code>e7e8q</code>, "
             "<code>e1g1</code> to castle.\n\n"
             "Model: the chat model picks from the legal moves. Stockfish: the engine on "
-            "the server, level 1 (weak) to 20 (strongest).\n\n"
+            "the server, level 1 (Elo 1350) to 19 (Elo 3150), +100 per level; 20 = full "
+            "strength. Elo is Stockfish's own calibration against engines (CCRL), not a "
+            "Chess.com or Lichess rating.\n\n"
             "Analysis & comment: after every move the engine judges the user's move "
             "(needs Stockfish), the model comments and draws its ideas on the board. "
             "OFF: the moves only.\n\n"
@@ -3640,7 +3642,8 @@ Or just send me a message!"""
         elif len(parts) == 3 and parts[1] == "lvl":
             lv = clamp_level(parts[2])
             await set_config(LEVEL_KEY, lv)
-            note = f"Stockfish level <b>{lv}</b>."
+            from ..abilities.chess import level_label
+            note = f"Stockfish level <b>{level_label(lv)}</b>."
         await self._chess_menu_main(query, note=note)
 
     # ── KG extraction (KG-RAG stage 2): on/off + model picked from /models ──

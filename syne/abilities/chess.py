@@ -100,6 +100,43 @@ async def stockfish_check(timeout: float = 10.0) -> tuple[bool, str]:
                 transport.close()
 
 
+# Levels by Elo (v1.25.39, Riyo 28 Dec 2026): level 1-19 = Elo 1350-3150 in
+# steps of 100, played with UCI_LimitStrength + UCI_Elo (Stockfish's own Elo
+# calibration, 1320-3190, against engines on the CCRL list, not human ratings).
+# Level 20 = full strength. One second per move: the calibration used long
+# time controls, much less thinking time plays below the Elo.
+ELO_BASE, ELO_STEP = 1350, 100
+MOVE_TIME = 1.0
+
+
+def level_elo(level: int) -> Optional[int]:
+    """Elo of a level; None for level 20 (full strength)."""
+    level = clamp_level(level)
+    return None if level >= 20 else ELO_BASE + (level - 1) * ELO_STEP
+
+
+def level_label(level: int) -> str:
+    """'6 (Elo 1850)', '20 (Max)'."""
+    elo = level_elo(level)
+    return f"{clamp_level(level)} (Max)" if elo is None else f"{clamp_level(level)} (Elo {elo})"
+
+
+def strength_options(level: Optional[int]) -> dict:
+    """UCI options for a level; None = full strength (analysis)."""
+    elo = level_elo(level) if level is not None else None
+    if elo is None:
+        return {"UCI_LimitStrength": False, "Skill Level": 20}
+    return {"UCI_LimitStrength": True, "UCI_Elo": elo}
+
+
+async def _configure(engine, opts: dict) -> None:
+    for k, v in opts.items():
+        try:
+            await engine.configure({k: v})
+        except Exception as e:
+            logger.debug(f"stockfish option {k}={v} refused: {e}")
+
+
 def clamp_level(v) -> int:
     try:
         n = int(float(str(v).strip().strip('"')))
@@ -465,12 +502,8 @@ async def engine_move(board, level: int) -> str:
         raise RuntimeError(f"Stockfish is not installed on the server ({INSTALL_HINT})")
     transport, engine = await chess.engine.popen_uci(path)
     try:
-        try:
-            await engine.configure({"Skill Level": max(0, min(20, level))})
-        except Exception:
-            pass
-        limit = chess.engine.Limit(time=0.05 + level * 0.05)
-        result = await engine.play(board, limit)
+        await _configure(engine, strength_options(level))
+        result = await engine.play(board, chess.engine.Limit(time=MOVE_TIME))
         return result.move.uci()
     finally:
         try:
@@ -511,7 +544,7 @@ class EngineSession:
         self.path = path
         self.engine = None
         self.transport = None
-        self._skill = None
+        self._strength = "unset"
 
     async def __aenter__(self):
         import chess.engine
@@ -525,19 +558,18 @@ class EngineSession:
             if self.transport:
                 self.transport.close()
 
-    async def _set_skill(self, level: int) -> None:
-        if self._skill != level:
-            try:
-                await self.engine.configure({"Skill Level": max(0, min(20, level))})
-            except Exception:
-                pass
-            self._skill = level
+    async def _set_strength(self, level: Optional[int]) -> None:
+        """level None = full strength (judging moves)."""
+        key = None if level is None else level_elo(level)
+        if self._strength != key:
+            await _configure(self.engine, strength_options(level))
+            self._strength = key
 
     async def evaluate(self, board) -> tuple:
         """(centipawns for the side to move, best move UCI). Mate counts as
         +-100000 minus the distance."""
         import chess.engine
-        await self._set_skill(20)
+        await self._set_strength(None)
         info = await self.engine.analyse(board, chess.engine.Limit(depth=self.ANALYSIS_DEPTH))
         score = info["score"].pov(board.turn).score(mate_score=100000)
         pv = info.get("pv") or []
@@ -545,8 +577,8 @@ class EngineSession:
 
     async def play(self, board, level: int) -> str:
         import chess.engine
-        await self._set_skill(level)
-        result = await self.engine.play(board, chess.engine.Limit(time=0.05 + level * 0.05))
+        await self._set_strength(level)
+        result = await self.engine.play(board, chess.engine.Limit(time=MOVE_TIME))
         return result.move.uci()
 
 
@@ -672,7 +704,8 @@ def pgn_of(game: dict, board=None) -> str:
     board = board or board_of(game)
     g = chess.pgn.Game.from_board(board)
     human = "Players" if _players(game) else "Player"
-    syne = "Syne (Stockfish level %d)" % game["level"] if game["opponent"] == "stockfish" else "Syne"
+    syne = (f"Syne (Stockfish level {level_label(game['level'])})"
+            if game["opponent"] == "stockfish" else "Syne")
     g.headers["White"] = human if game["human_color"] == "white" else syne
     g.headers["Black"] = syne if game["human_color"] == "white" else human
     g.headers["Event"] = "Syne chess"
