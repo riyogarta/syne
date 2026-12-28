@@ -2096,6 +2096,24 @@ async def _m87_chess_undo_toggle(conn) -> None:
 ON CONFLICT (key) DO NOTHING;""")
 
 
+async def _m88_chess_engine(conn) -> None:
+    """v1.25.43 (Riyo, 28 Dec 2026). Idempotent. Stockfish resources: judge
+    depth 18, threads auto, hash 128 MB, level-20 time 3 s."""
+    await conn.execute("""INSERT INTO config (key, value, description) VALUES
+    ('chess.judge_depth', '18', 'Chess: Stockfish search depth for judging the user''s move and for analyse (8-30). About 0.5 s per evaluation at 18 on one thread. Same for every level: it judges the user, not Syne.'),
+    ('chess.threads', '0', 'Chess: Stockfish threads (0 = auto: half the CPU cores, at most 4).'),
+    ('chess.hash_mb', '128', 'Chess: Stockfish hash table in MB (16-4096), used only while it runs.'),
+    ('chess.max_time', '3', 'Chess: Stockfish thinking time per move in seconds at level 20 (0.5-30). Levels 1-19 use 1 s, their Elo calibration.')
+ON CONFLICT (key) DO NOTHING;""")
+
+
+async def _m89_chess_evals(conn) -> None:
+    """v1.25.43 (Riyo, 28 Dec 2026). Idempotent. chess_games.evals: the
+    evaluation at each of the user's turns, for the trend and the graph."""
+    await conn.execute(
+        "ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS evals JSONB NOT NULL DEFAULT '[]'")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2184,6 +2202,8 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (85, _m85_chess_analysis, "transactional"),
     (86, _m86_chess_undo, "transactional"),
     (87, _m87_chess_undo_toggle, "transactional"),
+    (88, _m88_chess_engine, "transactional"),
+    (89, _m89_chess_evals, "transactional"),
 ]
 
 

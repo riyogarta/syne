@@ -499,3 +499,111 @@ def test_comment_asks_for_long_notation(db):
     run(db, {"action": "start", "color": "white"})
     r = run(db, {"action": "move", "move": "b1c3"}, text="b1c3")
     assert "Nb1-c3" in r["result"] and "international" in r["result"] and "kuda" not in r["result"]
+
+
+
+def test_engine_settings_defaults_and_clamps(monkeypatch):
+    vals = {}
+
+    async def get_config(key, default=None):
+        return vals.get(key, default)
+
+    import syne.db.models as M
+    monkeypatch.setattr(M, "get_config", get_config)
+    s = asyncio.run(C.get_engine_settings())
+    assert s["judge_depth"] == 18 and s["hash_mb"] == 128 and s["max_time"] == 3.0
+    assert 1 <= s["threads"] <= 4 and s["threads"] == C.auto_threads()
+    vals.update({"chess.judge_depth": 99, "chess.threads": 6, "chess.hash_mb": "8", "chess.max_time": "x"})
+    s = asyncio.run(C.get_engine_settings())
+    assert s["judge_depth"] == 30 and s["threads"] == 6 and s["hash_mb"] == 16 and s["max_time"] == 3.0
+
+
+def test_move_time_by_level():
+    st = {"max_time": 3.0}
+    assert C.move_time(6, st) == 1.0 and C.move_time(19, st) == 1.0 and C.move_time(20, st) == 3.0
+
+
+def test_session_applies_resources_and_depth(monkeypatch):
+    sent, limits = [], []
+
+    class Eng:
+        async def configure(self, opts):
+            sent.append(opts)
+        async def analyse(self, board, limit):
+            from chess.engine import PovScore, Cp
+            limits.append(limit.depth)
+            return {"score": PovScore(Cp(0), board.turn), "pv": []}
+        async def quit(self):
+            pass
+
+    async def popen(path):
+        return None, Eng()
+
+    async def settings():
+        return {"judge_depth": 20, "threads": 3, "hash_mb": 256, "max_time": 5.0}
+
+    import chess.engine
+    monkeypatch.setattr(chess.engine, "popen_uci", popen)
+    monkeypatch.setattr(C, "_engine_settings_safe", settings)
+
+    async def go():
+        async with C.EngineSession("x") as e:
+            await e.evaluate(chess.Board())
+    asyncio.run(go())
+    assert {"Threads": 3} in sent and {"Hash": 256} in sent and limits == [20]
+
+
+def test_captured_and_material():
+    b = chess.Board()
+    for m in "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 c7c6 g1f3 c8g4 f1e2 e7e6 c1d2 b8d7 c3e4 a5b6 e4c5 b6b2".split():
+        b.push_uci(m)
+    caps = C.captured(b)
+    assert caps[chess.WHITE] == [chess.PAWN] and caps[chess.BLACK] == [chess.PAWN, chess.PAWN]
+    assert C.material_lead(b) == -1
+    promo = chess.Board("4k3/8/8/8/8/8/8/Q3K3 w - - 0 1")   # a queen without missing a queen
+    assert C.captured(promo)[chess.BLACK] == [chess.PAWN] * 7 or C.captured(promo)[chess.BLACK].count(chess.QUEEN) == 0
+
+
+def test_trend_and_summary():
+    g = {"human_color": "black", "evals": []}
+    C.record_eval(g, 2, -30)          # White's view: -0.30 = user (Black) +0.30
+    assert C.trend(g) is None
+    C.record_eval(g, 4, -100)
+    t = C.trend(g)
+    assert "improved by 0.70" in t[0] and t[1][0].startswith("▲")
+    C.record_eval(g, 6, 150)
+    assert "worse by 2.50" in C.trend(g)[0]
+    C.record_eval(g, 8, 160)
+    assert "about the same" in C.trend(g)[0]
+    s = C.eval_summary(g)
+    assert "best +1.00 at move 3" in s and "worst -1.60 at move 5" in s and "biggest drop, 2.50" in s
+    C.trim_evals(g, 4)
+    assert C.evals_of(g) == [[2, -30], [4, -100]]
+    C.record_eval(g, 4, -50)          # the same ply again replaces it
+    assert C.evals_of(g) == [[2, -30], [4, -50]]
+
+
+def test_turns_record_evals_and_draw_the_graph(db, monkeypatch):
+    seen = []
+    real = C.render_board
+    monkeypatch.setattr(C, "render_board",
+                        lambda b, p, white_bottom=True, marks=None: (seen.append(marks), real(b, p, white_bottom, marks))[1])
+    class Eng(_FakeEngine):
+        async def play(self, board, level):
+            return sorted(m.uci() for m in board.legal_moves)[0]
+    monkeypatch.setattr(C, "open_engine", lambda: Eng())
+    run(db, {"action": "start", "color": "white"})
+    run(db, {"action": "move", "move": "e2e4"})
+    r = run(db, {"action": "move", "move": "a2a3"})
+    assert len(C.evals_of(db.games[7])) == 2
+    assert "since the user's previous turn" in r["result"]
+    m = seen[-1]
+    assert m["history"] and len(m["history"]) == 2 and m["trend"]
+    from PIL import Image
+    assert Image.open(r["media"]).height > 700     # strips and the graph
+
+
+def test_picture_has_capture_strips_without_analysis(tmp_path):
+    from PIL import Image
+    p = C.render_board(chess.Board(), str(tmp_path / "x.png"))
+    assert Image.open(p).height == 568 + 68

@@ -50,7 +50,9 @@ NOTATION_NOTE = (
 COMMENT_NOTE = (
     "Comment on this move in 2-4 sentences, in the user's language: how good the "
     "user's move was (use the engine label when there is one, and say the better "
-    "move when it names one), what Syne's move aims at, and any threat on the board now. "
+    "move when it names one), what Syne's move aims at, any threat on the board now, and "
+    "whether the user's position improved, got worse or stayed about the same (the note "
+    "says it). "
     "Before you answer, draw on the picture what the comment names: "
     "chess(action='annotate', arrows=[...], squares=[...]), e.g. arrows=['c4f7','c5f2'], "
     "squares=['f7'] for 'your bishop eyes f7, mine eyes f2'. Draw every arrow or target "
@@ -523,9 +525,115 @@ def render_board(board, path: str, white_bottom: bool = True, marks: Optional[di
         d.text((size - margin / 2, y), rank_label, font=label_font, anchor="mm", fill=(200, 200, 200))
     if marks:
         img = _draw_marks(img, marks, white_bottom, sq, margin)
+    img = _add_panels(img, board, white_bottom, marks or {}, margin, sq)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     img.save(path, "PNG")
     return path
+
+
+# ── captured pieces, trend and evaluation graph (v1.25.43, Riyo 28 Dec 2026) ──
+_START_COUNT = {1: 8, 2: 2, 3: 2, 4: 2, 5: 1}
+_VALUE = {1: 1, 2: 3, 3: 3, 4: 5, 5: 9}
+
+
+def captured(board) -> dict:
+    """{chess.WHITE: [piece types White took], chess.BLACK: [...]} from the
+    material missing on the board (a promoted piece counts as a pawn gone)."""
+    import chess
+    out = {}
+    for taker in (chess.WHITE, chess.BLACK):
+        victim = not taker
+        promoted = max(0, sum(max(0, len(board.pieces(t, victim)) - _START_COUNT[t])
+                              for t in (2, 3, 4, 5)))
+        taken = []
+        for t in (5, 4, 3, 2, 1):
+            have = len(board.pieces(t, victim))
+            if t == 1:
+                gone = max(0, _START_COUNT[1] - have - promoted)
+            else:
+                gone = max(0, _START_COUNT[t] - have)
+            taken += [t] * gone
+        out[taker] = taken
+    return out
+
+
+def material_lead(board) -> int:
+    """Material of White minus Black, in pawns."""
+    import chess
+    total = 0
+    for t, v in _VALUE.items():
+        total += v * (len(board.pieces(t, chess.WHITE)) - len(board.pieces(t, chess.BLACK)))
+    return total
+
+
+def _add_panels(img, board, white_bottom: bool, marks: dict, margin: int, sq: int):
+    """A strip above and below the board with the pieces each side took (the
+    side at the bottom is the user) and the material lead; under it the
+    trend since the user's last turn and the evaluation graph (user's side up)."""
+    import chess
+    from PIL import Image, ImageDraw
+
+    strip = 34
+    hist = marks.get("history") or []
+    graph_h = 84 if len(hist) >= 2 else 0
+    w = img.width
+    out = Image.new("RGB", (w, img.height + strip * 2 + graph_h), (49, 46, 43))
+    out.paste(img, (0, strip))
+    d = ImageDraw.Draw(out)
+    board_x0 = w - (margin * 2 + sq * 8) + margin   # the board, right of the bar
+    # light strips, so pieces of both colours read
+    tray = (128, 122, 112)
+    d.rectangle([board_x0, 3, board_x0 + sq * 8, strip - 3], fill=tray)
+    # the user's tray leaves room on the right for the trend
+    d.rectangle([board_x0, strip + img.height + 3, board_x0 + sq * 8 - 150,
+                 strip * 2 + img.height - 3], fill=tray)
+    font, _ = _font(15)
+    small = 22
+    caps = captured(board)
+    lead = material_lead(board)
+    bottom = chess.WHITE if white_bottom else chess.BLACK
+    for side, y in ((not bottom, strip / 2), (bottom, strip + img.height + strip / 2)):
+        x = board_x0 + 4
+        for t in caps[side]:
+            sym = chess.piece_symbol(t)
+            sym = sym if side == chess.WHITE else sym.upper()   # the taken piece's colour
+            sp = _sprite(sym, small)
+            if sp is not None:
+                out.paste(sp, (int(x), int(y - small / 2)), sp)
+            else:
+                d.text((x + small / 2, y), sym, font=font, anchor="mm", fill=(220, 220, 220))
+            x += small * 0.72
+        side_lead = lead if side == chess.WHITE else -lead
+        if side_lead > 0:
+            d.text((x + 8, y), f"+{side_lead}", font=font, anchor="lm", fill=(255, 255, 255))
+    # trend since the user's last turn, at the right of the user's strip
+    trend = marks.get("trend")
+    if trend:
+        txt, col = trend
+        d.text((w - margin, strip + img.height + strip / 2), txt, font=font, anchor="rm", fill=col)
+    if graph_h:
+        _draw_graph(d, hist, board_x0, strip * 2 + img.height + 6, sq * 8, graph_h - 12)
+    return out
+
+
+def _draw_graph(d, hist: list, x0: float, y0: float, width: float, height: float) -> None:
+    """Evaluation per user turn, from the user's side: up = better for the
+    user. Green above the zero line, red below."""
+    import math
+    d.rectangle([x0, y0, x0 + width, y0 + height], fill=(38, 36, 33))
+    mid = y0 + height / 2
+    n = len(hist)
+    pts = []
+    for i, cp in enumerate(hist):
+        v = math.tanh(max(-3000, min(3000, cp)) / 250)   # -1..1, 2.5 pawns ~ 3/4 of the way
+        x = x0 + (width * i / (n - 1) if n > 1 else 0)
+        pts.append((x, mid - v * (height / 2 - 2)))
+    for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+        poly = [(xa, mid), (xa, ya), (xb, yb), (xb, mid)]
+        up = (ya + yb) / 2 < mid
+        d.polygon(poly, fill=(46, 125, 60) if up else (150, 50, 45))
+    d.line([(x0, mid), (x0 + width, mid)], fill=(120, 120, 120), width=1)
+    d.line(pts, fill=(235, 235, 235), width=2)
 
 
 def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int):
@@ -612,16 +720,71 @@ def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int):
 
 # ── Stockfish ────────────────────────────────────────────────────────────
 
+# Engine resources (v1.25.43, Riyo 28 Dec 2026), install defaults measured on
+# Stockfish 16: depth 18 is about 0.5 s per evaluation on one thread.
+JUDGE_DEPTH_KEY, THREADS_KEY, HASH_KEY, MAX_TIME_KEY = (
+    "chess.judge_depth", "chess.threads", "chess.hash_mb", "chess.max_time")
+JUDGE_DEPTH_DEFAULT, HASH_DEFAULT, MAX_TIME_DEFAULT = 18, 128, 3.0
+
+
+def auto_threads() -> int:
+    """Half the CPU cores, at most 4: the rest stays for Syne, the database
+    and Ollama."""
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def _num(v, default, lo, hi, cast=int):
+    try:
+        n = cast(float(str(v).strip().strip('"')))
+    except Exception:
+        return default
+    return max(lo, min(hi, n))
+
+
+async def get_engine_settings() -> dict:
+    """judge_depth 8-30 (18), threads 0 = auto or 1-64, hash_mb 16-4096 (128),
+    max_time 0.5-30 s (3) for level 20."""
+    from ..db.models import get_config
+    threads = _num(await get_config(THREADS_KEY, 0), 0, 0, 64)
+    return {
+        "judge_depth": _num(await get_config(JUDGE_DEPTH_KEY, JUDGE_DEPTH_DEFAULT),
+                            JUDGE_DEPTH_DEFAULT, 8, 30),
+        "threads": threads or auto_threads(),
+        "hash_mb": _num(await get_config(HASH_KEY, HASH_DEFAULT), HASH_DEFAULT, 16, 4096),
+        "max_time": _num(await get_config(MAX_TIME_KEY, MAX_TIME_DEFAULT), MAX_TIME_DEFAULT,
+                         0.5, 30.0, float),
+    }
+
+
+async def _engine_settings_safe() -> dict:
+    try:
+        return await get_engine_settings()
+    except Exception as e:
+        logger.warning(f"chess engine settings unreadable, using defaults: {e}")
+        return {"judge_depth": JUDGE_DEPTH_DEFAULT, "threads": auto_threads(),
+                "hash_mb": HASH_DEFAULT, "max_time": MAX_TIME_DEFAULT}
+
+
+def move_time(level: int, settings: dict) -> float:
+    """1 s for the Elo levels (their calibration); max_time for level 20."""
+    return settings.get("max_time", MAX_TIME_DEFAULT) if level_elo(level) is None else MOVE_TIME
+
+
+async def _apply_resources(engine, settings: dict) -> None:
+    await _configure(engine, {"Threads": settings["threads"], "Hash": settings["hash_mb"]})
+
 async def engine_move(board, level: int) -> str:
     """Stockfish's move as UCI. Raises when the binary is missing or fails."""
     import chess.engine
     path = stockfish_path()
     if not path:
         raise RuntimeError(f"Stockfish is not installed on the server ({INSTALL_HINT})")
+    settings = await _engine_settings_safe()
     transport, engine = await chess.engine.popen_uci(path)
     try:
+        await _apply_resources(engine, settings)
         await _configure(engine, strength_options(level))
-        result = await engine.play(board, chess.engine.Limit(time=MOVE_TIME))
+        result = await engine.play(board, chess.engine.Limit(time=move_time(level, settings)))
         return result.move.uci()
     finally:
         try:
@@ -630,14 +793,17 @@ async def engine_move(board, level: int) -> str:
             transport.close()
 
 
-async def engine_analyse(board, depth: int = 16, lines: int = 3) -> list:
+async def engine_analyse(board, depth: Optional[int] = None, lines: int = 3) -> list:
     """[(score text, best line in SAN)] for the position, best first."""
     import chess.engine
     path = stockfish_path()
     if not path:
         raise RuntimeError(f"Stockfish is not installed on the server ({INSTALL_HINT})")
+    settings = await _engine_settings_safe()
+    depth = depth or settings["judge_depth"]
     transport, engine = await chess.engine.popen_uci(path)
     try:
+        await _apply_resources(engine, settings)
         infos = await engine.analyse(board, chess.engine.Limit(depth=depth), multipv=lines)
     finally:
         try:
@@ -656,17 +822,19 @@ class EngineSession:
     """One Stockfish process for all the work of one move: judging the
     user's move at full strength and playing Syne's move at its level."""
 
-    ANALYSIS_DEPTH = 12
-
     def __init__(self, path: str):
         self.path = path
         self.engine = None
         self.transport = None
         self._strength = "unset"
+        self.settings = {"judge_depth": JUDGE_DEPTH_DEFAULT, "threads": 1,
+                         "hash_mb": HASH_DEFAULT, "max_time": MAX_TIME_DEFAULT}
 
     async def __aenter__(self):
         import chess.engine
+        self.settings = await _engine_settings_safe()
         self.transport, self.engine = await chess.engine.popen_uci(self.path)
+        await _apply_resources(self.engine, self.settings)
         return self
 
     async def __aexit__(self, *exc):
@@ -688,7 +856,7 @@ class EngineSession:
         +-100000 minus the distance."""
         import chess.engine
         await self._set_strength(None)
-        info = await self.engine.analyse(board, chess.engine.Limit(depth=self.ANALYSIS_DEPTH))
+        info = await self.engine.analyse(board, chess.engine.Limit(depth=self.settings["judge_depth"]))
         score = info["score"].pov(board.turn).score(mate_score=100000)
         pv = info.get("pv") or []
         return score, (pv[0].uci() if pv else "")
@@ -696,7 +864,7 @@ class EngineSession:
     async def play(self, board, level: int) -> str:
         import chess.engine
         await self._set_strength(level)
-        result = await self.engine.play(board, chess.engine.Limit(time=MOVE_TIME))
+        result = await self.engine.play(board, chess.engine.Limit(time=move_time(level, self.settings)))
         return result.move.uci()
 
 
@@ -784,9 +952,79 @@ async def save_game(game: dict) -> None:
     async with get_connection() as conn:
         await conn.execute(
             "UPDATE chess_games SET moves = $2, players = $3::jsonb, status = $4, "
-            "result = $5, reason = $6, undos = $7, updated_at = NOW() WHERE id = $1",
+            "result = $5, reason = $6, undos = $7, evals = $8::jsonb, updated_at = NOW() "
+            "WHERE id = $1",
             game["id"], game["moves"], json.dumps(_players(game)), game["status"],
-            game.get("result"), game.get("reason"), int(game.get("undos") or 0))
+            game.get("result"), game.get("reason"), int(game.get("undos") or 0),
+            json.dumps(evals_of(game)))
+
+
+def evals_of(game: dict) -> list:
+    """[[ply, centipawns from White's side], ...]: the evaluation at each of
+    the user's turns (v1.25.43)."""
+    e = game.get("evals") or []
+    if isinstance(e, str):
+        try:
+            e = json.loads(e)
+        except Exception:
+            e = []
+    return [list(x) for x in e if isinstance(x, (list, tuple)) and len(x) == 2]
+
+
+def record_eval(game: dict, ply: int, cp_white: int) -> None:
+    e = [x for x in evals_of(game) if x[0] < ply]
+    e.append([ply, int(cp_white)])
+    game["evals"] = e
+
+
+def trim_evals(game: dict, ply: int) -> None:
+    """Drop evaluations after ply (undo)."""
+    game["evals"] = [x for x in evals_of(game) if x[0] <= ply]
+
+
+TREND_FLAT = 15   # centipawns: less is 'about the same'
+
+
+def user_cps(game: dict) -> list:
+    sign = 1 if game["human_color"] == "white" else -1
+    return [sign * cp for _, cp in evals_of(game)]
+
+
+def trend(game: dict) -> Optional[tuple]:
+    """(text for the note, (picture text, colour)) for the change since the
+    user's previous turn, or None before the second evaluation."""
+    cps = user_cps(game)
+    if len(cps) < 2:
+        return None
+    delta = cps[-1] - cps[-2]
+    if abs(cps[-1]) >= 90000 or abs(cps[-2]) >= 90000:
+        delta = 0 if (cps[-1] > 0) == (cps[-2] > 0) else delta
+    if abs(delta) < TREND_FLAT:
+        return ("about the same as at the user's previous turn",
+                ("= " + _pawns(cps[-1]), (180, 180, 180)))
+    if delta > 0:
+        return (f"improved by {min(delta, 9999) / 100:.2f} since the user's previous turn",
+                (f"\u25b2{min(delta, 9999) / 100:.2f}  {_pawns(cps[-1])}", (110, 200, 120)))
+    return (f"worse by {min(-delta, 9999) / 100:.2f} since the user's previous turn",
+            (f"\u25bc{min(-delta, 9999) / 100:.2f}  {_pawns(cps[-1])}", (230, 110, 100)))
+
+
+def eval_summary(game: dict) -> str:
+    """Highs, lows and the biggest swing of the game for the user."""
+    ev = evals_of(game)
+    cps = user_cps(game)
+    if len(cps) < 2:
+        return ""
+    move_no = lambda ply: ply // 2 + 1
+    hi = max(range(len(cps)), key=lambda i: cps[i])
+    lo = min(range(len(cps)), key=lambda i: cps[i])
+    drops = [(cps[i] - cps[i + 1], i + 1) for i in range(len(cps) - 1)]
+    drop, at = max(drops)
+    text = (f"Evaluation for the user over the game: best {_pawns(cps[hi])} at move "
+            f"{move_no(ev[hi][0])}, worst {_pawns(cps[lo])} at move {move_no(ev[lo][0])}")
+    if drop >= 100:
+        text += f"; the biggest drop, {min(drop, 9999) / 100:.2f}, came at move {move_no(ev[at][0])}"
+    return text + "."
 
 
 async def new_game(session_id, human_color: str, opponent: str, level: int) -> dict:
@@ -1183,14 +1421,20 @@ class ChessAbility(Ability):
             if done:
                 return await self._finish(game, board, *done,
                                           played=f"The user played {uci}; Syne played {reply}.{judged}")
-            await save_game(game)
             check = " Check." if board.is_check() else ""
             now = ""
             if eng and analysis:
                 cp, _ = await eng.evaluate(board)
-                now = f" Evaluation now for the user: {_pawns(cp)}."
-                if game["session_id"] in _marks:
-                    _marks[game["session_id"]]["eval"] = cp if human_white else -cp
+                record_eval(game, len(board.move_stack), cp if human_white else -cp)
+                now = f" Evaluation now for the user: {_pawns(cp)}"
+                tr = trend(game)
+                now += f" ({tr[0]})." if tr else "."
+                m = _marks.setdefault(game["session_id"], {})
+                m["eval"] = cp if human_white else -cp
+                m["history"] = user_cps(game)
+                if tr:
+                    m["trend"] = tr[1]
+            await save_game(game)
             return self._report(game, board, f"The user played {uci}; Syne played {reply}.{check}"
                                              f"{judged}{now} The user's move.{comment}")
         await save_game(game)
@@ -1216,11 +1460,28 @@ class ChessAbility(Ability):
         done = _outcome(board)
         if done:
             return await self._finish(game, board, *done, played=f"Syne played {uci}.")
-        await save_game(game)
         check = " Check." if board.is_check() else ""
-        tail = ("Say in the comment what this move aims at." if await get_analysis()
-                else PLAIN_NOTE)
-        return self._report(game, board, f"Syne played {uci}.{check} The user's move. " + tail)
+        analysis = await get_analysis()
+        now = ""
+        session = open_engine() if analysis else None
+        if session is not None:
+            try:
+                async with session as eng:
+                    cp, _ = await eng.evaluate(board)
+                human_white = game["human_color"] == "white"
+                record_eval(game, len(board.move_stack), cp if human_white else -cp)
+                tr = trend(game)
+                now = f" Evaluation now for the user: {_pawns(cp)}" + (f" ({tr[0]})." if tr else ".")
+                m = _marks.setdefault(game["session_id"], {})
+                m["eval"] = cp if human_white else -cp
+                m["history"] = user_cps(game)
+                if tr:
+                    m["trend"] = tr[1]
+            except Exception as e:
+                logger.warning(f"chess evaluation after the reply failed: {e}")
+        await save_game(game)
+        tail = ("Say in the comment what this move aims at." if analysis else PLAIN_NOTE)
+        return self._report(game, board, f"Syne played {uci}.{check}{now} The user's move. " + tail)
 
     async def _undo(self, game, conv) -> dict:
         """Take back the user's last move (v1.25.35, Riyo 28 Dec 2026): with
@@ -1250,6 +1511,7 @@ class ChessAbility(Ability):
             players.pop()
         game["players"] = players
         game["undos"] = int(game.get("undos") or 0) + 1
+        trim_evals(game, len(board.move_stack))
         await save_game(game)
         _marks.pop(game["session_id"], None)
         _shown.pop(game["session_id"], None)
@@ -1319,8 +1581,10 @@ class ChessAbility(Ability):
         else:
             verdict = "Syne wins"
         undos = int(game.get("undos") or 0)
+        summary = eval_summary(game)
         text = (f"{played} Game over: {verdict} ({result}, {reason}). Undos in this game: "
-                f"{undos}.\n\nPGN:\n{pgn_of(game, board)}")
+                f"{undos}." + (f" {summary}" if summary else "") +
+                f"\n\nPGN:\n{pgn_of(game, board)}")
         return self._report(game, board, text.strip(), final=True)
 
     async def _analyse(self, params, session_id) -> dict:
@@ -1352,7 +1616,7 @@ class ChessAbility(Ability):
         try:
             lines = await engine_analyse(board)
             body = "\n".join(f"{i + 1}. {s}: {pv}" for i, (s, pv) in enumerate(lines))
-            text = f"{head}\nStockfish (depth 16), best lines:\n{body}"
+            text = f"{head}\nStockfish, best lines:\n{body}"
         except RuntimeError as e:
             legal = " ".join(sorted(m.uci() for m in board.legal_moves))
             text = f"{head}\n{e}. Analyse it yourself. Legal moves: {legal}"
@@ -1382,6 +1646,8 @@ class ChessAbility(Ability):
             path = os.path.join(self.get_output_dir(session_id=str(game["session_id"])),
                                 f"chess_{game['session_id']}.png")
             marks = _marks.pop(game["session_id"], None) or {}
+            if "history" not in marks and len(evals_of(game)) >= 2:
+                marks["history"] = user_cps(game)
             _shown[game["session_id"]] = dict(marks)
             render_board(board, path, white_bottom=game["human_color"] == "white",
                          marks=marks or None)
@@ -1390,6 +1656,8 @@ class ChessAbility(Ability):
                 text += ("\nThe picture shows the analysis: a badge on the user's move "
                          "(! best, \u2713 good, ?! inaccuracy, ? mistake, ?? blunder), a green "
                          "arrow for the better move when there was one, the evaluation bar "
-                         "on the left.")
+                         "on the left; under the board the pieces each side took, the change "
+                         "since the user's previous turn and the evaluation graph (up = better "
+                         "for the user).")
                 out["result"] = text
         return out

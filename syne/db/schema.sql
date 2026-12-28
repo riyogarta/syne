@@ -1689,6 +1689,7 @@ CREATE TABLE IF NOT EXISTS chess_games (
     result VARCHAR(10),                    -- 1-0, 0-1, 1/2-1/2
     reason TEXT,
     undos INTEGER NOT NULL DEFAULT 0,      -- moves taken back (v1.25.35)
+    evals JSONB NOT NULL DEFAULT '[]',     -- [[ply, cp from White]] at the user's turns (v1.25.43)
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -1709,3 +1710,12 @@ ON CONFLICT (key) DO NOTHING;
 INSERT INTO config (key, value, description) VALUES
     ('chess.undo', 'false', 'Chess: on request the user takes back their last move (and Syne''s reply). false (default) = no undo. Set via /chess.')
 ON CONFLICT (key) DO NOTHING;
+
+-- Chess engine resources (v1.25.43)
+INSERT INTO config (key, value, description) VALUES
+    ('chess.judge_depth', '18', 'Chess: Stockfish search depth for judging the user''s move and for analyse (8-30). About 0.5 s per evaluation at 18 on one thread. Same for every level: it judges the user, not Syne.'),
+    ('chess.threads', '0', 'Chess: Stockfish threads (0 = auto: half the CPU cores, at most 4).'),
+    ('chess.hash_mb', '128', 'Chess: Stockfish hash table in MB (16-4096), used only while it runs.'),
+    ('chess.max_time', '3', 'Chess: Stockfish thinking time per move in seconds at level 20 (0.5-30). Levels 1-19 use 1 s, their Elo calibration.')
+ON CONFLICT (key) DO NOTHING;
+ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS evals JSONB NOT NULL DEFAULT '[]';
