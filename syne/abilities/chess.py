@@ -41,7 +41,11 @@ INSTALL_HINT = "sudo apt install stockfish"
 COMMENT_NOTE = (
     "Comment on this move in 2-4 sentences, in the user's language: how good the "
     "user's move was (use the engine label when there is one, and say the better "
-    "move when it names one), what Syne's move aims at, and any threat on the board now."
+    "move when it names one), what Syne's move aims at, and any threat on the board now. "
+    "Before you answer, draw on the picture what the comment names: "
+    "chess(action='annotate', arrows=[...], squares=[...]), e.g. arrows=['c4f7','c5f2'], "
+    "squares=['f7'] for 'your bishop eyes f7, mine eyes f2'. Draw every arrow or target "
+    "the comment mentions, nothing it does not mention; at most 6 of each."
 )
 NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading of the position."
 
@@ -227,6 +231,30 @@ def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int):
         ld.polygon([(x1, y1), left, right], fill=col)
         img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
 
+    # ideas the comment names (v1.25.31): orange arrows, red rings on targets
+    ideas = marks.get("ideas") or []
+    rings = marks.get("rings") or []
+    if ideas or rings:
+        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        for a, b in ideas:
+            (x0, y0), (x1, y1) = center(a), center(b)
+            ang = math.atan2(y1 - y0, x1 - x0)
+            # the tip stops short of the centre, so a ring on the target stays clear
+            x1, y1 = x1 - sq * 0.22 * math.cos(ang), y1 - sq * 0.22 * math.sin(ang)
+            head = sq * 0.5
+            bx, by = x1 - head * 0.85 * math.cos(ang), y1 - head * 0.85 * math.sin(ang)
+            col = (235, 130, 20, 190)
+            ld.line([(x0, y0), (bx, by)], fill=col, width=int(sq * 0.15))
+            ld.polygon([(x1, y1),
+                        (x1 - head * math.cos(ang - 0.55), y1 - head * math.sin(ang - 0.55)),
+                        (x1 - head * math.cos(ang + 0.55), y1 - head * math.sin(ang + 0.55))], fill=col)
+        for sqr in rings:
+            cx, cy = center(sqr)
+            r = sq * 0.44
+            ld.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(210, 40, 40, 220), width=5)
+        img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
     d = ImageDraw.Draw(img)
     # the user's move: a badge in the corner of its square
     badge = marks.get("badge")
@@ -402,6 +430,12 @@ def judge_text(board_before, mv, before: tuple, after_cp_for_user: int) -> str:
 
 # marks waiting for the next picture of a chat (model mode draws after its reply)
 _marks: dict = {}
+# marks of the last picture per chat: annotate draws the ideas over them
+_shown: dict = {}
+
+_SQ_RE = re.compile(r"^[a-h][1-8]$")
+_ARROW_RE = re.compile(r"^([a-h][1-8])\s*[-x ]?\s*([a-h][1-8])$")
+IDEA_LIMIT = 6
 
 
 def _score_text(score) -> str:
@@ -532,7 +566,8 @@ class ChessAbility(Ability):
                     "the USER's move, only one the user wrote in their message; action=reply plays "
                     "YOUR move when you are the opponent (model mode), picked from the legal moves "
                     "the tool listed; action=status shows the board; action=resign ends the game "
-                    "for the user; action=draw is the user's draw offer; action=accept_draw accepts "
+                    "for the user; action=annotate draws the ideas of your comment (arrows, ringed "
+                    "squares) on this turn's board picture; action=draw is the user's draw offer; action=accept_draw accepts "
                     "it (model mode); action=analyse evaluates a PGN, FEN or move list. Every reply "
                     "sends a picture of the board."
                 ),
@@ -540,8 +575,12 @@ class ChessAbility(Ability):
                     "type": "object",
                     "properties": {
                         "action": {"type": "string",
-                                   "enum": ["start", "restart", "move", "reply", "status", "resign",
-                                            "draw", "accept_draw", "analyse"]},
+                                   "enum": ["start", "restart", "move", "reply", "annotate", "status",
+                                            "resign", "draw", "accept_draw", "analyse"]},
+                        "arrows": {"type": "array", "items": {"type": "string"},
+                                   "description": "For annotate: arrows from-to, e.g. ['c4f7', 'c5f2']"},
+                        "squares": {"type": "array", "items": {"type": "string"},
+                                    "description": "For annotate: squares to ring, e.g. ['f7']"},
                         "move": {"type": "string", "description": "Coordinates, e.g. e2e4 or e7e8q"},
                         "color": {"type": "string", "enum": ["white", "black", "random"],
                                   "description": "The user's colour for start/restart (default random)"},
@@ -579,7 +618,9 @@ class ChessAbility(Ability):
             "- The tool sends the board picture. After every move comment in 2-4 "
             "sentences: the quality of the user's move (the engine label when the tool "
             "gives one, with the better move), the idea of Syne's move, threats now. "
-            "Say the moves in coordinates.\n"
+            "Say the moves in coordinates. Then draw what the comment names with "
+            "chess(action='annotate', arrows=['c4f7'], squares=['f7']) before you answer: "
+            "the words and the picture must match.\n"
             "- An illegal move is refused with the reason: tell the user, the board "
             "did not change."
         )
@@ -624,6 +665,8 @@ class ChessAbility(Ability):
                 return await self._move(game, params, conv)
             if action == "reply":
                 return await self._reply(game, params)
+            if action == "annotate":
+                return self._annotate(game, params)
             if action == "status":
                 return self._report(game, board_of(game), "Current position.")
             if action == "resign":
@@ -769,6 +812,36 @@ class ChessAbility(Ability):
         return self._report(game, board, f"Syne played {uci}.{check} The user's move. "
                                          "Say in the comment what this move aims at.")
 
+    def _annotate(self, game, params) -> dict:
+        """Draw the ideas of the comment on the last picture (v1.25.31): the
+        picture of this turn is redrawn in place, so one picture is sent."""
+        import chess
+        ideas, rings, bad = [], [], []
+        for a in (params.get("arrows") or [])[:IDEA_LIMIT]:
+            m = _ARROW_RE.match(str(a).strip().lower())
+            if m and m.group(1) != m.group(2):
+                ideas.append((chess.parse_square(m.group(1)), chess.parse_square(m.group(2))))
+            else:
+                bad.append(str(a))
+        for q in (params.get("squares") or [])[:IDEA_LIMIT]:
+            q = str(q).strip().lower()
+            if _SQ_RE.match(q):
+                rings.append(chess.parse_square(q))
+            else:
+                bad.append(q)
+        if not ideas and not rings:
+            return {"success": False, "error": "give arrows like 'c4f7' and/or squares like 'f7'"}
+        board = board_of(game)
+        marks = dict(_shown.get(game["session_id"]) or {})
+        marks["ideas"], marks["rings"] = ideas, rings
+        path = os.path.join(self.get_output_dir(session_id=str(game["session_id"])),
+                            f"chess_{game['session_id']}.png")
+        render_board(board, path, white_bottom=game["human_color"] == "white", marks=marks)
+        note = f"Drawn: {len(ideas)} arrow(s), {len(rings)} square(s)."
+        if bad:
+            note += f" Skipped (not coordinates): {', '.join(bad)}."
+        return {"success": True, "result": note, "media": path}
+
     async def _draw_offer(self, game) -> dict:
         board = board_of(game)
         if game["opponent"] == "model":
@@ -859,8 +932,10 @@ class ChessAbility(Ability):
         if final or not (game["opponent"] == "model" and syne_to_move):
             path = os.path.join(self.get_output_dir(session_id=str(game["session_id"])),
                                 f"chess_{game['session_id']}.png")
+            marks = _marks.pop(game["session_id"], None) or {}
+            _shown[game["session_id"]] = dict(marks)
             render_board(board, path, white_bottom=game["human_color"] == "white",
-                         marks=_marks.pop(game["session_id"], None))
+                         marks=marks or None)
             out["media"] = path
             if "Engine on the user's move" in text or "better was" in text:
                 text += ("\nThe picture shows the analysis: a badge on the user's move "

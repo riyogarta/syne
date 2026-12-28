@@ -268,3 +268,21 @@ def test_model_mode_marks_wait_for_the_reply(db, monkeypatch):
     run(db, {"action": "move", "move": "a2a3"})
     run(db, {"action": "reply", "move": "e7e5"})
     assert seen[-1] and seen[-1]["badge"] == (chess.A3, "blunder")
+
+
+
+def test_annotate_draws_the_comment_on_the_same_picture(db, monkeypatch):
+    seen = []
+    real = C.render_board
+    monkeypatch.setattr(C, "render_board",
+                        lambda b, p, white_bottom=True, marks=None: (seen.append((p, marks)), real(b, p, white_bottom, marks))[1])
+    monkeypatch.setattr(C, "open_engine", lambda: _FakeEngine())
+    run(db, {"action": "start", "color": "white"})
+    r1 = run(db, {"action": "move", "move": "a2a3"})
+    assert "chess(action='annotate'" in r1["result"]
+    r2 = run(db, {"action": "annotate", "arrows": ["c8f5", "e2-e4", "zz"], "squares": ["f7"]})
+    assert r2["success"] and r2["media"] == r1["media"] and "Skipped" in r2["result"]
+    p, m = seen[-1]
+    assert m["ideas"] == [(chess.C8, chess.F5), (chess.E2, chess.E4)] and m["rings"] == [chess.F7]
+    assert m["badge"] == (chess.A3, "blunder")      # the engine marks stay
+    assert not run(db, {"action": "annotate"})["success"]
