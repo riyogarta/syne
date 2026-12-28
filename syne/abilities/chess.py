@@ -537,9 +537,23 @@ def render_board(board, path: str, white_bottom: bool = True, marks: Optional[di
     if marks:
         img = _draw_marks(img, marks, white_bottom, sq, margin)
     img = _add_panels(img, board, white_bottom, marks or {}, margin, sq)
+    img = _square(img)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     img.save(path, "PNG")
     return path
+
+
+def _square(img):
+    """Pad the picture to a square (v1.25.46): chat apps crop a tall picture
+    in the message bubble (the board's bottom rows or the graph went
+    missing); a square is shown whole everywhere."""
+    from PIL import Image
+    side = max(img.width, img.height)
+    if img.width == img.height:
+        return img
+    out = Image.new("RGB", (side, side), (49, 46, 43))
+    out.paste(img, ((side - img.width) // 2, (side - img.height) // 2))
+    return out
 
 
 # ── captured pieces, trend and evaluation graph (v1.25.43, Riyo 28 Dec 2026) ──

@@ -257,7 +257,8 @@ def test_analysis_drawn_on_the_board(db, monkeypatch, tmp_path):
     assert m["arrow"] == (chess.E2, chess.E4) and isinstance(m["eval"], int)
     assert "green arrow" in r["result"]
     from PIL import Image
-    assert Image.open(r["media"]).width > 576   # the evaluation bar widens it
+    im = Image.open(r["media"])
+    assert im.width == im.height and im.width > 576   # square
 
 
 def test_model_mode_marks_wait_for_the_reply(db, monkeypatch):
@@ -607,7 +608,8 @@ def test_turns_record_evals_and_draw_the_graph(db, monkeypatch):
 def test_picture_has_capture_strips_without_analysis(tmp_path):
     from PIL import Image
     p = C.render_board(chess.Board(), str(tmp_path / "x.png"))
-    assert Image.open(p).height == 568 + 68
+    im = Image.open(p)
+    assert im.height == 568 + 68 and im.width == im.height   # square, not cropped in chat
 
 
 
