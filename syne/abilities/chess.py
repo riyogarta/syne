@@ -581,12 +581,6 @@ def _add_panels(img, board, white_bottom: bool, marks: dict, margin: int, sq: in
     out.paste(img, (0, strip))
     d = ImageDraw.Draw(out)
     board_x0 = w - (margin * 2 + sq * 8) + margin   # the board, right of the bar
-    # light strips, so pieces of both colours read
-    tray = (128, 122, 112)
-    d.rectangle([board_x0, 3, board_x0 + sq * 8, strip - 3], fill=tray)
-    # the user's tray leaves room on the right for the trend
-    d.rectangle([board_x0, strip + img.height + 3, board_x0 + sq * 8 - 150,
-                 strip * 2 + img.height - 3], fill=tray)
     font, _ = _font(15)
     small = 22
     caps = captured(board)
@@ -599,7 +593,13 @@ def _add_panels(img, board, white_bottom: bool, marks: dict, margin: int, sq: in
             sym = sym if side == chess.WHITE else sym.upper()   # the taken piece's colour
             sp = _sprite(sym, small)
             if sp is not None:
-                out.paste(sp, (int(x), int(y - small / 2)), sp)
+                pos = (int(x), int(y - small / 2))
+                if sym.islower():
+                    # a dark piece on the dark background: a thin light edge
+                    from PIL import ImageFilter
+                    edge = sp.getchannel("A").filter(ImageFilter.MaxFilter(3))
+                    out.paste((170, 170, 170), pos, edge)
+                out.paste(sp, pos, sp)
             else:
                 d.text((x + small / 2, y), sym, font=font, anchor="mm", fill=(220, 220, 220))
             x += small * 0.72
