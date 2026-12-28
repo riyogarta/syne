@@ -919,12 +919,20 @@ def _pawns(cp: int) -> str:
     return f"{cp / 100:+.2f}"
 
 
+MATE_CLIP = 2000   # centipawns: a mate counts as 20 pawns when scores are subtracted
+
+
+def _clip(cp: int) -> int:
+    """Mate scores (+-100000) capped so a difference between two scores stays in pawns."""
+    return max(-MATE_CLIP, min(MATE_CLIP, cp))
+
+
 def judge(board_before, mv, before: tuple, after_cp_for_user: int) -> tuple:
     """(one line on the user's move: quality, evaluation, the better move when
     it lost something; marks for the board picture)."""
     import chess
     best_cp, best_uci = before
-    loss = max(0, best_cp - after_cp_for_user)
+    loss = max(0, _clip(best_cp) - _clip(after_cp_for_user))
     label = classify(loss, mv.uci() == best_uci)
     line = (f"Engine on the user's move {lan(board_before, mv)}: {label} (evaluation for the user "
             f"{_pawns(after_cp_for_user)}, loss {loss / 100:.2f} pawns)")
@@ -1021,9 +1029,7 @@ def trend(game: dict) -> Optional[tuple]:
     cps = user_cps(game)
     if len(cps) < 2:
         return None
-    delta = cps[-1] - cps[-2]
-    if abs(cps[-1]) >= 90000 or abs(cps[-2]) >= 90000:
-        delta = 0 if (cps[-1] > 0) == (cps[-2] > 0) else delta
+    delta = _clip(cps[-1]) - _clip(cps[-2])
     if abs(delta) < TREND_FLAT:
         return ("about the same as at the user's previous turn",
                 ("= " + _pawns(cps[-1]), (180, 180, 180)))
@@ -1043,7 +1049,7 @@ def eval_summary(game: dict) -> str:
     move_no = lambda ply: ply // 2 + 1
     hi = max(range(len(cps)), key=lambda i: cps[i])
     lo = min(range(len(cps)), key=lambda i: cps[i])
-    drops = [(cps[i] - cps[i + 1], i + 1) for i in range(len(cps) - 1)]
+    drops = [(_clip(cps[i]) - _clip(cps[i + 1]), i + 1) for i in range(len(cps) - 1)]
     drop, at = max(drops)
     text = (f"Evaluation for the user over the game: best {_pawns(cps[hi])} at move "
             f"{move_no(ev[hi][0])}, worst {_pawns(cps[lo])} at move {move_no(ev[lo][0])}")
