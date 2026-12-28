@@ -73,6 +73,33 @@ def stockfish_path() -> str:
     return ""
 
 
+async def stockfish_check(timeout: float = 10.0) -> tuple[bool, str]:
+    """(ok, reason). Stockfish must be on the server and answer the UCI
+    handshake (v1.25.38, /chess checks it before Stockfish is picked)."""
+    import asyncio
+    path = stockfish_path()
+    if not path:
+        return False, "not installed"
+    try:
+        import chess.engine
+    except Exception as e:
+        return False, f"python-chess is missing: {e}"
+    transport = engine = None
+    try:
+        transport, engine = await asyncio.wait_for(chess.engine.popen_uci(path), timeout)
+        await asyncio.wait_for(engine.ping(), timeout)
+        return True, path
+    except Exception as e:
+        return False, f"{path} does not start: {type(e).__name__}: {e}"[:300]
+    finally:
+        try:
+            if engine is not None:
+                await asyncio.wait_for(engine.quit(), 5)
+        except Exception:
+            if transport is not None:
+                transport.close()
+
+
 def clamp_level(v) -> int:
     try:
         n = int(float(str(v).strip().strip('"')))

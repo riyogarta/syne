@@ -3599,7 +3599,23 @@ Or just send me a message!"""
 
         parts = data.split(":")
         note = ""
-        if len(parts) == 3 and parts[1] == "opp" and parts[2] in OPPONENTS:
+        sf_bad = ""
+        if len(parts) == 3 and parts[1] == "opp" and parts[2] == "stockfish":
+            # v1.25.38: Stockfish is picked only when it runs on the server
+            from ..abilities.chess import stockfish_check, INSTALL_HINT
+            ok, why = await stockfish_check()
+            if not ok:
+                import html as _html
+                if why == "not installed":
+                    sf_bad = ("⚠️ Stockfish is not installed on the server, so it was not "
+                              f"picked. Install it there:\n<code>{INSTALL_HINT}</code>\n"
+                              "then press Stockfish again. No restart needed.")
+                else:
+                    sf_bad = ("⚠️ Stockfish was found but does not run, so it was not "
+                              f"picked:\n<code>{_html.escape(why)}</code>")
+        if sf_bad:
+            note = sf_bad
+        elif len(parts) == 3 and parts[1] == "opp" and parts[2] in OPPONENTS:
             opp = parts[2]
             await set_config(OPPONENT_KEY, opp)
             reg = self.agent.abilities if self.agent else None
