@@ -166,6 +166,17 @@ def nearest_level(elo) -> int:
     return min(range(1, 20), key=lambda lv: (abs(level_elo(lv) - e), lv))
 
 
+def game_opponent(params: dict) -> Optional[str]:
+    """The opponent the user named for this game (v1.25.45): 'model' or
+    'stockfish'; an Elo or level alone means Stockfish. None = not named."""
+    opp = str(params.get("opponent") or "").strip().lower()
+    if opp in ("model", "stockfish"):
+        return opp
+    if params.get("elo") not in (None, "") or params.get("level") not in (None, ""):
+        return "stockfish"
+    return None
+
+
 def clamp_level(v) -> int:
     try:
         n = int(float(str(v).strip().strip('"')))
@@ -1155,6 +1166,10 @@ class ChessAbility(Ability):
                         "mate": {"type": "boolean", "description": "For a move said in words: gives mate"},
                         "color": {"type": "string", "enum": ["white", "black", "random"],
                                   "description": "The user's colour for start/restart (default random)"},
+                        "opponent": {"type": "string", "enum": ["model", "stockfish"],
+                                     "description": "For start/restart, only when the user names "
+                                                    "the opponent for this game: the chat model or "
+                                                    "Stockfish. Omit to use the /chess default."},
                         "elo": {"type": "string",
                                 "description": "Stockfish only, for start/restart, only when the user "
                                                "names one: the Elo to play (e.g. '1870', or 'max'); "
@@ -1184,6 +1199,10 @@ class ChessAbility(Ability):
             return "- Status: **off** (the owner turns it on with /chess)\n" + off_rule
         return off_rule + (
             "- One board per chat; in a group every member plays the same side.\n"            "- Notation: " + NOTATION_NOTE + "\n"
+            "- Opponent per game: when the user names one ('play against the model', "
+            "'against Stockfish'), pass opponent with start or restart; an Elo or level "
+            "alone means Stockfish. Not named: the /chess default; restart keeps the "
+            "running game's opponent. /chess off still means no chess at all.\n"
             "- Stockfish strength per game: when the user names an Elo ('play at Elo "
             "1870') or a level, pass elo / level with start or restart; the tool picks the "
             "nearest level (1-19 = Elo 1350-3150, 20 = max) and says which. Not named: the "
@@ -1244,16 +1263,20 @@ class ChessAbility(Ability):
             return {"success": False, "error": "chess is turned off (the owner turns it on with /chess)"}
         conv = context.get("conv")
         try:
+            if action in ("start", "restart"):
+                named = game_opponent(params)
             if action == "start":
-                return await self._start(session_id, params, opponent, level)
+                return await self._start(session_id, params, named or opponent, level)
             if action == "restart":
                 old = await load_game(session_id)
                 if old is not None:
                     old["status"], old["result"], old["reason"] = "done", "*", "restarted"
                     await save_game(old)
-                if (old is not None and old.get("opponent") == "stockfish" == opponent
-                        and params.get("elo") in (None, "") and params.get("level") in (None, "")):
-                    level = clamp_level(old.get("level"))   # 'ulang' plays the same strength
+                if old is not None and not named:
+                    # 'restart' plays the same opponent and strength unless new ones are named
+                    opponent = old.get("opponent") or opponent
+                    if opponent == "stockfish":
+                        level = clamp_level(old.get("level"))
                 r = await self._start(session_id, params, opponent, level)
                 if r.get("success") and old is not None:
                     r["result"] = (f"The previous game ({len((old.get('moves') or '').split())} "
@@ -1315,8 +1338,8 @@ class ChessAbility(Ability):
         note = f"New game. The user plays {color}."
         if opponent == "stockfish":
             note += f" Opponent: Stockfish level {level_label(level)}{asked}."
-        elif params.get("elo") not in (None, "") or params.get("level") not in (None, ""):
-            note += " Opponent: the chat model, which has no level or Elo (Stockfish only)."
+        else:
+            note += " Opponent: the chat model (no level or Elo; those are for Stockfish)."
         if color == "black":
             if opponent == "stockfish":
                 mv = await engine_move(board, game["level"])

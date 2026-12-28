@@ -437,8 +437,9 @@ def test_elo_per_game_and_default(db):
 
 def test_model_mode_has_no_level(db):
     db.state["opp"] = "model"
-    r = run(db, {"action": "start", "color": "white", "elo": "2000"}, text="main elo 2000")
-    assert r["success"] and "no level or Elo" in r["result"]
+    r = run(db, {"action": "start", "color": "white", "opponent": "model", "elo": "2000"},
+            text="lawan model elo 2000")
+    assert r["success"] and "no level or Elo" in r["result"] and db.games[7]["opponent"] == "model"
 
 
 def test_black_start_uses_the_games_level(db, monkeypatch):
@@ -607,3 +608,27 @@ def test_picture_has_capture_strips_without_analysis(tmp_path):
     from PIL import Image
     p = C.render_board(chess.Board(), str(tmp_path / "x.png"))
     assert Image.open(p).height == 568 + 68
+
+
+
+def test_opponent_per_game(db, monkeypatch):
+    # default Stockfish, this game against the model
+    r = run(db, {"action": "start", "color": "white", "opponent": "model"}, text="lawan model")
+    assert db.games[7]["opponent"] == "model" and "the chat model" in r["result"]
+    r = run(db, {"action": "restart", "color": "white"}, text="ulang")
+    assert db.games[7]["opponent"] == "model"            # restart keeps it
+    run(db, {"action": "resign"})
+    run(db, {"action": "start", "color": "white"}, text="main lagi")
+    assert db.games[7]["opponent"] == "stockfish"        # new game: the default
+    run(db, {"action": "resign"})
+    # default model, an Elo alone means Stockfish
+    db.state["opp"] = "model"
+    r = run(db, {"action": "start", "color": "white", "elo": "1800"}, text="elo 1800")
+    assert db.games[7]["opponent"] == "stockfish" and db.games[7]["level"] == 5
+    run(db, {"action": "resign"})
+    monkeypatch.setattr(C, "stockfish_path", lambda: "")
+    r = run(db, {"action": "start", "opponent": "stockfish"}, text="lawan stockfish")
+    assert not r["success"] and C.INSTALL_HINT in r["error"]
+    db.state["opp"] = "off"
+    r = run(db, {"action": "start", "opponent": "model"}, text="lawan model")
+    assert not r["success"] and "/chess" in r["error"]
