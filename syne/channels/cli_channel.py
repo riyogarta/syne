@@ -1587,12 +1587,154 @@ def _reset_editor_to_single():
     _to_output()
 
 
-def _blocking_read_line(history: list[str]) -> str | None:
-    """Read a line with editing in the fixed prompt area. Blocking."""
+# ── Typing while an answer runs (v1.25.27, Riyo 28 Dec 2026) ──
+# The key reader only ran at the prompt, so keys typed during a turn were
+# echoed by the terminal in the middle of the answer. Now, during a turn,
+# keys go to the prompt line; Enter queues the message, and queued messages
+# are sent one by one when the answer is done. Text not sent yet comes back
+# in the prompt.
+_queued: list[str] = []
+_typed_ahead = ""
+
+
+class _TypeAhead:
+    """Key reader for the prompt line while a turn runs. cbreak mode: no
+    echo, keys one by one, Ctrl+C still interrupts the turn."""
+
+    def __init__(self) -> None:
+        self._thread = None
+        self._stop = _threading.Event()
+        self._old = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        try:
+            fd = sys.stdin.fileno()
+            if not os.isatty(fd):
+                return
+            self._old = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+            # Enter stays CR, so Ctrl+J (LF) is a new line as at the prompt
+            mode = termios.tcgetattr(fd)
+            mode[0] &= ~termios.ICRNL
+            termios.tcsetattr(fd, termios.TCSANOW, mode)
+        except Exception:
+            self._old = None
+            return
+        _write("\033[?2004h")
+        self._stop.clear()
+        self._draw()
+        self._thread = _threading.Thread(target=self._run, args=(fd,), daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        t, self._thread = self._thread, None
+        if t is None:
+            return
+        self._stop.set()
+        t.join(timeout=1.0)
+        if self._old is not None:
+            try:
+                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self._old)
+            except Exception:
+                pass
+            self._old = None
+
+    def _draw(self) -> None:
+        global _typed_ahead
+        n = len(_queued)
+        tag = f"{_DIM}[{n} queued]{_RESET} " if n else ""
+        tag_w = (len(f"[{n} queued]") + 1) if n else 0
+        room = max(1, _term_cols - _pw() - tag_w - 1)
+        shown = _typed_ahead.replace("\n", "\u23ce")[-room:]
+        _write(f"\0337\033[{_input_row};1H\033[2K{tag}{_prompt()}{shown}\0338")
+
+    def _run(self, fd: int) -> None:
+        global _typed_ahead
+        import codecs
+        dec = codecs.getincrementaldecoder("utf-8")(errors="ignore")
+        pending = b""
+        in_paste = False
+        while not self._stop.is_set():
+            try:
+                if not select.select([fd], [], [], 0.1)[0]:
+                    continue
+                data = os.read(fd, 1024)
+            except Exception:
+                return
+            if not data:
+                return
+            pending += data
+            changed = False
+            while pending:
+                if pending.startswith(b"\x1b[200~"):
+                    in_paste, pending = True, pending[6:]
+                    continue
+                if pending.startswith(b"\x1b[201~"):
+                    in_paste, pending = False, pending[6:]
+                    continue
+                b = pending[0]
+                if pending.startswith(b"\x1b\r"):
+                    # Alt+Enter: a new line, as at the prompt
+                    pending = pending[2:]
+                    _typed_ahead += "\n"
+                    changed = True
+                    continue
+                if b == 0x1b:
+                    # an escape sequence (arrows and the like): skipped
+                    if re.fullmatch(rb"\x1b(\[[0-9;?]*[ -/]*)?", pending):
+                        break   # incomplete: wait for the rest
+                    m = re.match(rb"\x1b(\[[0-9;?]*[ -/]*[@-~]|O.|.)", pending, re.S)
+                    pending = pending[m.end():]
+                    continue
+                pending = pending[1:]
+                if b == 0x0a or (b == 0x0d and in_paste):
+                    # Ctrl+J (and a line break in a paste): a new line
+                    if b == 0x0d and pending.startswith(b"\n"):
+                        pending = pending[1:]   # CRLF in a paste is one break
+                    _typed_ahead += "\n"
+                    changed = True
+                elif b == 0x0d:
+                    if _typed_ahead.strip():
+                        _queued.append(_typed_ahead)
+                        _typed_ahead = ""
+                    changed = True
+                elif b in (0x7f, 0x08):
+                    _typed_ahead = _typed_ahead[:-1]
+                    changed = True
+                elif b == 0x15:   # Ctrl+U: clear the line
+                    _typed_ahead = ""
+                    changed = True
+                elif b >= 0x20 or b == 0x09:
+                    ch = dec.decode(bytes([b]))
+                    if ch:
+                        _typed_ahead += " " if ch == "\t" else ch
+                        changed = True
+            if changed:
+                self._draw()
+
+
+_type_ahead = _TypeAhead()
+
+
+def _unqueue() -> None:
+    """Ctrl+C stops the turn: queued messages are not sent on their own;
+    they come back in the prompt with the text typed, to send or delete."""
+    global _typed_ahead
+    if _queued:
+        parts = _queued + ([_typed_ahead] if _typed_ahead else [])
+        _queued.clear()
+        _typed_ahead = "\n".join(parts)
+
+
+def _blocking_read_line(history: list[str], initial: str = "") -> str | None:
+    """Read a line with editing in the fixed prompt area. Blocking.
+    initial: text typed while the last answer was running (type-ahead)."""
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
-    buf = ""
-    cursor = 0
+    buf = initial or ""
+    cursor = len(buf)
     hist_idx = -1
     hist_save = ""
 
@@ -1600,6 +1742,8 @@ def _blocking_read_line(history: list[str]) -> str | None:
     # The cursor shows only while it is the user's turn to type (v1.24.53).
     # v1.25.18: the mode's own mark, so [server] shows before anything is typed
     _write(f"\033[{_input_row};1H\033[2K{_prompt()}\033[?2004h\033[?25h")
+    if buf:
+        _redraw_input(buf, cursor)
 
     try:
         tty.setraw(fd)
@@ -2665,7 +2809,14 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
 
                     _write(f"\n  {_BOLD}Allow edit to {os.path.basename(file_path)}?{_RESET} (y/a/n): \033[?25h")
                     loop = asyncio.get_running_loop()
-                    resp = await loop.run_in_executor(None, lambda: input().strip().lower())
+                    # the question needs the keyboard: type-ahead pauses
+                    _ta_on = _type_ahead._thread is not None
+                    _type_ahead.stop()
+                    try:
+                        resp = await loop.run_in_executor(None, lambda: input().strip().lower())
+                    finally:
+                        if _ta_on:
+                            _type_ahead.start()
                     if resp in ("y", "yes"):
                         return True, ""
                     elif resp in ("a", "always"):
@@ -2895,11 +3046,17 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                     _update_check = None
                 # Move cursor to input area and read
                 _move_to_input()
-                globals()["_at_prompt"] = True
-                try:
-                    user_input = await loop.run_in_executor(None, _blocking_read_line, _history)
-                finally:
-                    globals()["_at_prompt"] = False
+                if _queued:
+                    # typed while the last answer ran (v1.25.27)
+                    user_input = _queued.pop(0)
+                else:
+                    globals()["_at_prompt"] = True
+                    _initial, globals()["_typed_ahead"] = _typed_ahead, ""
+                    try:
+                        user_input = await loop.run_in_executor(
+                            None, _blocking_read_line, _history, _initial)
+                    finally:
+                        globals()["_at_prompt"] = False
             except KeyboardInterrupt:
                 now = time.time()
                 if now - _last_ctrl_c < 0.5:
@@ -3157,7 +3314,11 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         _write("\n")
                     outgoing = "".join(_pending_terminal) + user_input + attached
                     node_client.server_mode_refused = False
-                    await node_client.send_message(outgoing, cwd=cwd, attachments=files, server=_server_mode)
+                    _type_ahead.start()
+                    try:
+                        await node_client.send_message(outgoing, cwd=cwd, attachments=files, server=_server_mode)
+                    finally:
+                        _type_ahead.stop()
                     # Cleared only once sent (review 28 Dec 2026): a send that
                     # fails keeps the "!" output and the pasted images for ↑.
                     _pending_terminal.clear()
@@ -3182,6 +3343,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                 except (KeyboardInterrupt, asyncio.CancelledError):
                     _stop_spinner()
                     _write(f"{_RESET}\n  {_DIM_YELLOW}Cancelled{_RESET}\n")
+                    _unqueue()
                 except Exception as e:
                     # v1.25.20: no connection no longer closes the CLI; the
                     # mode ([server] or not) stays as it was
@@ -3259,11 +3421,15 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         conversation_label=user.get("display_name") or user.get("name", "user"),
                         chat_id=chat_id,
                     )
-                    response = await agent.conversations.handle_message(
-                        platform="cli", chat_id=chat_id, user=user,
-                        message=user_input,
-                        message_metadata={"cwd": agent._cli_cwd, "inbound": cli_inbound},
-                    )
+                    _type_ahead.start()
+                    try:
+                        response = await agent.conversations.handle_message(
+                            platform="cli", chat_id=chat_id, user=user,
+                            message=user_input,
+                            message_metadata={"cwd": agent._cli_cwd, "inbound": cli_inbound},
+                        )
+                    finally:
+                        _type_ahead.stop()
 
                     _stop_spinner()
                     _md.flush()
@@ -3297,6 +3463,7 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                 except (KeyboardInterrupt, asyncio.CancelledError):
                     _stop_spinner()
                     _write(f"{_RESET}\n  {_DIM_YELLOW}Cancelled{_RESET}\n")
+                    _unqueue()
 
             _stop_busy()
 
