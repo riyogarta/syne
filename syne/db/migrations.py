@@ -2088,6 +2088,14 @@ async def _m86_chess_undo(conn) -> None:
         "ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS undos INTEGER NOT NULL DEFAULT 0")
 
 
+async def _m87_chess_undo_toggle(conn) -> None:
+    """v1.25.36 (Riyo, 28 Dec 2026). Idempotent. chess.undo (default false):
+    undo on request, switched in /chess."""
+    await conn.execute("""INSERT INTO config (key, value, description) VALUES
+    ('chess.undo', 'false', 'Chess: on request the user takes back their last move (and Syne''s reply). false (default) = no undo. Set via /chess.')
+ON CONFLICT (key) DO NOTHING;""")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2175,6 +2183,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (84, _m84_chess, "transactional"),
     (85, _m85_chess_analysis, "transactional"),
     (86, _m86_chess_undo, "transactional"),
+    (87, _m87_chess_undo_toggle, "transactional"),
 ]
 
 

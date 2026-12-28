@@ -34,6 +34,7 @@ logger = logging.getLogger("syne.ability.chess")
 
 OPPONENT_KEY = "chess.opponent"
 ANALYSIS_KEY = "chess.analysis"
+UNDO_KEY = "chess.undo"
 LEVEL_KEY = "chess.level"
 OPPONENTS = ("off", "model", "stockfish")
 LEVEL_DEFAULT = 5
@@ -192,6 +193,15 @@ async def get_analysis() -> bool:
     if isinstance(v, bool):
         return v
     return str(v).strip().strip('"').lower() not in ("false", "0", "no", "off", "")
+
+
+async def get_undo() -> bool:
+    """Undo on request (v1.25.36, /chess). Default off."""
+    from ..db.models import get_config
+    v = await get_config(UNDO_KEY, False)
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().strip('"').lower() in ("true", "1", "yes", "on")
 
 
 async def get_settings() -> tuple[str, int]:
@@ -757,6 +767,8 @@ class ChessAbility(Ability):
             "the user's last move and Syne's reply to it (only the user's move when Syne has "
             "not replied yet). Only when the user asks; never undo on your own. The game "
             "counts the undos; the count is in the result at the end and in the PGN.\n"
+            "- Undo can be off (/chess, default off): then the tool refuses it; tell the "
+            "user in one line that the owner turns it on with /chess.\n"
             "- Stockfish mode: the tool plays Syne's move itself. Model mode: after the "
             "user's move the tool lists the legal moves; pick one and call "
             "chess(action='reply', move=...) in the same turn.\n"
@@ -976,6 +988,10 @@ class ChessAbility(Ability):
         Syne's reply when it was played, alone when Syne has not replied yet.
         The game counts the undos; the count goes into the result and the PGN."""
         import chess
+        if not await get_undo():
+            return {"success": False,
+                    "error": "Undo is off (/chess): tell the user in one line that the owner "
+                             "turns it on with /chess. The board did not change."}
         said = getattr(conv, "_turn_user_text", "") if conv is not None else ""
         if conv is not None and not _UNDO_RE.search(said or ""):
             return {"success": False,

@@ -1704,3 +1704,8 @@ ON CONFLICT (key) DO NOTHING;
 INSERT INTO config (key, value, description) VALUES
     ('chess.analysis', 'true', 'Chess: after every move the engine judges the user''s move (needs Stockfish), the model comments and draws its ideas on the board. false = the moves only. Set via /chess.')
 ON CONFLICT (key) DO NOTHING;
+
+-- Chess undo on/off (v1.25.36)
+INSERT INTO config (key, value, description) VALUES
+    ('chess.undo', 'false', 'Chess: on request the user takes back their last move (and Syne''s reply). false (default) = no undo. Set via /chess.')
+ON CONFLICT (key) DO NOTHING;

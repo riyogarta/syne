@@ -3542,10 +3542,11 @@ Or just send me a message!"""
         """One list, the /checker way: Off, Model, Stockfish; a level row when
         Stockfish is picked. Picking Model or Stockfish turns the chess
         ability on, Off turns it off."""
-        from ..abilities.chess import get_settings, get_analysis, stockfish_path, INSTALL_HINT
+        from ..abilities.chess import get_settings, get_analysis, get_undo, stockfish_path, INSTALL_HINT
 
         opponent, level = await get_settings()
         analysis = await get_analysis()
+        undo = await get_undo()
         sf = stockfish_path()
         names = {"off": "Off", "model": "Model (the chat model)", "stockfish": f"Stockfish (level {level})"}
         buttons = [[InlineKeyboardButton(f"{'✅ ' if opponent == k else ''}{label}",
@@ -3562,17 +3563,24 @@ Or just send me a message!"""
                 InlineKeyboardButton(f"{'✅ ' if analysis else ''}Analysis ON", callback_data="chess:ana:on"),
                 InlineKeyboardButton(f"{'✅ ' if not analysis else ''}Analysis OFF", callback_data="chess:ana:off"),
             ])
+            buttons.append([
+                InlineKeyboardButton(f"{'✅ ' if undo else ''}Undo ON", callback_data="chess:undo:on"),
+                InlineKeyboardButton(f"{'✅ ' if not undo else ''}Undo OFF", callback_data="chess:undo:off"),
+            ])
         text = (
             f"<b>Chess</b>: {names[opponent]}\n"
-            f"<b>Analysis & comment</b>: {'ON' if analysis else 'OFF'}\n\n"
+            f"<b>Analysis & comment</b>: {'ON' if analysis else 'OFF'}\n"
+            f"<b>Undo</b>: {'ON' if undo else 'OFF'}\n\n"
             "Anyone can play; one board per chat (in a group everyone plays the same "
             "side). Moves are board coordinates: <code>e2e4</code>, <code>e7e8q</code>, "
-            "<code>e1g1</code> to castle. No undo.\n\n"
+            "<code>e1g1</code> to castle.\n\n"
             "Model: the chat model picks from the legal moves. Stockfish: the engine on "
             "the server, level 1 (weak) to 20 (strongest).\n\n"
             "Analysis & comment: after every move the engine judges the user's move "
             "(needs Stockfish), the model comments and draws its ideas on the board. "
-            "OFF: the moves only."
+            "OFF: the moves only.\n\n"
+            "Undo: on request the user takes back their last move (and Syne's reply); "
+            "the game counts the undos. OFF: no take-backs."
         )
         if opponent == "stockfish" and not sf:
             text += (f"\n\n⚠️ Stockfish is not installed on the server. Install it there:\n"
@@ -3608,6 +3616,11 @@ Or just send me a message!"""
             on = parts[2] == "on"
             await set_config(ANALYSIS_KEY, on)
             note = f"Analysis & comment <b>{'ON' if on else 'OFF'}</b>."
+        elif len(parts) == 3 and parts[1] == "undo":
+            from ..abilities.chess import UNDO_KEY
+            on = parts[2] == "on"
+            await set_config(UNDO_KEY, on)
+            note = f"Undo <b>{'ON' if on else 'OFF'}</b>."
         elif len(parts) == 3 and parts[1] == "lvl":
             lv = clamp_level(parts[2])
             await set_config(LEVEL_KEY, lv)

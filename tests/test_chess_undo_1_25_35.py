@@ -36,6 +36,9 @@ def db(monkeypatch, tmp_path):
     async def analysis():
         return True
 
+    async def undo():
+        return state.get("undo", True)
+
     async def engine(board, level):
         return sorted(m.uci() for m in board.legal_moves)[0]
 
@@ -44,6 +47,7 @@ def db(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "new_game", new_game)
     monkeypatch.setattr(C, "get_settings", settings)
     monkeypatch.setattr(C, "get_analysis", analysis)
+    monkeypatch.setattr(C, "get_undo", undo)
     monkeypatch.setattr(C, "engine_move", engine)
     monkeypatch.setattr(C, "stockfish_path", lambda: "/usr/games/stockfish")
     monkeypatch.setattr(C, "open_engine", lambda: None)
@@ -123,3 +127,33 @@ def test_guide_and_schema_offer_undo():
     assert "undo" in ab.get_schema()["function"]["parameters"]["properties"]["action"]["enum"]
     guide = ab.get_guide(True, {})
     assert "action='undo'" in guide and "Never undo" not in guide
+
+
+# v1.25.36: undo on/off in /chess, default off
+def test_undo_off_refused(db):
+    db.state["undo"] = False
+    run(db, {"action": "start", "color": "white"})
+    run(db, {"action": "move", "move": "e2e4"})
+    before = db.games[7]["moves"]
+    r = run(db, {"action": "undo"}, "undo dong")
+    assert not r["success"] and "Undo is off" in r["error"]
+    assert db.games[7]["moves"] == before and int(db.games[7].get("undos") or 0) == 0
+
+
+def test_get_undo_default_off(monkeypatch):
+    import syne.db.models as M
+
+    async def gc(key, default=None):
+        return default
+    monkeypatch.setattr(M, "get_config", gc)
+    assert asyncio.run(C.get_undo()) is False
+
+
+def test_undo_switch_wired():
+    from pathlib import Path
+    root = Path(C.__file__).resolve().parents[1]
+    tg = (root / "communication/telegram.py").read_text()
+    assert 'callback_data="chess:undo:on"' in tg and "UNDO_KEY" in tg
+    assert "No undo." not in tg
+    assert "_m87_chess_undo_toggle" in (root / "db/migrations.py").read_text()
+    assert "'chess.undo', 'false'" in (root / "db/schema.sql").read_text()
