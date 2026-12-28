@@ -371,9 +371,18 @@ class ChessAbility(Ability):
         }
 
     def get_guide(self, enabled: bool, config: dict) -> str:
+        # Written for both states: the prompt may be older than the last
+        # /chess change, the tool list never is.
+        off_rule = (
+            "- When the `chess` tool is NOT in your tools, chess is off: decline an "
+            "invitation to play (or a move, or a request to analyse a game) in one short "
+            "line and say the owner turns it on with /chess. Do not play by text, do not "
+            "keep a board in the chat, do not run an engine with other tools, do not "
+            "enable the ability yourself.\n"
+        )
         if not enabled:
-            return "- Status: **off** (the owner turns it on with /chess)"
-        return (
+            return "- Status: **off** (the owner turns it on with /chess)\n" + off_rule
+        return off_rule + (
             "- One board per chat; in a group every member plays the same side.\n"
             "- Everything goes by conversation: 'main catur' -> start; 'aku menyerah' / "
             "'resign' -> resign; 'ulang', 'main lagi dari awal' -> restart (ask the colour "

@@ -171,3 +171,9 @@ def test_restart_ends_the_game_and_starts_a_new_one(db):
     assert db.games[7]["moves"] == "" and db.games[7]["status"] == "active"
     r = run(db, {"action": "restart"})          # also works with no game running
     assert r["success"]
+
+
+def test_guide_tells_to_decline_when_off():
+    for enabled in (False, True):
+        g = C.ChessAbility().get_guide(enabled, {})
+        assert "chess is off: decline" in g and "/chess" in g and "Do not play by text" in g
