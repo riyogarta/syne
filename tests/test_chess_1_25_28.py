@@ -205,7 +205,7 @@ def test_every_move_gets_analysis_and_comment(db, monkeypatch):
     monkeypatch.setattr(C, "open_engine", lambda: eng)
     run(db, {"action": "start", "color": "white"})
     r = run(db, {"action": "move", "move": "e2e4"})
-    assert "best move" in r["result"] and "Syne played e7e5" in r["result"]
+    assert "best move" in r["result"] and "Syne played e7-e5" in r["result"]
     assert "Evaluation now" in r["result"] and "Comment on this move" in r["result"]
 
 
@@ -213,7 +213,7 @@ def test_blunder_names_the_better_move(db, monkeypatch):
     monkeypatch.setattr(C, "open_engine", lambda: _FakeEngine())
     run(db, {"action": "start", "color": "white"})
     r = run(db, {"action": "move", "move": "a2a3"})
-    assert "blunder" in r["result"] and "better was e2e4 (e4)" in r["result"]
+    assert "blunder" in r["result"] and "better was e2-e4" in r["result"]
 
 
 def test_no_engine_still_asks_for_a_comment(db):
@@ -339,7 +339,7 @@ def test_analysis_off_moves_only(db, monkeypatch):
     db.state["analysis"] = False
     run(db, {"action": "start", "color": "white"})
     r = run(db, {"action": "move", "move": "a2a3"})
-    assert r["success"] and "Syne played e7e5" in r["result"]       # Stockfish still plays
+    assert r["success"] and "Syne played e7-e5" in r["result"]       # Stockfish still plays
     assert "Engine on the user's move" not in r["result"] and "Analysis is off" in r["result"]
     assert "Comment on this move" not in r["result"] and eng.calls == []
 
@@ -451,3 +451,51 @@ def test_black_start_uses_the_games_level(db, monkeypatch):
     monkeypatch.setattr(C, "engine_move", engine)
     run(db, {"action": "start", "color": "black", "elo": "2600"}, text="elo 2600, aku hitam")
     assert used == [13] and db.games[7]["level"] == 13
+
+
+
+def test_long_notation():
+    b = chess.Board()
+    assert C.lan(b, "b1c3") == "Nb1-c3" and C.lan(b, "e2e4") == "e2-e4"
+    b = chess.Board("r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 2 4")
+    assert C.lan(b, "h5f7") == "Qh5xf7#"
+    b = chess.Board("4k3/P7/8/8/8/8/8/4K2R w K - 0 1")
+    assert C.lan(b, "e1g1") == "O-O" and C.lan(b, "a7a8q") == "a7-a8=Q+"
+
+
+def test_described_move_played_when_only_one_fits(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    # after e4 e5 Qh5 Nc6 the queen checks on f7 and on e5: ask
+    db.games[7]["moves"] = "e2e4 e7e5 d1h5 b8c6"
+    r = run(db, {"action": "move", "piece": "queen", "check": True}, text="skak pakai mentri")
+    assert not r["success"] and "Qh5xf7+" in r["error"] and "Qh5xe5+" in r["error"]
+    # with Bc4 and Nf6 in, mate with the queen is one move only: played at once
+    db.games[7]["moves"] = "e2e4 e7e5 d1h5 b8c6 f1c4 g8f6"
+    r = run(db, {"action": "move", "piece": "queen", "mate": True}, text="skakmat pakai mentri")
+    assert db.games[7]["moves"].endswith("h5f7") and "Qh5xf7#" in r["result"]
+
+
+def test_described_move_lists_candidates_or_none(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "piece": "knight"}, text="jalankan kuda")
+    assert not r["success"] and "4 legal moves fit" in r["error"] and "Nb1-c3" in r["error"]
+    r = run(db, {"action": "move", "piece": "queen", "check": True}, text="skak pakai menteri")
+    assert not r["success"] and "no legal move fits" in r["error"]
+    assert db.games[7]["moves"] == ""
+
+
+def test_described_capture(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    db.games[7]["moves"] = "e2e4 d7d5"
+    r = run(db, {"action": "move", "piece": "pawn", "captures": "pawn"}, text="pion makan pion")
+    assert r["success"] and db.games[7]["moves"].endswith("e4d5") and "e4xd5" in r["result"]
+
+
+def test_comment_asks_for_long_notation(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "b1c3"}, text="b1c3")
+    assert "Nb1-c3" in r["result"] and "international" in r["result"] and "kuda" not in r["result"]

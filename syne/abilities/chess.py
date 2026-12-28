@@ -41,6 +41,12 @@ LEVEL_DEFAULT = 5
 INSTALL_HINT = "sudo apt install stockfish"
 
 # v1.25.30 (Riyo, 28 Dec 2026): a short analysis and comment after every move.
+NOTATION_NOTE = (
+    "Write every move in long algebraic notation with the international (English) "
+    "piece letters, in every language, never as bare coordinates: K king, Q queen, "
+    "R rook, B bishop, N knight, a pawn has no letter (Nb1-c3, Bc4xf7+, e2-e4, "
+    "e4xd5, Qh5xf7#, O-O, e7-e8=Q), as the tool gives them."
+)
 COMMENT_NOTE = (
     "Comment on this move in 2-4 sentences, in the user's language: how good the "
     "user's move was (use the engine label when there is one, and say the better "
@@ -48,11 +54,13 @@ COMMENT_NOTE = (
     "Before you answer, draw on the picture what the comment names: "
     "chess(action='annotate', arrows=[...], squares=[...]), e.g. arrows=['c4f7','c5f2'], "
     "squares=['f7'] for 'your bishop eyes f7, mine eyes f2'. Draw every arrow or target "
-    "the comment mentions, nothing it does not mention; at most 6 of each."
+    "the comment mentions, nothing it does not mention; at most 6 of each. "
+    + NOTATION_NOTE
 )
 PLAIN_NOTE = (
     "Analysis is off (/chess): say the moves in one short line, no judgement of the "
-    "moves, no comment, no annotate."
+    "moves, no comment, no annotate. "
+    + NOTATION_NOTE
 )
 NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading of the position."
 
@@ -192,7 +200,7 @@ PIECE_WORDS = {
     2: ("kuda", "knight", "horse"),
     3: ("gajah", "bishop", "uskup", "peluncur"),
     4: ("benteng", "rook", "tower"),
-    5: ("menteri", "ratu", "queen", "permaisuri"),
+    5: ("menteri", "mentri", "ratu", "queen", "permaisuri", "dame"),
     6: ("raja", "king"),
 }
 
@@ -238,6 +246,92 @@ def resolve_move(board, text: str) -> Optional[str]:
     return None
 
 
+# ── long notation and described moves (v1.25.42, Riyo 28 Dec 2026) ──
+_CHECK_WORDS = re.compile(r"\b(skak|sekak|schaak|check|cek|mat|skakmat|checkmate|mate)\b", re.I)
+_LETTERS = {"p": 1, "n": 2, "b": 3, "r": 4, "q": 5, "k": 6}
+
+
+def lan(board, move) -> str:
+    """Long algebraic notation, English piece letters: Nb1-c3, e2-e4,
+    e4xd5, Bc4xf7+, e7-e8=Q, O-O. board is the position before the move."""
+    import chess
+    if isinstance(move, str):
+        move = chess.Move.from_uci(move)
+    if board.is_castling(move):
+        text = "O-O" if chess.square_file(move.to_square) == 6 else "O-O-O"
+    else:
+        piece = board.piece_at(move.from_square)
+        letter = "" if piece is None or piece.piece_type == chess.PAWN else piece.symbol().upper()
+        sep = "x" if board.is_capture(move) else "-"
+        text = (f"{letter}{chess.square_name(move.from_square)}{sep}"
+                f"{chess.square_name(move.to_square)}")
+        if move.promotion:
+            text += "=" + chess.piece_symbol(move.promotion).upper()
+    after = board.copy(stack=False)
+    after.push(move)
+    if after.is_checkmate():
+        text += "#"
+    elif after.is_check():
+        text += "+"
+    return text
+
+
+def piece_type_of(word) -> Optional[int]:
+    """'queen', 'menteri', 'Q', ... as a python-chess piece type."""
+    w = str(word or "").strip().lower()
+    if not w:
+        return None
+    if w in _LETTERS:
+        return _LETTERS[w]
+    for t, words in PIECE_WORDS.items():
+        if w in words:
+            return t
+    return None
+
+
+def described_moves(board, params: dict) -> list:
+    """Legal moves that fit a description: piece, from (square or file),
+    to, captures (a piece or 'any'), check, mate. [] when none fit."""
+    import chess
+    piece = piece_type_of(params.get("piece"))
+    frm = str(params.get("from") or "").strip().lower()
+    to = str(params.get("to") or "").strip().lower()
+    cap = params.get("captures")
+    cap_t = piece_type_of(cap) if cap not in (None, "", True, "any") else None
+    want_check, want_mate = bool(params.get("check")), bool(params.get("mate"))
+    out = []
+    for mv in board.legal_moves:
+        p = board.piece_at(mv.from_square)
+        if piece and p.piece_type != piece:
+            continue
+        name = chess.square_name(mv.from_square)
+        if frm and not (name == frm or (len(frm) == 1 and name[0] == frm)):
+            continue
+        if to and chess.square_name(mv.to_square) != to:
+            continue
+        if cap not in (None, ""):
+            if not board.is_capture(mv):
+                continue
+            if cap_t:
+                taken = board.piece_at(mv.to_square)
+                if (taken.piece_type if taken else chess.PAWN) != cap_t:
+                    continue
+        if mv.promotion and mv.promotion != chess.QUEEN:
+            continue   # a described promotion is a queen
+        if want_check or want_mate:
+            b = board.copy(stack=False)
+            b.push(mv)
+            if want_mate and not b.is_checkmate():
+                continue
+            if want_check and not b.is_check():
+                continue
+        out.append(mv.uci())
+    return out
+
+
+DESCRIBE_KEYS = ("piece", "from", "to", "captures", "check", "mate")
+
+
 def user_asked_for(board, uci: str, text: str) -> bool:
     """True when the user's message asks for this move: its coordinates, its
     SAN, a castling word for a castle, or words naming one of its squares or
@@ -260,6 +354,11 @@ def user_asked_for(board, uci: str, text: str) -> bool:
     squares = re.findall(r"[a-h][1-8]", t)
     if uci[:2] in squares or uci[2:4] in squares:
         return True
+    if _CHECK_WORDS.search(t):
+        b = board.copy(stack=False)
+        b.push(mv)
+        if b.is_check():
+            return True
     words = set(re.findall(r"[a-z]+", t))
     piece = board.piece_at(mv.from_square)
     taken = board.piece_at(mv.to_square)
@@ -634,12 +733,12 @@ def judge(board_before, mv, before: tuple, after_cp_for_user: int) -> tuple:
     best_cp, best_uci = before
     loss = max(0, best_cp - after_cp_for_user)
     label = classify(loss, mv.uci() == best_uci)
-    line = (f"Engine on the user's move {mv.uci()}: {label} (evaluation for the user "
+    line = (f"Engine on the user's move {lan(board_before, mv)}: {label} (evaluation for the user "
             f"{_pawns(after_cp_for_user)}, loss {loss / 100:.2f} pawns)")
     marks = {"badge": (mv.to_square, label)}
     if label not in ("best move", "good") and best_uci:
         bm = chess.Move.from_uci(best_uci)
-        line += f"; better was {best_uci} ({board_before.san(bm)})"
+        line += f"; better was {lan(board_before, bm)}"
         marks["arrow"] = (bm.from_square, bm.to_square)
     return line + ".", marks
 
@@ -807,6 +906,15 @@ class ChessAbility(Ability):
                         "squares": {"type": "array", "items": {"type": "string"},
                                     "description": "For annotate: squares to ring, e.g. ['f7']"},
                         "move": {"type": "string", "description": "Coordinates, e.g. e2e4 or e7e8q"},
+                        "piece": {"type": "string",
+                                  "description": "For a move said in words: the piece (pawn, knight, "
+                                                 "bishop, rook, queen, king)"},
+                        "from": {"type": "string", "description": "For a move said in words: from square or file"},
+                        "to": {"type": "string", "description": "For a move said in words: target square"},
+                        "captures": {"type": "string",
+                                     "description": "For a move said in words: the piece taken, or 'any'"},
+                        "check": {"type": "boolean", "description": "For a move said in words: gives check"},
+                        "mate": {"type": "boolean", "description": "For a move said in words: gives mate"},
                         "color": {"type": "string", "enum": ["white", "black", "random"],
                                   "description": "The user's colour for start/restart (default random)"},
                         "elo": {"type": "string",
@@ -837,7 +945,7 @@ class ChessAbility(Ability):
         if not enabled:
             return "- Status: **off** (the owner turns it on with /chess)\n" + off_rule
         return off_rule + (
-            "- One board per chat; in a group every member plays the same side.\n"
+            "- One board per chat; in a group every member plays the same side.\n"            "- Notation: " + NOTATION_NOTE + "\n"
             "- Stockfish strength per game: when the user names an Elo ('play at Elo "
             "1870') or a level, pass elo / level with start or restart; the tool picks the "
             "nearest level (1-19 = Elo 1350-3150, 20 = max) and says which. Not named: the "
@@ -853,8 +961,11 @@ class ChessAbility(Ability):
             "'O-O-O' / 'castle') or plain words in any language ('pawn e4 takes the "
             "knight', 'knight to f3'): turn words "
             "into coordinates from the current position (the FEN in the last chess "
-            "result). When more than one legal move fits the words, ask which one; "
-            "never pick for the user.\n"
+            "result). When the words do not name both squares ('check with the queen', "
+            "'knight takes the bishop', 'pawn to e5'), do not work it out yourself: pass "
+            "piece / from / to / captures / check / mate instead of move. The tool plays "
+            "the move when exactly one legal move fits, and lists the candidates when "
+            "several fit (then ask which one) or says none fits.\n"
             "- 'undo', 'take back my move' (any language) -> chess(action='undo'): takes back "
             "the user's last move and Syne's reply to it (only the user's move when Syne has "
             "not replied yet). Only when the user asks; never undo on your own. The game "
@@ -869,7 +980,7 @@ class ChessAbility(Ability):
             "- The tool sends the board picture. After every move comment in 2-4 "
             "sentences: the quality of the user's move (the engine label when the tool "
             "gives one, with the better move), the idea of Syne's move, threats now. "
-            "Say the moves in coordinates. Then draw what the comment names with "
+            "Then draw what the comment names with "
             "chess(action='annotate', arrows=['c4f7'], squares=['f7']) before you answer: "
             "the words and the picture must match.\n"
             "- An illegal move is refused with the reason: tell the user, the board "
@@ -985,10 +1096,27 @@ class ChessAbility(Ability):
         human_white = game["human_color"] == "white"
         if (board.turn == chess.WHITE) != human_white:
             return {"success": False, "error": "it is Syne's turn, not the user's"}
-        uci = resolve_move(board, str(params.get("move") or ""))
+        described = any(params.get(k) not in (None, "", False) for k in DESCRIBE_KEYS)
+        uci = None if described else resolve_move(board, str(params.get("move") or ""))
+        if described:
+            # the user said the move in words: the tool finds it (v1.25.42)
+            fits = described_moves(board, params)
+            if not fits:
+                return {"success": False,
+                        "error": "no legal move fits that description (" +
+                                 ", ".join(f"{k}={params[k]}" for k in DESCRIBE_KEYS
+                                           if params.get(k) not in (None, "", False)) +
+                                 "). Tell the user; the board did not change."}
+            if len(fits) > 1:
+                return {"success": False,
+                        "error": f"{len(fits)} legal moves fit: " +
+                                 ", ".join(lan(board, u) for u in fits[:12]) +
+                                 ". Ask the user which one; do not pick."}
+            uci = fits[0]
         if not uci:
-            return {"success": False, "error": "give the move in coordinates (e2e4), SAN (Nf3) or "
-                                               "'O-O' / 'O-O-O' for castling"}
+            return {"success": False, "error": "give the move in coordinates (e2e4), SAN (Nf3), "
+                                               "'O-O' / 'O-O-O', or describe it with piece / to / "
+                                               "captures / check"}
         said = getattr(conv, "_turn_user_text", "") if conv is not None else ""
         if conv is not None and not user_asked_for(board, uci, said):
             return {"success": False,
@@ -1018,7 +1146,7 @@ class ChessAbility(Ability):
             return await self._after_user_move(saved, board_of(saved), mv, conv, None, analysis)
 
     async def _after_user_move(self, game, board, mv, conv, eng, analysis: bool = True) -> dict:
-        uci = mv.uci()
+        uci = lan(board, mv)   # the notes name moves in long notation (v1.25.42)
         judged = ""
         before = await eng.evaluate(board) if (eng and analysis) else None
         board_before = board.copy()
@@ -1048,7 +1176,8 @@ class ChessAbility(Ability):
             return await self._finish(game, board, *done, played=f"The user played {uci}.{judged}")
         if game["opponent"] == "stockfish":
             reply = await (eng.play(board, game["level"]) if eng else engine_move(board, game["level"]))
-            board.push_uci(reply)
+            reply_uci, reply = reply, lan(board, reply)
+            board.push_uci(reply_uci)
             game["moves"] = " ".join(m.uci() for m in board.move_stack)
             done = _outcome(board)
             if done:
@@ -1080,8 +1209,10 @@ class ChessAbility(Ability):
         if not uci or chess.Move.from_uci(uci) not in board.legal_moves:
             return {"success": False,
                     "error": f"illegal move {uci or params.get('move')!r}. " + self._your_turn(board)}
+        played = lan(board, uci)
         board.push_uci(uci)
         game["moves"] = " ".join(m.uci() for m in board.move_stack)
+        uci = played
         done = _outcome(board)
         if done:
             return await self._finish(game, board, *done, played=f"Syne played {uci}.")
