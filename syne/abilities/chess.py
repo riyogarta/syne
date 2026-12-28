@@ -3,7 +3,8 @@
 One board per chat (session). Anyone may play; in a group every member plays
 the human side of the same game. Moves are board coordinates (e2e4, e2 e4,
 e2-e4, e7e8q for a promotion, e1g1 to castle) and every move is checked with
-python-chess against the stored position. No undo.
+python-chess against the stored position. Undo (v1.25.35) takes back the
+user's last move and Syne's reply to it; the game counts the undos.
 
 The opponent is picked by the owner with /chess (config chess.opponent):
   - "stockfish": the stockfish binary on the server, level chess.level 1-20.
@@ -55,6 +56,8 @@ PLAIN_NOTE = (
 NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading of the position."
 
 _MOVE_RE = re.compile(r"\b([a-h][1-8])\s*[-x ]?\s*([a-h][1-8])\s*=?\s*([qrbn])?\b", re.I)
+# v1.25.35: an undo is done only when the user's own message asks for it
+_UNDO_RE = re.compile(r"\bundo|\bandu\b|\bbatal|\btarik\b|\bmundur|take\s*back|takeback", re.I)
 
 
 def stockfish_path() -> str:
@@ -594,9 +597,9 @@ async def save_game(game: dict) -> None:
     async with get_connection() as conn:
         await conn.execute(
             "UPDATE chess_games SET moves = $2, players = $3::jsonb, status = $4, "
-            "result = $5, reason = $6, updated_at = NOW() WHERE id = $1",
+            "result = $5, reason = $6, undos = $7, updated_at = NOW() WHERE id = $1",
             game["id"], game["moves"], json.dumps(_players(game)), game["status"],
-            game.get("result"), game.get("reason"))
+            game.get("result"), game.get("reason"), int(game.get("undos") or 0))
 
 
 async def new_game(session_id, human_color: str, opponent: str, level: int) -> dict:
@@ -638,6 +641,8 @@ def pgn_of(game: dict, board=None) -> str:
     g.headers["Event"] = "Syne chess"
     if game.get("result"):
         g.headers["Result"] = game["result"]
+    if game.get("undos"):
+        g.headers["Undos"] = str(game["undos"])
     return str(g)
 
 
@@ -696,7 +701,8 @@ class ChessAbility(Ability):
                     "the USER's move, only one the user asked for in their message; action=reply plays "
                     "YOUR move when you are the opponent (model mode), picked from the legal moves "
                     "the tool listed; action=status shows the board; action=resign ends the game "
-                    "for the user; action=annotate draws the ideas of your comment (arrows, ringed "
+                    "for the user; action=undo takes back the user's last move (and Syne's reply), "
+                    "only when the user asks; action=annotate draws the ideas of your comment (arrows, ringed "
                     "squares) on this turn's board picture; action=draw is the user's draw offer; action=accept_draw accepts "
                     "it (model mode); action=analyse evaluates a PGN, FEN or move list. Every reply "
                     "sends a picture of the board."
@@ -706,7 +712,7 @@ class ChessAbility(Ability):
                     "properties": {
                         "action": {"type": "string",
                                    "enum": ["start", "restart", "move", "reply", "annotate", "status",
-                                            "resign", "draw", "accept_draw", "analyse"]},
+                                            "resign", "draw", "accept_draw", "analyse", "undo"]},
                         "arrows": {"type": "array", "items": {"type": "string"},
                                    "description": "For annotate: arrows from-to, e.g. ['c4f7', 'c5f2']"},
                         "squares": {"type": "array", "items": {"type": "string"},
@@ -746,7 +752,11 @@ class ChessAbility(Ability):
             "'rokade') or plain words ('pion e4 makan kuda', 'kuda ke f3'): turn words "
             "into coordinates from the current position (the FEN in the last chess "
             "result). When more than one legal move fits the words, ask which one; "
-            "never pick for the user. Never undo.\n"
+            "never pick for the user.\n"
+            "- 'undo', 'batalkan langkah', 'tarik langkah' -> chess(action='undo'): takes back "
+            "the user's last move and Syne's reply to it (only the user's move when Syne has "
+            "not replied yet). Only when the user asks; never undo on your own. The game "
+            "counts the undos; the count is in the result at the end and in the PGN.\n"
             "- Stockfish mode: the tool plays Syne's move itself. Model mode: after the "
             "user's move the tool lists the legal moves; pick one and call "
             "chess(action='reply', move=...) in the same turn.\n"
@@ -802,6 +812,8 @@ class ChessAbility(Ability):
                 return await self._move(game, params, conv)
             if action == "reply":
                 return await self._reply(game, params)
+            if action == "undo":
+                return await self._undo(game, conv)
             if action == "annotate":
                 return self._annotate(game, params)
             if action == "status":
@@ -959,6 +971,39 @@ class ChessAbility(Ability):
                 else PLAIN_NOTE)
         return self._report(game, board, f"Syne played {uci}.{check} The user's move. " + tail)
 
+    async def _undo(self, game, conv) -> dict:
+        """Take back the user's last move (v1.25.35, Riyo 28 Dec 2026): with
+        Syne's reply when it was played, alone when Syne has not replied yet.
+        The game counts the undos; the count goes into the result and the PGN."""
+        import chess
+        said = getattr(conv, "_turn_user_text", "") if conv is not None else ""
+        if conv is not None and not _UNDO_RE.search(said or ""):
+            return {"success": False,
+                    "error": "the user's message does not ask for an undo: undo only when the "
+                             "user asks for it. The board did not change."}
+        board = board_of(game)
+        human = chess.WHITE if game["human_color"] == "white" else chess.BLACK
+        # the user's turn: Syne's reply is on top and comes off with the user's move
+        n = 2 if board.turn == human else 1
+        if len(board.move_stack) < n:
+            return {"success": False,
+                    "error": "there is no move of the user to undo. The board did not change."}
+        taken = [board.pop().uci() for _ in range(n)][::-1]
+        game["moves"] = " ".join(m.uci() for m in board.move_stack)
+        players = _players(game)
+        if players:
+            players.pop()
+        game["players"] = players
+        game["undos"] = int(game.get("undos") or 0) + 1
+        await save_game(game)
+        _marks.pop(game["session_id"], None)
+        _shown.pop(game["session_id"], None)
+        what = f"the user's move {taken[0]}"
+        if n == 2:
+            what += f" and Syne's reply {taken[1]}"
+        return self._report(game, board, f"Undone: {what}. Undos in this game: "
+                                         f"{game['undos']}. The user's move.")
+
     def _annotate(self, game, params) -> dict:
         """Draw the ideas of the comment on the last picture (v1.25.31): the
         picture of this turn is redrawn in place, so one picture is sent."""
@@ -1018,7 +1063,9 @@ class ChessAbility(Ability):
             verdict = "The user wins"
         else:
             verdict = "Syne wins"
-        text = f"{played} Game over: {verdict} ({result}, {reason}).\n\nPGN:\n{pgn_of(game, board)}"
+        undos = int(game.get("undos") or 0)
+        text = (f"{played} Game over: {verdict} ({result}, {reason}). Undos in this game: "
+                f"{undos}.\n\nPGN:\n{pgn_of(game, board)}")
         return self._report(game, board, text.strip(), final=True)
 
     async def _analyse(self, params, session_id) -> dict:

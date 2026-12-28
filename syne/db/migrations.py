@@ -2081,6 +2081,13 @@ async def _m85_chess_analysis(conn) -> None:
 ON CONFLICT (key) DO NOTHING;""")
 
 
+async def _m86_chess_undo(conn) -> None:
+    """v1.25.35 (Riyo, 28 Dec 2026). Idempotent. chess_games.undos: how many
+    times the user took back a move in the game."""
+    await conn.execute(
+        "ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS undos INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2167,6 +2174,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (83, _m83_source_reuse_minutes, "transactional"),
     (84, _m84_chess, "transactional"),
     (85, _m85_chess_analysis, "transactional"),
+    (86, _m86_chess_undo, "transactional"),
 ]
 
 

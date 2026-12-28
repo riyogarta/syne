@@ -1688,6 +1688,7 @@ CREATE TABLE IF NOT EXISTS chess_games (
     players JSONB NOT NULL DEFAULT '[]',   -- who made each human move
     result VARCHAR(10),                    -- 1-0, 0-1, 1/2-1/2
     reason TEXT,
+    undos INTEGER NOT NULL DEFAULT 0,      -- moves taken back (v1.25.35)
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
