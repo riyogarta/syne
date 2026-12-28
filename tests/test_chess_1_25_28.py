@@ -90,7 +90,7 @@ def test_illegal_move_refused_board_unchanged(db):
 def test_model_cannot_move_for_the_user(db):
     run(db, {"action": "start", "color": "white"})
     r = run(db, {"action": "move", "move": "e2e4"}, text="ayo jalan dong")
-    assert not r["success"] and "not in the user's message" in r["error"]
+    assert not r["success"] and "does not ask for" in r["error"]
 
 
 def test_one_board_per_chat(db):
@@ -286,3 +286,44 @@ def test_annotate_draws_the_comment_on_the_same_picture(db, monkeypatch):
     assert m["ideas"] == [(chess.C8, chess.F5), (chess.E2, chess.E4)] and m["rings"] == [chess.F7]
     assert m["badge"] == (chess.A3, "blunder")      # the engine marks stay
     assert not run(db, {"action": "annotate"})["success"]
+
+
+
+def test_castling_by_name(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    db.games[7]["moves"] = "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6"
+    r = run(db, {"action": "move", "move": "rokade"}, text="Molt rokade")
+    assert r["success"] and db.games[7]["moves"].endswith("e1g1")
+
+
+def test_castle_resolution():
+    b = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    assert C.resolve_move(b, "rokade panjang") == "e1c1"
+    assert C.resolve_move(b, "rokade pendek") == "e1g1"
+    assert C.resolve_move(b, "O-O-O") == "e1c1" and C.resolve_move(b, "0-0") == "e1g1"
+    assert C.resolve_move(b, "rokade") == "e1g1"
+    only_long = chess.Board("r3k2r/8/8/8/8/8/8/R3K1NR w KQkq - 0 1")
+    assert C.resolve_move(only_long, "rokade") == "e1c1"
+
+
+def test_san_and_words(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    db.games[7]["moves"] = "e2e4 d7d5"
+    r = run(db, {"action": "move", "move": "exd5"}, text="Molt exd5")
+    assert r["success"] and db.games[7]["moves"].endswith("e4d5")
+    run(db, {"action": "reply", "move": "g8f6"})
+    r = run(db, {"action": "move", "move": "g1f3"}, text="kuda kanan maju ya")
+    assert r["success"] and db.games[7]["moves"].endswith("g1f3")
+
+
+def test_words_must_fit_the_move(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    db.games[7]["moves"] = "e2e4 d7d5"
+    r = run(db, {"action": "move", "move": "e4d5"}, text="pion e4 makan pion")
+    assert r["success"]
+    run(db, {"action": "reply", "move": "d8d5"})
+    r = run(db, {"action": "move", "move": "b1c3"}, text="gajah ke c4")   # the model swapped the piece
+    assert not r["success"] and "does not ask for" in r["error"]

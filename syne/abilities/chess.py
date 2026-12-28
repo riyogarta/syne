@@ -88,6 +88,95 @@ def move_in_text(uci: str, text: str) -> bool:
     return i != -1 and t.find(b, i + 2) != -1
 
 
+# ── natural moves (v1.25.32, Riyo 28 Dec 2026) ──
+# Castling by name, SAN (Nf3, exd5, O-O), and moves said in words ("pion e4
+# makan kuda"): the model turns words into coordinates; the tool checks that
+# the user's message really asks for that move.
+_LONG_CASTLE = re.compile(r"\b(o-o-o|0-0-0)\b|rokade\s+panjang|long\s+castl|castl\w*\s+long|queen\s*side", re.I)
+_SHORT_CASTLE = re.compile(r"\b(o-o|0-0)\b|rokade\s+pendek|short\s+castl|castl\w*\s+short|king\s*side", re.I)
+_ANY_CASTLE = re.compile(r"rokade|castl|\bo-o\b|\b0-0\b", re.I)
+PIECE_WORDS = {
+    1: ("pion", "pawn", "bidak"),
+    2: ("kuda", "knight", "horse"),
+    3: ("gajah", "bishop", "uskup", "peluncur"),
+    4: ("benteng", "rook", "tower"),
+    5: ("menteri", "ratu", "queen", "permaisuri"),
+    6: ("raja", "king"),
+}
+
+
+def castle_move(board, text: str) -> Optional[str]:
+    """The castling move asked for in text: long or short by name; plain
+    'rokade' / 'castle' is short, or long when only long is legal."""
+    import chess
+    t = text or ""
+    if not _ANY_CASTLE.search(t):
+        return None
+    king = board.king(board.turn)
+    if king is None:
+        return None
+    rank = 0 if board.turn == chess.WHITE else 7
+    short = chess.Move(king, chess.square(6, rank))
+    long_ = chess.Move(king, chess.square(2, rank))
+    if _LONG_CASTLE.search(t):
+        return long_.uci()
+    if _SHORT_CASTLE.search(t):
+        return short.uci()
+    if board.is_legal(short):
+        return short.uci()
+    if board.is_legal(long_):
+        return long_.uci()
+    return short.uci()   # neither is legal: refused later with the reason
+
+
+def resolve_move(board, text: str) -> Optional[str]:
+    """A move in any accepted form as UCI: castling by name, coordinates,
+    or SAN (Nf3, exd5, e8=Q). None when nothing in text reads as a move."""
+    c = castle_move(board, text)
+    if c:
+        return c
+    uci = parse_move(text)
+    if uci:
+        return uci
+    for tok in re.findall(r"[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=?[QRBNqrbn])?[+#]?", text or ""):
+        try:
+            return board.parse_san(tok).uci()
+        except ValueError:
+            continue
+    return None
+
+
+def user_asked_for(board, uci: str, text: str) -> bool:
+    """True when the user's message asks for this move: its coordinates, its
+    SAN, a castling word for a castle, or words naming one of its squares or
+    the moving (or taken) piece. The model may turn words into coordinates;
+    it may not pick a move the user did not ask for."""
+    import chess
+    t = (text or "").lower()
+    if not t:
+        return False
+    if move_in_text(uci, t):
+        return True
+    mv = chess.Move.from_uci(uci)
+    if board.is_castling(mv):
+        return bool(_ANY_CASTLE.search(t))
+    try:
+        if board.san(mv).lower().rstrip("+#") in t:
+            return True
+    except Exception:
+        pass
+    squares = re.findall(r"[a-h][1-8]", t)
+    if uci[:2] in squares or uci[2:4] in squares:
+        return True
+    words = set(re.findall(r"[a-z]+", t))
+    piece = board.piece_at(mv.from_square)
+    taken = board.piece_at(mv.to_square)
+    for p in (piece, taken):
+        if p is not None and words & set(PIECE_WORDS.get(p.piece_type, ())):
+            return True
+    return False
+
+
 async def get_settings() -> tuple[str, int]:
     from ..db.models import get_config
     opp = await get_config(OPPONENT_KEY, "off")
@@ -560,10 +649,11 @@ class ChessAbility(Ability):
             "function": {
                 "name": "chess",
                 "description": (
-                    "Chess with the user, one board per chat. Moves are board coordinates "
-                    "(e2e4, e7e8q, e1g1 castles). action=start begins a game; action=restart ends the "
+                    "Chess with the user, one board per chat. move takes coordinates "
+                    "(e2e4, e7e8q), SAN (Nf3, exd5) or castling ('O-O', 'O-O-O', 'rokade'); "
+                    "turn the user's words into one of these. action=start begins a game; action=restart ends the "
                     "running game without a result and starts a new one; action=move plays "
-                    "the USER's move, only one the user wrote in their message; action=reply plays "
+                    "the USER's move, only one the user asked for in their message; action=reply plays "
                     "YOUR move when you are the opponent (model mode), picked from the legal moves "
                     "the tool listed; action=status shows the board; action=resign ends the game "
                     "for the user; action=annotate draws the ideas of your comment (arrows, ringed "
@@ -609,9 +699,14 @@ class ChessAbility(Ability):
             "- Everything goes by conversation: 'main catur' -> start; 'aku menyerah' / "
             "'resign' -> resign; 'ulang', 'main lagi dari awal' -> restart (ask the colour "
             "only if the user cares); 'remis?' -> draw; 'posisinya gimana' -> status.\n"
-            "- When a game runs and the user's message has a move in coordinates "
-            "(e2e4, e2 e4), call chess(action='move', move=...). Never invent a move "
-            "for the user; never undo.\n"
+            "- When a game runs and the user's message asks for a move, call "
+            "chess(action='move', move=...). The user may write coordinates (e2e4), SAN "
+            "(Nf3, exd5), castling ('rokade', 'rokade pendek/panjang', O-O: plain 'rokade' "
+            "is short, or long when only long is legal; pass move='O-O' / 'O-O-O' / "
+            "'rokade') or plain words ('pion e4 makan kuda', 'kuda ke f3'): turn words "
+            "into coordinates from the current position (the FEN in the last chess "
+            "result). When more than one legal move fits the words, ask which one; "
+            "never pick for the user. Never undo.\n"
             "- Stockfish mode: the tool plays Syne's move itself. Model mode: after the "
             "user's move the tool lists the legal moves; pick one and call "
             "chess(action='reply', move=...) in the same turn.\n"
@@ -716,13 +811,16 @@ class ChessAbility(Ability):
         human_white = game["human_color"] == "white"
         if (board.turn == chess.WHITE) != human_white:
             return {"success": False, "error": "it is Syne's turn, not the user's"}
-        uci = parse_move(str(params.get("move") or ""))
+        uci = resolve_move(board, str(params.get("move") or ""))
         if not uci:
-            return {"success": False, "error": "give the move in coordinates, e.g. e2e4"}
+            return {"success": False, "error": "give the move in coordinates (e2e4), SAN (Nf3) or "
+                                               "'O-O' / 'O-O-O' for castling"}
         said = getattr(conv, "_turn_user_text", "") if conv is not None else ""
-        if conv is not None and not move_in_text(uci, said):
+        if conv is not None and not user_asked_for(board, uci, said):
             return {"success": False,
-                    "error": f"{uci} is not in the user's message: only a move the user wrote is played"}
+                    "error": f"the user's message does not ask for {uci}: only a move the user "
+                             "asked for is played (by coordinates, SAN, castling, or words that "
+                             "name its square or piece). Ask the user which move they mean."}
         piece = board.piece_at(chess.parse_square(uci[:2]))
         if (piece and piece.piece_type == chess.PAWN and len(uci) == 4
                 and chess.square_rank(chess.parse_square(uci[2:4])) in (0, 7)):
@@ -798,7 +896,7 @@ class ChessAbility(Ability):
         human_white = game["human_color"] == "white"
         if (board.turn == chess.WHITE) == human_white:
             return {"success": False, "error": "it is the user's turn: wait for their move"}
-        uci = parse_move(str(params.get("move") or ""))
+        uci = resolve_move(board, str(params.get("move") or ""))
         if not uci or chess.Move.from_uci(uci) not in board.legal_moves:
             return {"success": False,
                     "error": f"illegal move {uci or params.get('move')!r}. " + self._your_turn(board)}
