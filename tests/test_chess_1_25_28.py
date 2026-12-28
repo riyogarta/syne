@@ -412,3 +412,42 @@ def test_session_switches_strength_between_judging_and_playing():
 def test_pgn_names_the_elo():
     g = {"human_color": "white", "opponent": "stockfish", "level": 6, "moves": "e2e4", "players": []}
     assert "Stockfish level 6 (Elo 1850)" in C.pgn_of(g)
+
+
+
+def test_nearest_level():
+    assert C.nearest_level(1870) == 6          # 1850
+    assert C.nearest_level("1900") == 6        # tie 1850/1950: the weaker
+    assert C.nearest_level(1200) == 1 and C.nearest_level(3150) == 19
+    assert C.nearest_level(3400) == 20 and C.nearest_level("max") == 20
+    assert C.nearest_level("abc") == C.LEVEL_DEFAULT
+
+
+def test_elo_per_game_and_default(db):
+    r = run(db, {"action": "start", "color": "white", "elo": "1870"}, text="main catur elo 1870")
+    assert db.games[7]["level"] == 6 and "level 6 (Elo 1850)" in r["result"]
+    r = run(db, {"action": "restart", "color": "white"}, text="ulang")
+    assert db.games[7]["level"] == 6                       # restart keeps it
+    r = run(db, {"action": "restart", "color": "white", "level": 12}, text="ulang level 12")
+    assert db.games[7]["level"] == 12
+    run(db, {"action": "resign"})
+    r = run(db, {"action": "start", "color": "white"}, text="main catur")
+    assert db.games[7]["level"] == db.state["level"]       # not named: the /chess default
+
+
+def test_model_mode_has_no_level(db):
+    db.state["opp"] = "model"
+    r = run(db, {"action": "start", "color": "white", "elo": "2000"}, text="main elo 2000")
+    assert r["success"] and "no level or Elo" in r["result"]
+
+
+def test_black_start_uses_the_games_level(db, monkeypatch):
+    used = []
+
+    async def engine(board, level):
+        used.append(level)
+        return "e2e4"
+
+    monkeypatch.setattr(C, "engine_move", engine)
+    run(db, {"action": "start", "color": "black", "elo": "2600"}, text="elo 2600, aku hitam")
+    assert used == [13] and db.games[7]["level"] == 13

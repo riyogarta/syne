@@ -137,6 +137,25 @@ async def _configure(engine, opts: dict) -> None:
             logger.debug(f"stockfish option {k}={v} refused: {e}")
 
 
+# Elo asked for one game (v1.25.40, Riyo 28 Dec 2026): the nearest level.
+# Above this, the request means full strength (level 20).
+MAX_FROM_ELO = 3325
+
+
+def nearest_level(elo) -> int:
+    """The level whose Elo is nearest; a tie goes to the weaker level.
+    'max' or an Elo above MAX_FROM_ELO is level 20."""
+    if isinstance(elo, str) and elo.strip().lower() in ("max", "maximum", "maksimal", "full"):
+        return 20
+    try:
+        e = int(float(str(elo).strip()))
+    except Exception:
+        return LEVEL_DEFAULT
+    if e > MAX_FROM_ELO:
+        return 20
+    return min(range(1, 20), key=lambda lv: (abs(level_elo(lv) - e), lv))
+
+
 def clamp_level(v) -> int:
     try:
         n = int(float(str(v).strip().strip('"')))
@@ -790,6 +809,13 @@ class ChessAbility(Ability):
                         "move": {"type": "string", "description": "Coordinates, e.g. e2e4 or e7e8q"},
                         "color": {"type": "string", "enum": ["white", "black", "random"],
                                   "description": "The user's colour for start/restart (default random)"},
+                        "elo": {"type": "string",
+                                "description": "Stockfish only, for start/restart, only when the user "
+                                               "names one: the Elo to play (e.g. '1870', or 'max'); "
+                                               "the nearest level is used. Omit to use the default."},
+                        "level": {"type": "integer",
+                                  "description": "Stockfish only, for start/restart, only when the user "
+                                                 "names a level 1-20. Omit to use the default."},
                         "game": {"type": "string",
                                  "description": "For analyse: PGN, FEN, or moves in coordinates"},
                     },
@@ -812,6 +838,11 @@ class ChessAbility(Ability):
             return "- Status: **off** (the owner turns it on with /chess)\n" + off_rule
         return off_rule + (
             "- One board per chat; in a group every member plays the same side.\n"
+            "- Stockfish strength per game: when the user names an Elo ('main dengan Elo "
+            "1870') or a level, pass elo / level with start or restart; the tool picks the "
+            "nearest level (1-19 = Elo 1350-3150, 20 = max) and says which. Not named: the "
+            "default from /chess (restart keeps the last game's level). The chat model has "
+            "no level.\n"
             "- Everything goes by conversation: 'main catur' -> start; 'aku menyerah' / "
             "'resign' -> resign; 'ulang', 'main lagi dari awal' -> restart (ask the colour "
             "only if the user cares); 'remis?' -> draw; 'posisinya gimana' -> status.\n"
@@ -870,6 +901,9 @@ class ChessAbility(Ability):
                 if old is not None:
                     old["status"], old["result"], old["reason"] = "done", "*", "restarted"
                     await save_game(old)
+                if (old is not None and old.get("opponent") == "stockfish" == opponent
+                        and params.get("elo") in (None, "") and params.get("level") in (None, "")):
+                    level = clamp_level(old.get("level"))   # 'ulang' plays the same strength
                 r = await self._start(session_id, params, opponent, level)
                 if r.get("success") and old is not None:
                     r["result"] = (f"The previous game ({len((old.get('moves') or '').split())} "
@@ -917,12 +951,25 @@ class ChessAbility(Ability):
         color = str(params.get("color") or "random").lower()
         if color not in ("white", "black"):
             color = random.choice(("white", "black"))
+        # this game's strength (v1.25.40): the Elo or level the user named,
+        # else the default from /chess; kept in chess_games.level
+        asked = ""
+        if opponent == "stockfish":
+            if params.get("elo") not in (None, ""):
+                level = nearest_level(params.get("elo"))
+                asked = f" (asked: Elo {params.get('elo')}; the nearest level is used)"
+            elif params.get("level") not in (None, ""):
+                level = clamp_level(params.get("level"))
         game = await new_game(session_id, color, opponent, level)
         board = board_of(game)
         note = f"New game. The user plays {color}."
+        if opponent == "stockfish":
+            note += f" Opponent: Stockfish level {level_label(level)}{asked}."
+        elif params.get("elo") not in (None, "") or params.get("level") not in (None, ""):
+            note += " Opponent: the chat model, which has no level or Elo (Stockfish only)."
         if color == "black":
             if opponent == "stockfish":
-                mv = await engine_move(board, level)
+                mv = await engine_move(board, game["level"])
                 board.push_uci(mv)
                 game["moves"] = mv
                 await save_game(game)
