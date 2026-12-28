@@ -37,6 +37,14 @@ OPPONENTS = ("off", "model", "stockfish")
 LEVEL_DEFAULT = 5
 INSTALL_HINT = "sudo apt install stockfish"
 
+# v1.25.30 (Riyo, 28 Dec 2026): a short analysis and comment after every move.
+COMMENT_NOTE = (
+    "Comment on this move in 2-4 sentences, in the user's language: how good the "
+    "user's move was (use the engine label when there is one, and say the better "
+    "move when it names one), what Syne's move aims at, and any threat on the board now."
+)
+NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading of the position."
+
 _MOVE_RE = re.compile(r"\b([a-h][1-8])\s*[-x ]?\s*([a-h][1-8])\s*=?\s*([qrbn])?\b", re.I)
 
 
@@ -108,10 +116,25 @@ def _font(size: int):
     return ImageFont.load_default(), False
 
 
-def render_board(board, path: str, white_bottom: bool = True) -> str:
+# Badges for the user's move (v1.25.30): symbol and colour per engine label.
+BADGES = {
+    "best move": ("!", (46, 160, 67)),
+    "good": ("\u2713", (120, 180, 80)),
+    "inaccuracy": ("?!", (230, 180, 40)),
+    "mistake": ("?", (235, 120, 40)),
+    "blunder": ("??", (210, 50, 45)),
+}
+
+
+def render_board(board, path: str, white_bottom: bool = True, marks: Optional[dict] = None) -> str:
     """Draw the position as a PNG at path (overwritten). The last move and a
     king in check are highlighted. Chess glyphs need a font that has them
-    (DejaVu Sans); without one, pieces are drawn as lettered discs."""
+    (DejaVu Sans); without one, pieces are drawn as lettered discs.
+
+    marks (v1.25.30), the analysis drawn on the board:
+      badge: (square, label) - the quality of the user's move, on its square
+      arrow: (from_square, to_square) - the better move, green
+      eval:  centipawns from White's side - the bar on the left"""
     import chess
     from PIL import Image, ImageDraw
 
@@ -170,9 +193,69 @@ def render_board(board, path: str, white_bottom: bool = True) -> str:
         y = margin + i * sq + sq / 2
         d.text((margin / 2, y), rank_label, font=label_font, anchor="mm", fill=(200, 200, 200))
         d.text((size - margin / 2, y), rank_label, font=label_font, anchor="mm", fill=(200, 200, 200))
+    if marks:
+        img = _draw_marks(img, marks, white_bottom, sq, margin)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     img.save(path, "PNG")
     return path
+
+
+def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int):
+    import chess
+    import math
+    from PIL import Image, ImageDraw
+
+    def center(square):
+        f, r = chess.square_file(square), chess.square_rank(square)
+        col = f if white_bottom else 7 - f
+        row = 7 - r if white_bottom else r
+        return margin + col * sq + sq / 2, margin + row * sq + sq / 2
+
+    # the better move: a green arrow, drawn see-through over the pieces
+    arrow = marks.get("arrow")
+    if arrow:
+        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        (x0, y0), (x1, y1) = center(arrow[0]), center(arrow[1])
+        ang = math.atan2(y1 - y0, x1 - x0)
+        head = sq * 0.42
+        bx, by = x1 - head * 0.8 * math.cos(ang), y1 - head * 0.8 * math.sin(ang)
+        col = (21, 120, 27, 170)
+        ld.line([(x0, y0), (bx, by)], fill=col, width=int(sq * 0.18))
+        left = (x1 - head * math.cos(ang - 0.5), y1 - head * math.sin(ang - 0.5))
+        right = (x1 - head * math.cos(ang + 0.5), y1 - head * math.sin(ang + 0.5))
+        ld.polygon([(x1, y1), left, right], fill=col)
+        img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
+    d = ImageDraw.Draw(img)
+    # the user's move: a badge in the corner of its square
+    badge = marks.get("badge")
+    if badge and badge[1] in BADGES:
+        sym, col = BADGES[badge[1]]
+        cx, cy = center(badge[0])
+        bx, by, r = cx + sq / 2 - 12, cy - sq / 2 + 12, 11
+        d.ellipse([bx - r, by - r, bx + r, by + r], fill=col, outline=(255, 255, 255), width=2)
+        f, _ = _font(13 if len(sym) > 1 else 15)
+        d.text((bx, by), sym, font=f, anchor="mm", fill=(255, 255, 255))
+
+    # evaluation bar on the left, the user's side at the bottom
+    ev = marks.get("eval")
+    if ev is None:
+        return img
+    bar_w = 22
+    out = Image.new("RGB", (img.width + bar_w + 6, img.height), (49, 46, 43))
+    out.paste(img, (bar_w + 6, 0))
+    d = ImageDraw.Draw(out)
+    top, h = margin, sq * 8
+    white_share = 1 / (1 + math.exp(-max(-2000, min(2000, ev)) / 400))
+    split = h * (1 - white_share) if white_bottom else h * white_share
+    upper, lower = ((40, 40, 40), (245, 245, 245)) if white_bottom else ((245, 245, 245), (40, 40, 40))
+    d.rectangle([4, top, 4 + bar_w, top + split], fill=upper)
+    d.rectangle([4, top + split, 4 + bar_w, top + h], fill=lower)
+    f, _ = _font(10)
+    txt = _pawns(ev).replace("winning: mate in ", "M").replace("losing: mate in ", "-M")
+    d.text((4 + bar_w / 2, margin / 2), txt, font=f, anchor="mm", fill=(220, 220, 220))
+    return out
 
 
 # ── Stockfish ────────────────────────────────────────────────────────────
@@ -219,6 +302,106 @@ async def engine_analyse(board, depth: int = 16, lines: int = 3) -> list:
         pv = info.get("pv") or []
         out.append((_score_text(score), board.variation_san(pv[:8]) if pv else ""))
     return out
+
+
+class EngineSession:
+    """One Stockfish process for all the work of one move: judging the
+    user's move at full strength and playing Syne's move at its level."""
+
+    ANALYSIS_DEPTH = 12
+
+    def __init__(self, path: str):
+        self.path = path
+        self.engine = None
+        self.transport = None
+        self._skill = None
+
+    async def __aenter__(self):
+        import chess.engine
+        self.transport, self.engine = await chess.engine.popen_uci(self.path)
+        return self
+
+    async def __aexit__(self, *exc):
+        try:
+            await self.engine.quit()
+        except Exception:
+            if self.transport:
+                self.transport.close()
+
+    async def _set_skill(self, level: int) -> None:
+        if self._skill != level:
+            try:
+                await self.engine.configure({"Skill Level": max(0, min(20, level))})
+            except Exception:
+                pass
+            self._skill = level
+
+    async def evaluate(self, board) -> tuple:
+        """(centipawns for the side to move, best move UCI). Mate counts as
+        +-100000 minus the distance."""
+        import chess.engine
+        await self._set_skill(20)
+        info = await self.engine.analyse(board, chess.engine.Limit(depth=self.ANALYSIS_DEPTH))
+        score = info["score"].pov(board.turn).score(mate_score=100000)
+        pv = info.get("pv") or []
+        return score, (pv[0].uci() if pv else "")
+
+    async def play(self, board, level: int) -> str:
+        import chess.engine
+        await self._set_skill(level)
+        result = await self.engine.play(board, chess.engine.Limit(time=0.05 + level * 0.05))
+        return result.move.uci()
+
+
+def open_engine() -> Optional[EngineSession]:
+    """An engine session, or None when Stockfish is not installed."""
+    path = stockfish_path()
+    return EngineSession(path) if path else None
+
+
+def classify(loss: int, was_best: bool) -> str:
+    """The user's move by the centipawns it lost against the best move."""
+    if was_best or loss <= 10:
+        return "best move"
+    if loss <= 50:
+        return "good"
+    if loss <= 100:
+        return "inaccuracy"
+    if loss <= 250:
+        return "mistake"
+    return "blunder"
+
+
+def _pawns(cp: int) -> str:
+    if abs(cp) >= 90000:
+        n = 100000 - abs(cp)
+        return f"{'winning' if cp > 0 else 'losing'}: mate in {max(1, (n + 1) // 2)}"
+    return f"{cp / 100:+.2f}"
+
+
+def judge(board_before, mv, before: tuple, after_cp_for_user: int) -> tuple:
+    """(one line on the user's move: quality, evaluation, the better move when
+    it lost something; marks for the board picture)."""
+    import chess
+    best_cp, best_uci = before
+    loss = max(0, best_cp - after_cp_for_user)
+    label = classify(loss, mv.uci() == best_uci)
+    line = (f"Engine on the user's move {mv.uci()}: {label} (evaluation for the user "
+            f"{_pawns(after_cp_for_user)}, loss {loss / 100:.2f} pawns)")
+    marks = {"badge": (mv.to_square, label)}
+    if label not in ("best move", "good") and best_uci:
+        bm = chess.Move.from_uci(best_uci)
+        line += f"; better was {best_uci} ({board_before.san(bm)})"
+        marks["arrow"] = (bm.from_square, bm.to_square)
+    return line + ".", marks
+
+
+def judge_text(board_before, mv, before: tuple, after_cp_for_user: int) -> str:
+    return judge(board_before, mv, before, after_cp_for_user)[0]
+
+
+# marks waiting for the next picture of a chat (model mode draws after its reply)
+_marks: dict = {}
 
 
 def _score_text(score) -> str:
@@ -393,8 +576,10 @@ class ChessAbility(Ability):
             "- Stockfish mode: the tool plays Syne's move itself. Model mode: after the "
             "user's move the tool lists the legal moves; pick one and call "
             "chess(action='reply', move=...) in the same turn.\n"
-            "- The tool sends the board picture; say the moves in coordinates and keep "
-            "the comment short.\n"
+            "- The tool sends the board picture. After every move comment in 2-4 "
+            "sentences: the quality of the user's move (the engine label when the tool "
+            "gives one, with the better move), the idea of Syne's move, threats now. "
+            "Say the moves in coordinates.\n"
             "- An illegal move is refused with the reason: tell the user, the board "
             "did not change."
         )
@@ -503,6 +688,22 @@ class ChessAbility(Ability):
         if mv not in board.legal_moves:
             return {"success": False, "error": f"illegal move {uci}: {_illegal_reason(board, uci)}. "
                                                "The board did not change."}
+        session = open_engine()
+        if session is None:
+            return await self._after_user_move(game, board, mv, conv, None)
+        saved = dict(game)   # the move is not stored until the end
+        try:
+            async with session as eng:
+                return await self._after_user_move(game, board, mv, conv, eng)
+        except Exception as e:
+            logger.warning(f"chess engine failed, going on without analysis: {e}")
+            return await self._after_user_move(saved, board_of(saved), mv, conv, None)
+
+    async def _after_user_move(self, game, board, mv, conv, eng) -> dict:
+        uci = mv.uci()
+        judged = ""
+        before = await eng.evaluate(board) if eng else None
+        board_before = board.copy()
         board.push(mv)
         game["moves"] = " ".join(m.uci() for m in board.move_stack)
         players = _players(game)
@@ -512,22 +713,39 @@ class ChessAbility(Ability):
         players.append(who)
         game["players"] = players
         done = _outcome(board)
+        human_white = game["human_color"] == "white"
+        _marks.pop(game["session_id"], None)
+        if eng and before is not None and not done:
+            after_cp, _ = await eng.evaluate(board)
+            line, marks = judge(board_before, mv, before, -after_cp)
+            judged = " " + line
+            # after_cp is for Syne (to move); the bar is from White's side
+            marks["eval"] = after_cp if not human_white else -after_cp
+            _marks[game["session_id"]] = marks
+        comment = (" " + COMMENT_NOTE + ("" if eng else " " + NO_ENGINE_NOTE))
         if done:
-            return await self._finish(game, board, *done, played=f"The user played {uci}.")
+            return await self._finish(game, board, *done, played=f"The user played {uci}.{judged}")
         if game["opponent"] == "stockfish":
-            reply = await engine_move(board, game["level"])
+            reply = await (eng.play(board, game["level"]) if eng else engine_move(board, game["level"]))
             board.push_uci(reply)
             game["moves"] = " ".join(m.uci() for m in board.move_stack)
             done = _outcome(board)
             if done:
                 return await self._finish(game, board, *done,
-                                          played=f"The user played {uci}; Syne played {reply}.")
+                                          played=f"The user played {uci}; Syne played {reply}.{judged}")
             await save_game(game)
             check = " Check." if board.is_check() else ""
-            return self._report(game, board, f"The user played {uci}; Syne played {reply}.{check} "
-                                             "The user's move.")
+            now = ""
+            if eng:
+                cp, _ = await eng.evaluate(board)
+                now = f" Evaluation now for the user: {_pawns(cp)}."
+                if game["session_id"] in _marks:
+                    _marks[game["session_id"]]["eval"] = cp if human_white else -cp
+            return self._report(game, board, f"The user played {uci}; Syne played {reply}.{check}"
+                                             f"{judged}{now} The user's move.{comment}")
         await save_game(game)
-        return self._report(game, board, f"The user played {uci}. " + self._your_turn(board))
+        return self._report(game, board, f"The user played {uci}.{judged} " + self._your_turn(board)
+                            + comment)
 
     async def _reply(self, game, params) -> dict:
         import chess
@@ -548,7 +766,8 @@ class ChessAbility(Ability):
             return await self._finish(game, board, *done, played=f"Syne played {uci}.")
         await save_game(game)
         check = " Check." if board.is_check() else ""
-        return self._report(game, board, f"Syne played {uci}.{check} The user's move.")
+        return self._report(game, board, f"Syne played {uci}.{check} The user's move. "
+                                         "Say in the comment what this move aims at.")
 
     async def _draw_offer(self, game) -> dict:
         board = board_of(game)
@@ -640,6 +859,13 @@ class ChessAbility(Ability):
         if final or not (game["opponent"] == "model" and syne_to_move):
             path = os.path.join(self.get_output_dir(session_id=str(game["session_id"])),
                                 f"chess_{game['session_id']}.png")
-            render_board(board, path, white_bottom=game["human_color"] == "white")
+            render_board(board, path, white_bottom=game["human_color"] == "white",
+                         marks=_marks.pop(game["session_id"], None))
             out["media"] = path
+            if "Engine on the user's move" in text or "better was" in text:
+                text += ("\nThe picture shows the analysis: a badge on the user's move "
+                         "(! best, \u2713 good, ?! inaccuracy, ? mistake, ?? blunder), a green "
+                         "arrow for the better move when there was one, the evaluation bar "
+                         "on the left.")
+                out["result"] = text
         return out

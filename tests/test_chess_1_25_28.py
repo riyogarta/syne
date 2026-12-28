@@ -43,6 +43,7 @@ def db(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "get_settings", settings)
     monkeypatch.setattr(C, "engine_move", engine)
     monkeypatch.setattr(C, "stockfish_path", lambda: "/usr/games/stockfish")
+    monkeypatch.setattr(C, "open_engine", lambda: None)
     ab = C.ChessAbility()
     ab.node_dir = str(tmp_path)
     return SimpleNamespace(games=games, state=state, ab=ab)
@@ -177,3 +178,93 @@ def test_guide_tells_to_decline_when_off():
     for enabled in (False, True):
         g = C.ChessAbility().get_guide(enabled, {})
         assert "chess is off: decline" in g and "/chess" in g and "Do not play by text" in g
+
+
+class _FakeEngine:
+    """Scores: the user's best move keeps 30 cp, anything else loses 400."""
+    def __init__(self):
+        self.calls = []
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *a):
+        pass
+    async def evaluate(self, board):
+        self.calls.append(board.fen())
+        if not board.move_stack or len(board.move_stack) % 2 == 0:
+            return 30, "e2e4" if not board.move_stack else sorted(m.uci() for m in board.legal_moves)[0]
+        return (-30 if board.peek().uci() == "e2e4" else 370), ""
+    async def play(self, board, level):
+        return "e7e5"
+
+
+def test_every_move_gets_analysis_and_comment(db, monkeypatch):
+    eng = _FakeEngine()
+    monkeypatch.setattr(C, "open_engine", lambda: eng)
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "e2e4"})
+    assert "best move" in r["result"] and "Syne played e7e5" in r["result"]
+    assert "Evaluation now" in r["result"] and "Comment on this move" in r["result"]
+
+
+def test_blunder_names_the_better_move(db, monkeypatch):
+    monkeypatch.setattr(C, "open_engine", lambda: _FakeEngine())
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "a2a3"})
+    assert "blunder" in r["result"] and "better was e2e4 (e4)" in r["result"]
+
+
+def test_no_engine_still_asks_for_a_comment(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "e2e4"})
+    assert "Comment on this move" in r["result"] and "No engine" in r["result"]
+
+
+def test_engine_failure_falls_back(db, monkeypatch):
+    class Broken(_FakeEngine):
+        async def evaluate(self, board):
+            raise OSError("engine died")
+    monkeypatch.setattr(C, "open_engine", lambda: Broken())
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "e2e4"})
+    assert r["success"] and db.games[7]["moves"].split()[0] == "e2e4"
+    assert len(db.games[7]["moves"].split()) == 2 and db.games[7]["players"] == ["Riyo"]
+
+
+def test_classify():
+    assert C.classify(5, False) == "best move" and C.classify(300, True) == "best move"
+    assert C.classify(40, False) == "good" and C.classify(80, False) == "inaccuracy"
+    assert C.classify(200, False) == "mistake" and C.classify(500, False) == "blunder"
+
+
+def test_analysis_drawn_on_the_board(db, monkeypatch, tmp_path):
+    seen = {}
+    real = C.render_board
+
+    def spy(board, path, white_bottom=True, marks=None):
+        seen["marks"] = marks
+        return real(board, path, white_bottom, marks)
+
+    monkeypatch.setattr(C, "render_board", spy)
+    monkeypatch.setattr(C, "open_engine", lambda: _FakeEngine())
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "a2a3"})
+    m = seen["marks"]
+    assert m["badge"] == (chess.A3, "blunder")
+    assert m["arrow"] == (chess.E2, chess.E4) and isinstance(m["eval"], int)
+    assert "green arrow" in r["result"]
+    from PIL import Image
+    assert Image.open(r["media"]).width > 576   # the evaluation bar widens it
+
+
+def test_model_mode_marks_wait_for_the_reply(db, monkeypatch):
+    seen = []
+    real = C.render_board
+    monkeypatch.setattr(C, "render_board",
+                        lambda b, p, white_bottom=True, marks=None: (seen.append(marks), real(b, p, white_bottom, marks))[1])
+    monkeypatch.setattr(C, "open_engine", lambda: _FakeEngine())
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    run(db, {"action": "move", "move": "a2a3"})
+    run(db, {"action": "reply", "move": "e7e5"})
+    assert seen[-1] and seen[-1]["badge"] == (chess.A3, "blunder")
