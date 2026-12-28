@@ -43,6 +43,7 @@ user_abilities/
 *.dump
 *.sql.bak
 *.png
+!syne/abilities/chess_pieces/*.png
 data/output/
 
 # Workspace (user files, uploads, outputs)
