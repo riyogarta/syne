@@ -1935,13 +1935,33 @@ class WhatsAppChannel:
         # The trigger word is mandatory everywhere on WhatsApp (DM
         # included), so anything reaching this line was addressed to us.
         await self._react(chat_jid, sender_jid, msg_id, "👀")
+        # Keyed per chat and speaker (v1.25.26): in a group, or a DM where
+        # the owner and the friend both call Molt, two people are never
+        # joined into one turn under the last one's access. Each message
+        # keeps its photo / file, so an earlier one in the pause is not lost.
         from .reply_wait import is_command, join_texts
         _held = None
+        _wait_key = (chat_jid, inbound.sender_id or sender_pn)
         if not is_command(text):
-            _held = await self._reply_wait.collect(chat_jid, edited_of or msg_id, text)
+            _media = {}
+            if image_metadata:
+                _media["image"] = image_metadata
+            if document_metadata:
+                _media["document"] = document_metadata
+                _media["_temp_upload_paths"] = [document_metadata["path"]]
+            _held = await self._reply_wait.collect(
+                _wait_key, edited_of or msg_id, text, extra=_media or None)
             if _held is None:
                 return  # a newer message or edit answers
             text = join_texts(_held)
+            _merged = self._reply_wait.media(_wait_key, _held)
+            image_metadata = _merged.get("image")
+            image_list = _merged.get("images")
+            document_metadata = _merged.get("document")
+            temp_paths = _merged.get("_temp_upload_paths")
+        else:
+            image_list = None
+            temp_paths = [document_metadata["path"]] if document_metadata else None
 
         original_text = text
         if edited_of:
@@ -1966,11 +1986,14 @@ class WhatsAppChannel:
             "original_text": original_text,
             "wa_model_override": model_override,
         }
-        if image_metadata:
+        if image_list:
+            metadata["images"] = image_list
+        elif image_metadata:
             metadata["image"] = image_metadata
         if document_metadata:
             metadata["document"] = document_metadata
-            metadata["_temp_upload_paths"] = [document_metadata["path"]]
+        if temp_paths:
+            metadata["_temp_upload_paths"] = temp_paths
 
         # Typing indicator while the answer is drafted.
         # v1.23.92: checked after the reaction's await, right before the turn
@@ -2011,6 +2034,9 @@ class WhatsAppChannel:
                     return
                 response = "LLM returned an empty response. Please try again."
 
+            # Sending: a newer message no longer cancels this turn.
+            from .reply_wait import commit_current
+            commit_current()
             await self.send_response(chat_jid, response)
         except asyncio.CancelledError:
             logger.info("[whatsapp] turn of %s cancelled (message edited)", msg_id)
@@ -2042,8 +2068,7 @@ class WhatsAppChannel:
                 await self.send_response(chat_jid, _err)
         finally:
             self._turns.drop(chat_jid, msg_id, _me)
-            if _held is not None and _me is not None and not _me.cancelling():
-                self._reply_wait.answered(chat_jid, [m for m, _ in _held])
+            self._reply_wait.finish(_wait_key, _held, _me)
             await presence.stop()
 
     # ── Outbound ─────────────────────────────────────────────

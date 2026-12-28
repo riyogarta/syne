@@ -120,6 +120,7 @@ class NodeClient:
         self._response_done = asyncio.Event()
         self._last_response = ""
         self.server_meta: dict = {}  # stores meta info from server
+        self.server_mode_refused = False  # last error was "forbidden" (server mode)
         self._pending_msg: Optional[dict] = None  # message consumed during connect()
         self._history_future: Optional[asyncio.Future] = None
         self._relay_futures: dict[str, asyncio.Future] = {}  # v1.24.71
@@ -373,6 +374,11 @@ class NodeClient:
         elif msg_type == "error":
             error_msg = msg.get("message", "Unknown error")
             logger.error(f"Gateway error: {error_msg}")
+            # The server refused server mode (owner only): the CLI leaves it
+            # instead of every next message being refused (review 28 Dec 2026).
+            self.server_mode_refused = msg.get("code") == "forbidden"
+            if self.server_mode_refused:
+                self.server_meta["server_mode"] = False
             self._last_response += f"\nError: {error_msg}\n"
             if self._on_response:
                 self._on_response(f"\nError: {error_msg}\n", True)

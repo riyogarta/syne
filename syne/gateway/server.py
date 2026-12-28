@@ -675,19 +675,28 @@ class Gateway:
                                                       server_mode=server_mode)
         if server_mode:
             notes.insert(0, "[Server mode: the user typed /server; tools and abilities run on the "
-                            "server, not on the user's machine. Uploaded files: see saved at.]")
+                            "server, not on the user's machine. The working directory named in "
+                            "the system prompt is on the user's machine and does not exist "
+                            "here: do not cd into it. Uploaded files: see saved at.]")
         if notes:
             text = "\n".join(notes) + "\n\n" + text
         # Reply pause (reply_wait): wait 5 s; a newer message starts the
         # wait again; one answer for all held messages. A turn taken over
         # by a newer message still closes its request on the node.
         from ..communication.reply_wait import join_texts
-        _wait_key = (node.node_id, cwd)
-        _held = await self._reply_wait.collect(_wait_key, next(_NODE_MSG_SEQ), text)
+        # The mode and the machine are part of the key (v1.25.26): a laptop
+        # message and a /server message are never joined into one turn that
+        # runs where the newest one says; two machines on one node token are
+        # never joined either. Attachments of every held message are kept.
+        _wait_key = (node.node_id, node.host or "", cwd, server_mode)
+        _held = await self._reply_wait.collect(_wait_key, next(_NODE_MSG_SEQ), text,
+                                               extra=extra_meta or None)
         if _held is None:
             await node.send(ResponseChunkMsg(text="", done=True))
             return
         text = join_texts(_held)
+        extra_meta = self._reply_wait.media(_wait_key, _held)
+        _me = asyncio.current_task()
         try:
             from .conversation_remote import handle_remote_message
             await handle_remote_message(
@@ -699,7 +708,6 @@ class Gateway:
                 server_mode=server_mode,
             )
 
-            self._reply_wait.answered(_wait_key, [m for m, _ in _held])
             # Content was already streamed via callbacks; send completion signal
             await node.send(ResponseChunkMsg(text="", done=True))
         except Exception as e:
@@ -718,6 +726,10 @@ class Gateway:
                 await node.send(ErrorMsg(message=_err, code="chat_error"))
             else:
                 await node.send(ResponseChunkMsg(text="", done=True))
+        finally:
+            # Answered or failed: the held messages are done either way, so a
+            # failed message is not replayed in front of the next one.
+            self._reply_wait.finish(_wait_key, _held, _me)
 
     async def _handle_slash_command(self, node: NodeConnection, cmd: str, cwd: str) -> bool:
         """Handle slash commands from the node. Returns True if handled."""

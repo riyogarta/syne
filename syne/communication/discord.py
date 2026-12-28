@@ -454,13 +454,18 @@ class DiscordChannel:
         # Reply pause (reply_wait): wait 5 s; a newer message or an edit
         # cancels the draft and starts the wait again; one answer for all
         # held messages. A /command runs at once.
+        # Keyed per channel and author (v1.25.26); each message keeps its
+        # attachments, so an earlier one in the pause is not lost.
         from .reply_wait import is_command, join_texts
         _held = None
+        _wait_key = (message.channel.id, message.author.id)
         if not is_command(text):
-            _held = await self._reply_wait.collect(message.channel.id, message.id, text)
+            _held = await self._reply_wait.collect(
+                _wait_key, message.id, text, extra=media or None)
             if _held is None:
                 return  # a newer message or edit answers
             text = join_texts(_held)
+            media = self._reply_wait.media(_wait_key, _held)
 
         if self._edit_marks.replaced(message.channel.id, message.id, edit_key is not None):
             logger.info("Discord message %s was edited before its turn started; answering the edit only", message.id)
@@ -473,8 +478,7 @@ class DiscordChannel:
             logger.info("Discord turn of %s cancelled (message edited)", message.id)
         finally:
             self._turns.drop(message.channel.id, message.id, _me)
-            if _held is not None and _me is not None and not _me.cancelling():
-                self._reply_wait.answered(message.channel.id, [m for m, _ in _held])
+            self._reply_wait.finish(_wait_key, _held, _me)
 
     async def _handle_reaction(self, payload: Any, added: bool) -> None:
         """A reaction on one of Syne's replies is routed to the agent
@@ -1275,6 +1279,9 @@ class DiscordChannel:
             except Exception as e:
                 logger.debug("Discord reaction %r failed: %s", emoji, e)
 
+        # Sending: a newer message no longer cancels this turn (v1.25.26).
+        from .reply_wait import commit_current
+        commit_current()
         await self.send_response(
             message.channel,
             response,

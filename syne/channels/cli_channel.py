@@ -62,7 +62,9 @@ _spinner_task: asyncio.Task | None = None
 
 
 import threading as _threading
-_write_lock = _threading.Lock()
+# Reentrant: _on_resize holds it across its whole redraw (review 28 Dec
+# 2026), so the key reader thread never draws with half-updated rows.
+_write_lock = _threading.RLock()
 
 
 def _write(text: str):
@@ -257,11 +259,19 @@ def _on_resize() -> None:
     long answer then scrolled the separator and the prompt up with it and
     the busy indicator was drawn over the answer's lines. Measure again, set
     the region again and draw the prompt area at the new bottom."""
+    with _write_lock:
+        _on_resize_locked()
+
+
+def _on_resize_locked() -> None:
     global _term_rows, _term_cols, _sr_end, _sep_row, _input_row, _out_row, _prev_editor_height
     rows, cols = _term_height(), _term_width()
     if rows < 4:
         return
     old_rows = _term_rows
+    # rows the prompt area took (separator, editor lines, command hints):
+    # cleared at the new bottom, so no hint or editor line stays behind
+    old_area = max(2, (old_rows or rows) - _sr_end)
     _term_rows, _term_cols = rows, cols
     _sr_end = rows - 2
     _sep_row = rows - 1
@@ -272,6 +282,7 @@ def _on_resize() -> None:
     # DECSTBM moves the cursor home, so keep it around the call
     _write(f"\0337\033[1;{_sr_end}r\0338")
     _write("\0337")
+    _write("".join(f"\033[{r};1H\033[2K" for r in range(max(1, rows - old_area + 1), rows + 1)))
     _draw_separator()
     _write(f"\033[{_input_row};1H\033[2K")
     if _at_prompt:
@@ -2302,6 +2313,11 @@ def _missed_answer(rows: list, sent: str) -> tuple:
         r = rows[i]
         if r.get("role") == "user" and sent in (r.get("content") or ""):
             for later in rows[i + 1:]:
+                if later.get("role") == "user":
+                    # The next turn began without an answer to this one
+                    # (error or cancelled): never show the next turn's
+                    # answer as this one's (review 28 Dec 2026).
+                    return True, None
                 if later.get("role") == "assistant" and (later.get("content") or "").strip():
                     return True, later["content"]
             return True, ""
@@ -2315,11 +2331,15 @@ async def _show_missed(node_client, cwd: str) -> None:
     sent = _missed_turn
     if not sent:
         return
-    hist = await node_client.fetch_history(cwd=cwd, limit=6)
+    hist = await node_client.fetch_history(cwd=cwd, limit=20)
     if hist is None:
         return   # no reply: asked again with the next message
     found, text = _missed_answer(hist.get("messages") or [], sent)
-    if text:
+    if text is None:
+        _missed_turn = ""
+        _write(f"  {_DIM_YELLOW}Your earlier message got no answer (it failed or was "
+               f"cancelled on the server).{_RESET}\n")
+    elif text:
         _missed_turn = ""
         _write(f"  {_DIM}── answer missed while disconnected ──{_RESET}\n")
         _last_answer = text
@@ -3108,6 +3128,15 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         await node_client.connect()
                         listen_task = asyncio.create_task(node_client.listen())
                         _write(f"  {_DIM_GREEN}Reconnected.{_RESET}\n")
+                    if _server_mode and not node_client.server_meta.get("server_mode"):
+                        # Owner access is gone (seen at reconnect): back to
+                        # this machine instead of every message being refused.
+                        globals()["_server_mode"] = False
+                        _stop_spinner()
+                        _write(f"  {_DIM_YELLOW}Server mode ended: it is for the owner only. "
+                               f"Not sent; press \u2191 to send it on this machine.{_RESET}\n\n")
+                        _draw_prompt()
+                        continue
                     if _missed_turn:
                         await _show_missed(node_client, cwd)
 
@@ -3127,9 +3156,16 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                             _write(f"  {_HINT_GRAY}⎿  {note}{_RESET}\n")
                         _write("\n")
                     outgoing = "".join(_pending_terminal) + user_input + attached
+                    node_client.server_mode_refused = False
+                    await node_client.send_message(outgoing, cwd=cwd, attachments=files, server=_server_mode)
+                    # Cleared only once sent (review 28 Dec 2026): a send that
+                    # fails keeps the "!" output and the pasted images for ↑.
                     _pending_terminal.clear()
                     _pasted_images.clear()   # [Image #N] counts again from 1
-                    await node_client.send_message(outgoing, cwd=cwd, attachments=files, server=_server_mode)
+                    if _server_mode and getattr(node_client, "server_mode_refused", False):
+                        globals()["_server_mode"] = False
+                        _write(f"\n  {_DIM_YELLOW}Server mode ended: it is for the owner only. "
+                               f"Back on this machine.{_RESET}\n\n")
                     _stop_spinner()
                     _r_md.flush()
                     _r_md.reset()
@@ -3295,6 +3331,13 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
             _write(traceback.format_exc() + "\n")
 
     finally:
+        # No resize redraw on the user's shell after the reset below (review
+        # 28 Dec 2026): the handler set the scroll region again while the
+        # disconnect was still awaited.
+        try:
+            asyncio.get_running_loop().remove_signal_handler(signal.SIGWINCH)
+        except (NotImplementedError, RuntimeError, ValueError, AttributeError):
+            pass
         _stop_spinner()
         _stop_busy(redraw=False)
         # Reset scroll region and clean up; the cursor shows again, except

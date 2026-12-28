@@ -437,6 +437,48 @@ def reuse_minutes(value) -> int:
     return max(0, min(REUSE_MINUTES_MAX, n))
 
 
+# conversation.CONSENT_APPROVED_PREFIX: an approved held call's row starts
+# with this note; the real result follows its closing "]\n".
+_APPROVED_PREFIX = "[Consent: the user pressed Yes on the confirmation button"
+# How much of an earlier tool row is read: enough for the status line.
+EARLIER_CONTENT_CHARS = 4000
+
+
+def _strip_approved_note(content):
+    """The result of an approved call without the consent note in front, so
+    a failed approved action reads as error, not ok (review 28 Dec 2026)."""
+    text = content if isinstance(content, str) else ("" if content is None else str(content))
+    if text.startswith(_APPROVED_PREFIX):
+        i = text.find("]\n")
+        if i != -1:
+            return text[i + 2:]
+    return text
+
+
+def unique_call_args(pairs) -> dict:
+    """{call_id: args} from (call_id, args) pairs. An id seen twice is left
+    out: providers that send no id get a made-up one shared by every call of
+    that tool (call_fetch_url), and the last call's host would be shown for
+    all of them (review 28 Dec 2026)."""
+    out: dict = {}
+    dup: set = set()
+    for cid, args in pairs:
+        if not cid:
+            continue
+        if cid in out:
+            dup.add(cid)
+            continue
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                args = {}
+        out[cid] = args or {}
+    for cid in dup:
+        out.pop(cid, None)
+    return out
+
+
 def earlier_entries(tool_rows, call_args=None) -> list:
     """Trace entries for tool rows of earlier turns, oldest first.
 
@@ -457,7 +499,7 @@ def earlier_entries(tool_rows, call_args=None) -> list:
                 args = json.loads(args)
             except Exception:
                 args = {}
-        e = entry(name, args, r.get("content"))
+        e = entry(name, args, _strip_approved_note(r.get("content")))
         if e["status"] in ("held", "skipped", "error"):
             continue
         # Decision #63346 (Riyo, 23 Dec 2026): only name, URL/query, status

@@ -303,6 +303,22 @@ CONSENT_FOLLOWUP_NOTE = (
 )
 
 
+# After the forced round ran tools but still answered ALL_DONE (Riyo, 28 Dec
+# 2026): the first reply would hide what was done, so the outcome is asked.
+CONSENT_OUTCOME_NOTE = (
+    "Tell the user in one or two short lines what you did after the approval "
+    "in this round, with the outcome. Do not write ALL_DONE."
+)
+
+
+def is_all_done(text) -> bool:
+    """CONSENT_ALL_DONE alone, allowing markdown and punctuation around it
+    (ALL_DONE., **ALL_DONE**, `ALL_DONE`)."""
+    import re as _re
+    t = _re.sub(r"[^A-Za-z_]", "", (text or "")).upper()
+    return t == CONSENT_ALL_DONE
+
+
 def consent_reply_stalled(text) -> bool:
     """True when a reply after Yes is only a short report: no question for
     the user and short enough to be a status line."""
@@ -2145,13 +2161,34 @@ class Conversation:
             tools=tool_schemas if tool_schemas else None,
             stream_callbacks=None, **chat_kwargs,
         )
-        if new.tool_calls:
+        ran_tools = bool(new.tool_calls)
+        if ran_tools:
             new = await self._handle_tool_calls(new, ctx, access_level, tool_schemas)
         text = (new.content or "").strip()
         if getattr(self, "_pending_consent_hash", ""):
             return new  # the next step needs its own Yes
-        if not text or text.upper() == CONSENT_ALL_DONE:
-            logger.info("Consent follow-up: nothing left, first reply stands")
+        if not text or is_all_done(text):
+            if not ran_tools:
+                logger.info("Consent follow-up: nothing left, first reply stands")
+                return response
+            # Work was done in this round: the first reply would hide it
+            # (review 28 Dec 2026). Ask for the outcome, no tools.
+            logger.info("Consent follow-up: tools ran then ALL_DONE, asking for the outcome")
+            ctx2 = list(ctx)
+            ctx2.append(ChatMessage(role="assistant", content=text or CONSENT_ALL_DONE))
+            ctx2.append(ChatMessage(role="user", content=CONSENT_OUTCOME_NOTE + REWRITE_NOTE))
+            try:
+                out = await self._llm_call(
+                    "consent_followup", messages=ctx2, tools=None,
+                    stream_callbacks=None, **chat_kwargs,
+                )
+                out_text = (out.content or "").strip()
+            except Exception as e:
+                logger.warning(f"Consent follow-up: outcome call failed: {e}")
+                out_text = ""
+            if out_text and not is_all_done(out_text):
+                import dataclasses as _dc
+                return _dc.replace(new, content=out_text)
             return response
         return new
 
@@ -3378,8 +3415,12 @@ class Conversation:
                 if minutes > 0 and end is not None and self.session_id:
                     start = end - timedelta(minutes=minutes)
                     async with get_connection() as conn:
+                        # Only the head of each result (status, count) and
+                        # only the calls of those rows are read (review
+                        # 28 Dec 2026): whole pages, files and write bodies
+                        # were loaded on every checked turn.
                         tool_rows = await conn.fetch("""
-                            SELECT content, created_at,
+                            SELECT left(content, $5) AS content, created_at,
                                    metadata->>'tool_name' AS name,
                                    metadata->>'tool_call_id' AS call_id
                             FROM messages
@@ -3387,22 +3428,22 @@ class Conversation:
                               AND created_at >= $2 AND created_at < $3
                             ORDER BY created_at DESC
                             LIMIT $4
-                        """, self.session_id, start, end, _tt.EARLIER_MAX_ROWS)
-                        call_rows = await conn.fetch("""
-                            SELECT metadata->'tool_calls' AS calls
-                            FROM messages
-                            WHERE session_id = $1 AND role = 'assistant'
-                              AND created_at >= $2 AND created_at < $3
-                              AND metadata ? 'tool_calls'
-                        """, self.session_id, start, end)
-                    args: dict = {}
-                    for cr in call_rows:
-                        calls = cr["calls"]
-                        if isinstance(calls, str):
-                            calls = json.loads(calls)
-                        for c in calls or []:
-                            if isinstance(c, dict) and c.get("id"):
-                                args[c["id"]] = c.get("args") or {}
+                        """, self.session_id, start, end, _tt.EARLIER_MAX_ROWS,
+                            _tt.EARLIER_CONTENT_CHARS)
+                        ids = sorted({r["call_id"] for r in tool_rows if r["call_id"]})
+                        call_rows = []
+                        if ids:
+                            call_rows = await conn.fetch("""
+                                SELECT c->>'id' AS id, c->'args' AS args
+                                FROM messages m,
+                                     jsonb_array_elements(m.metadata->'tool_calls') c
+                                WHERE m.session_id = $1 AND m.role = 'assistant'
+                                  AND m.created_at >= $2 AND m.created_at < $3
+                                  AND jsonb_typeof(m.metadata->'tool_calls') = 'array'
+                                  AND c->>'id' = ANY($4::text[])
+                            """, self.session_id, start, end, ids)
+                    args = _tt.unique_call_args(
+                        (cr["id"], cr["args"]) for cr in call_rows)
                     rows = _tt.earlier_entries([dict(r) for r in tool_rows], args)
             except Exception as e:
                 logger.debug(f"Rule checker: earlier tool calls not read: {e}")
@@ -3964,6 +4005,11 @@ class Conversation:
             ))
 
             tool_calls_list = current.tool_calls
+            # Tools are about to run: a newer message in the reply pause no
+            # longer cancels this turn, so a send, write or command is never
+            # cut off and run again by the next turn (v1.25.26).
+            from .communication.reply_wait import commit_current
+            commit_current()
 
             # ── Phase 1: Parse + Loop Detection (sequential, cheap) ──
             parsed_calls = []

@@ -160,6 +160,10 @@ async def handle_remote_message(
             _conv0._clear_pending_consent()
         except Exception:
             pass
+    if _conv0 is not None:
+        # Recorded before the turn (review 28 Dec 2026): a turn that fails or
+        # is cancelled left the old mode, so the next change was missed.
+        _conv0._node_server_mode = server_mode
     if not server_mode:
         agent.conversations._node_connections[chat_id] = node
     else:
@@ -215,7 +219,7 @@ async def handle_remote_message(
         text, media = extract_all_media(response or "")
         conv = agent.conversations._active.get(f"node:{chat_id}")
         if conv is not None:
-            conv._node_server_mode = server_mode
+            conv._node_server_mode = server_mode  # a conversation made by this turn
         if text and getattr(conv, "_last_reply_revised", False):
             await node.send(ResponseChunkMsg(
                 text=f"\n\n[Revised reply (after checks)]\n{text}"))

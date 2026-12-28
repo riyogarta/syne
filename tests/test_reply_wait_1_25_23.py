@@ -113,13 +113,13 @@ def test_wa_proxy_answer_going_out_is_not_cancelled():
             return "sent"
         t = asyncio.create_task(sending())
         wp._drafts[42] = t
-        wp._sending.add(42)
+        wp._sending[42] = t
         try:
             assert wp.cancel_draft(42) is False
             assert await t == "sent"
         finally:
             wp._drafts.pop(42, None)
-            wp._sending.discard(42)
+            wp._sending.pop(42, None)
     asyncio.run(run())
 
 

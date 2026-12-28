@@ -1000,10 +1000,13 @@ class TelegramChannel(WebSearchMenuMixin):
         # Reply pause (reply_wait): wait 5 s; a newer message or an edit
         # cancels the draft and starts the wait again; one answer for all
         # held messages. A /command runs at once.
+        # Keyed per chat and sender (v1.25.26): messages of two people are
+        # never joined into one turn under the last sender's access.
         from .reply_wait import is_command, join_texts
         _held = None
+        _wait_key = (chat.id, user.id)
         if not is_command(text):
-            _held = await self._reply_wait.collect(chat.id, message_id, text)
+            _held = await self._reply_wait.collect(_wait_key, message_id, text)
             if _held is None:
                 return  # a newer message or edit answers
             text = join_texts(_held)
@@ -1183,6 +1186,9 @@ class TelegramChannel(WebSearchMenuMixin):
                     for emoji in react_emojis:
                         await self.send_reaction(chat.id, message_id, emoji)
 
+                    # Sending: a newer message no longer cancels this turn.
+                    from .reply_wait import commit_current
+                    commit_current()
                     sent = await self._send_response_with_media(chat.id, response, context, reply_to_message_id=reply_to)
                     # Track bot's response for reaction context
                     if sent:
@@ -1204,8 +1210,7 @@ class TelegramChannel(WebSearchMenuMixin):
                 await _send_error(update.message, e, model=_model, tg_user=update.effective_user)
             finally:
                 self._drop_turn(chat.id, message_id, _me)
-                if _held is not None and not _me.cancelling():
-                    self._reply_wait.answered(chat.id, [m for m, _ in _held])
+                self._reply_wait.finish(_wait_key, _held, _me)
 
     async def _process_group_message(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str
@@ -5733,6 +5738,8 @@ Or just send me a message!"""
                 for _t in list(_turns.values()):
                     if _t is not asyncio.current_task() and not _t.done():
                         _t.cancel()
+            if getattr(self, "_reply_wait", None) is not None:
+                self._reply_wait.drop(lambda k: True)
             await query.edit_message_text(f"Restoring from {actual_filename}...")
             success, message = await asyncio.to_thread(run_restore, filepath)
         except Exception as e:
@@ -6166,6 +6173,15 @@ Or just send me a message!"""
                 _turns.pop(_mid, None)
                 cancelled = True
                 break
+        # Messages still held in the reply pause are forgotten too, so a
+        # cancelled request does not come back with the next message
+        # (v1.25.26). In a group only this sender's; the owner's /cancel
+        # stops the running turn above whoever wrote it.
+        _rw = getattr(self, "_reply_wait", None)
+        if _rw is not None and _rw.drop(
+            lambda k: isinstance(k, tuple) and k[0] == chat.id and k[1] == user.id
+        ):
+            cancelled = True
 
         # Cancel auth flow
         if user.id in self._auth_state:

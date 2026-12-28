@@ -49,7 +49,10 @@ _bg: set = set()
 # task id -> the turn drafting an answer; a new bubble cancels it until
 # the answer starts going out
 _drafts: dict[int, asyncio.Task] = {}
-_sending: set = set()
+# task id -> the turn whose answer is going out. Keyed to that turn (review
+# 28 Dec 2026): a set entry stayed forever when a newer draft took _drafts
+# before the sending turn's finally, and no later draft could be cancelled.
+_sending: dict[int, asyncio.Task] = {}
 # Phones with an open task, so an ordinary DM costs no query. None = reload.
 _open_phones: Optional[set] = None
 
@@ -129,7 +132,7 @@ def cancel_draft(task_id: int) -> bool:
     """A new bubble came in: drop the answer being drafted (or still in its
     writing pause). An answer already going out is left alone."""
     t = _drafts.get(task_id)
-    if t is None or t.done() or task_id in _sending or t is asyncio.current_task():
+    if t is None or t.done() or _sending.get(task_id) is t or t is asyncio.current_task():
         return False
     t.cancel()
     _drafts.pop(task_id, None)
@@ -435,7 +438,7 @@ async def run_turn(channel: Any, task_id: int, humanize: bool = False) -> dict:
             if len(await history(task_id)) != len(hist):
                 return {"outcome": "superseded", "detail": reply}
         if reply:
-            _sending.add(task_id)
+            _sending[task_id] = asyncio.current_task()
             sender = _sender(channel, task)
             if sender is None or not await sender.send_plain(task["chat_jid"], reply):
                 await set_status(task_id, "paused")
@@ -496,7 +499,8 @@ async def _debounced(channel: Any, tid: int, tick: int) -> None:
     finally:
         if _drafts.get(tid) is me:
             _drafts.pop(tid, None)
-            _sending.discard(tid)
+        if _sending.get(tid) is me:
+            _sending.pop(tid, None)
 
 
 async def sweep_idle(channel: Any) -> int:
