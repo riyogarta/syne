@@ -835,6 +835,8 @@ All configuration lives in the `config` table. Change via conversation or `updat
 | `memory.guard_enabled` | `true` | Memory guard on/off (`/guard`) |
 | `citation.enabled` | `true` | Citation check on/off (`/citation`) |
 | `security.keep_rejected_drafts` | `false` | Keep rejected drafts in `turn_stats.rewrites.rejected` (`/drafts`) |
+| `chess.opponent` | `"off"` | Chess opponent: `off`, `model` or `stockfish` (`/chess`; Stockfish: `sudo apt install stockfish`) |
+| `chess.level` | `5` | Stockfish level 1-20 (`/chess`) |
 | `kg.extract_enabled` | `true` | Background KG extraction on/off (`/kgextract`) |
 | `abilities.self_modification_enabled` | `false` | Ability creation by Syne (`/createability`) |
 

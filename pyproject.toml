@@ -42,6 +42,7 @@ dependencies = [
     "edge-tts>=7.0",
     "websockets>=16.0",
     "Pillow>=10.0",  # node CLI: images over 7.5 MB are made smaller before sending
+    "chess>=1.10",  # python-chess: move validation, Stockfish (UCI), PGN
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
 ]

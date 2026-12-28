@@ -346,6 +346,7 @@ class TelegramChannel(WebSearchMenuMixin):
         self.app.add_handler(CommandHandler("checker", self._cmd_checker))
         self.app.add_handler(CommandHandler("citation", self._cmd_citation))
         self.app.add_handler(CommandHandler("drafts", self._cmd_drafts))
+        self.app.add_handler(CommandHandler("chess", self._cmd_chess))
         self.app.add_handler(CommandHandler("guard", self._cmd_guard))
         self.app.add_handler(CommandHandler("kgextract", self._cmd_kgextract))
         self.app.add_handler(CommandHandler("identity", self._cmd_identity))
@@ -463,6 +464,7 @@ class TelegramChannel(WebSearchMenuMixin):
             BotCommand("denylist", "Manage shell command denylist (owner only)"),
             BotCommand("browse", "Browse directories (share session with CLI)"),
             BotCommand("cancel", "Cancel active operation"),
+            BotCommand("chess", "Chess opponent: off / model / Stockfish + level (owner only)"),
             BotCommand("checker", "Rule checker: off / default / any /models entry (owner only)"),
             BotCommand("citation", "Citation check: on/off (owner only)"),
             BotCommand("consent", "Toggle consent gate for destructive tools (on/off)"),
@@ -2921,6 +2923,7 @@ class TelegramChannel(WebSearchMenuMixin):
 /imagegen — Switch image-generation provider
 /vision — Switch image-analysis provider
 /writing — Switch writing model
+/chess — Chess opponent: off, the chat model, or Stockfish (level 1-20)
 
 *Security* (owner)
 /consent — Toggle consent gate for destructive tools
@@ -3522,6 +3525,79 @@ Or just send me a message!"""
             await self._drafts_menu_main(query, note=f"Rejected drafts turned <b>{'ON' if on else 'OFF'}</b>.")
             return
         await self._drafts_menu_main(query)
+
+    # ── Chess (Riyo, 28 Dec 2026): opponent off / model / Stockfish + level ──
+
+    async def _cmd_chess(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handle /chess - pick the chess opponent and the Stockfish level."""
+        user = update.effective_user
+        existing_user = await get_user("telegram", str(user.id))
+        access_level = existing_user.get("access_level", "public") if existing_user else "public"
+        if access_level != "owner":
+            await update.message.reply_text("Only the owner can manage chess.")
+            return
+        await self._chess_menu_main(update)
+
+    async def _chess_menu_main(self, update_or_query, note: str = ""):
+        """One list, the /checker way: Off, Model, Stockfish; a level row when
+        Stockfish is picked. Picking Model or Stockfish turns the chess
+        ability on, Off turns it off."""
+        from ..abilities.chess import get_settings, stockfish_path, INSTALL_HINT
+
+        opponent, level = await get_settings()
+        sf = stockfish_path()
+        names = {"off": "Off", "model": "Model (the chat model)", "stockfish": f"Stockfish (level {level})"}
+        buttons = [[InlineKeyboardButton(f"{'✅ ' if opponent == k else ''}{label}",
+                                         callback_data=f"chess:opp:{k}")]
+                   for k, label in (("off", "Off"), ("model", "Model"), ("stockfish", "Stockfish"))]
+        if opponent == "stockfish":
+            row1, row2 = [], []
+            for lv in range(1, 21):
+                btn = InlineKeyboardButton(f"{'✅' if lv == level else ''}{lv}", callback_data=f"chess:lvl:{lv}")
+                (row1 if lv <= 10 else row2).append(btn)
+            buttons += [row1[:5], row1[5:], row2[:5], row2[5:]]
+        text = (
+            f"<b>Chess</b>: {names[opponent]}\n\n"
+            "Anyone can play; one board per chat (in a group everyone plays the same "
+            "side). Moves are board coordinates: <code>e2e4</code>, <code>e7e8q</code>, "
+            "<code>e1g1</code> to castle. No undo.\n\n"
+            "Model: the chat model picks from the legal moves. Stockfish: the engine on "
+            "the server, level 1 (weak) to 20 (strongest)."
+        )
+        if opponent == "stockfish" and not sf:
+            text += (f"\n\n⚠️ Stockfish is not installed on the server. Install it there:\n"
+                     f"<code>{INSTALL_HINT}</code>\nNo restart needed.")
+        if note:
+            text = f"{note}\n\n{text}"
+        markup = InlineKeyboardMarkup(buttons)
+        if hasattr(update_or_query, 'message') and update_or_query.message and not hasattr(update_or_query, 'data'):
+            await update_or_query.message.reply_text(text, parse_mode="HTML", reply_markup=markup)
+        else:
+            await update_or_query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
+
+    async def _handle_chess_callback(self, query, data: str):
+        """Handle chess:* callbacks (owner gate is applied by _handle_callback)."""
+        from ..abilities.chess import OPPONENT_KEY, LEVEL_KEY, OPPONENTS, clamp_level
+
+        parts = data.split(":")
+        note = ""
+        if len(parts) == 3 and parts[1] == "opp" and parts[2] in OPPONENTS:
+            opp = parts[2]
+            await set_config(OPPONENT_KEY, opp)
+            reg = self.agent.abilities if self.agent else None
+            if reg and reg.get("chess"):
+                if opp == "off":
+                    await reg.disable("chess")
+                else:
+                    ok, msg = await reg.enable("chess")
+                    if not ok:
+                        note = f"⚠️ {msg}"
+            note = note or f"Chess opponent: <b>{opp}</b>."
+        elif len(parts) == 3 and parts[1] == "lvl":
+            lv = clamp_level(parts[2])
+            await set_config(LEVEL_KEY, lv)
+            note = f"Stockfish level <b>{lv}</b>."
+        await self._chess_menu_main(query, note=note)
 
     # ── KG extraction (KG-RAG stage 2): on/off + model picked from /models ──
 
@@ -11254,6 +11330,9 @@ Or just send me a message!"""
 
         elif data.startswith("drafts:"):
             await self._handle_drafts_callback(query, data)
+
+        elif data.startswith("chess:"):
+            await self._handle_chess_callback(query, data)
 
         elif data.startswith("guard:"):
             await self._handle_guard_callback(query, data)

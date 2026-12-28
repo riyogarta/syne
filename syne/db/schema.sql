@@ -1674,3 +1674,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_proxy_one_open_number ON wa_proxy_tasks
 INSERT INTO config (key, value, description) VALUES
     ('security.source_reuse_minutes', '720', 'Tool calls from earlier turns of the same chat that ran within this many minutes reach the rule checker as evidence (tool name, URL host or query, status, time; never the result text). A fact or date from such a source counts as verified; a value of any kind (price, rate, score, count, percentage, statistic) still needs a call in the current turn. 0 = off (only this turn counts). Clamped 0-10080. Default 720 (12 hours).')
 ON CONFLICT (key) DO NOTHING;
+
+-- Chess (v1.25.28, Riyo 28 Dec 2026): one board per chat; /chess picks the
+-- opponent and the Stockfish level.
+CREATE TABLE IF NOT EXISTS chess_games (
+    id SERIAL PRIMARY KEY,
+    session_id INTEGER NOT NULL,           -- one board per chat
+    status VARCHAR(10) NOT NULL DEFAULT 'active',  -- active, done
+    human_color VARCHAR(5) NOT NULL,       -- white, black
+    opponent VARCHAR(10) NOT NULL,         -- stockfish, model
+    level INTEGER NOT NULL DEFAULT 5,      -- stockfish 1-20
+    moves TEXT NOT NULL DEFAULT '',        -- UCI moves, space separated
+    players JSONB NOT NULL DEFAULT '[]',   -- who made each human move
+    result VARCHAR(10),                    -- 1-0, 0-1, 1/2-1/2
+    reason TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chess_games_active
+    ON chess_games (session_id) WHERE status = 'active';
+
+INSERT INTO config (key, value, description) VALUES
+    ('chess.opponent', '"off"', 'Chess opponent: "off", "model" (the chat model picks from the legal moves) or "stockfish" (needs the stockfish binary on the server: sudo apt install stockfish). Set via /chess (owner).'),
+    ('chess.level', '5', 'Stockfish level 1-20 when chess.opponent is "stockfish". Set via /chess.')
+ON CONFLICT (key) DO NOTHING;

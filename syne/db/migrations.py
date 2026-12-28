@@ -2048,6 +2048,31 @@ async def _m83_source_reuse_minutes(conn) -> None:
     )
 
 
+async def _m84_chess(conn) -> None:
+    """v1.25.28 (Riyo, 28 Dec 2026). Idempotent. Chess games table and the
+    /chess settings (opponent off by default, Stockfish level 5)."""
+    await conn.execute("""CREATE TABLE IF NOT EXISTS chess_games (
+    id SERIAL PRIMARY KEY,
+    session_id INTEGER NOT NULL,           -- one board per chat
+    status VARCHAR(10) NOT NULL DEFAULT 'active',  -- active, done
+    human_color VARCHAR(5) NOT NULL,       -- white, black
+    opponent VARCHAR(10) NOT NULL,         -- stockfish, model
+    level INTEGER NOT NULL DEFAULT 5,      -- stockfish 1-20
+    moves TEXT NOT NULL DEFAULT '',        -- UCI moves, space separated
+    players JSONB NOT NULL DEFAULT '[]',   -- who made each human move
+    result VARCHAR(10),                    -- 1-0, 0-1, 1/2-1/2
+    reason TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chess_games_active
+    ON chess_games (session_id) WHERE status = 'active';""")
+    await conn.execute("""INSERT INTO config (key, value, description) VALUES
+    ('chess.opponent', '"off"', 'Chess opponent: "off", "model" (the chat model picks from the legal moves) or "stockfish" (needs the stockfish binary on the server: sudo apt install stockfish). Set via /chess (owner).'),
+    ('chess.level', '5', 'Stockfish level 1-20 when chess.opponent is "stockfish". Set via /chess.')
+ON CONFLICT (key) DO NOTHING;""")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2132,6 +2157,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (81, _m81_remove_evaluator, "transactional"),
     (82, _m82_guard_checks_facts, "transactional"),
     (83, _m83_source_reuse_minutes, "transactional"),
+    (84, _m84_chess, "transactional"),
 ]
 
 

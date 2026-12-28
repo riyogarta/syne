@@ -1,0 +1,173 @@
+"""v1.25.28 (Riyo, 28 Dec 2026): chess ability. One board per chat, moves in
+coordinates checked with python-chess, opponent picked with /chess."""
+
+import asyncio
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+chess = pytest.importorskip("chess")
+import syne.abilities.chess as C
+
+
+@pytest.fixture
+def db(monkeypatch, tmp_path):
+    games = {}
+    state = {"opp": "stockfish", "level": 5, "next": 1}
+
+    async def load_game(sid):
+        g = games.get(int(sid))
+        return dict(g) if g and g["status"] == "active" else None
+
+    async def save_game(g):
+        games[int(g["session_id"])] = dict(g)
+
+    async def new_game(sid, color, opp, level):
+        g = {"id": state["next"], "session_id": int(sid), "status": "active", "human_color": color,
+             "opponent": opp, "level": level, "moves": "", "players": [], "result": None, "reason": None}
+        state["next"] += 1
+        games[int(sid)] = g
+        return dict(g)
+
+    async def settings():
+        return state["opp"], state["level"]
+
+    async def engine(board, level):
+        return sorted(m.uci() for m in board.legal_moves)[0]
+
+    monkeypatch.setattr(C, "load_game", load_game)
+    monkeypatch.setattr(C, "save_game", save_game)
+    monkeypatch.setattr(C, "new_game", new_game)
+    monkeypatch.setattr(C, "get_settings", settings)
+    monkeypatch.setattr(C, "engine_move", engine)
+    monkeypatch.setattr(C, "stockfish_path", lambda: "/usr/games/stockfish")
+    ab = C.ChessAbility()
+    ab.node_dir = str(tmp_path)
+    return SimpleNamespace(games=games, state=state, ab=ab)
+
+
+def _conv(text, name="Riyo"):
+    inb = SimpleNamespace(sender_name=name)
+    return SimpleNamespace(_turn_user_text=text, _inb=lambda: inb, user={"name": name})
+
+
+def run(db, params, text="", name="Riyo"):
+    ctx = {"session_id": 7, "conv": _conv(text or str(params.get("move", "")), name)}
+    return asyncio.run(db.ab.execute(params, ctx))
+
+
+def test_parse_move_forms():
+    assert C.parse_move("e2e4") == "e2e4"
+    assert C.parse_move("Molt E2 E4 ya") == "e2e4"
+    assert C.parse_move("e2-e4") == "e2e4"
+    assert C.parse_move("e7e8q") == "e7e8q"
+    assert C.parse_move("e7e8=N") == "e7e8n"
+    assert C.parse_move("halo") is None
+
+
+def test_stockfish_game_and_picture(db):
+    r = run(db, {"action": "start", "color": "white"})
+    assert r["success"] and os.path.isfile(r["media"])
+    r = run(db, {"action": "move", "move": "e2e4"})
+    assert r["success"] and "Syne played" in r["result"]
+    moves = db.games[7]["moves"].split()
+    assert moves[0] == "e2e4" and len(moves) == 2
+    assert db.games[7]["players"] == ["Riyo"]
+
+
+def test_illegal_move_refused_board_unchanged(db):
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "a1a5"})
+    assert not r["success"] and "illegal" in r["error"] and "board did not change" in r["error"]
+    assert db.games[7]["moves"] == ""
+    r = run(db, {"action": "move", "move": "e7e5"})
+    assert not r["success"] and "not White's" in r["error"]
+
+
+def test_model_cannot_move_for_the_user(db):
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "e2e4"}, text="ayo jalan dong")
+    assert not r["success"] and "not in the user's message" in r["error"]
+
+
+def test_one_board_per_chat(db):
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "start"})
+    assert not r["success"] and "already running" in r["error"]
+
+
+def test_model_mode_reply_checked(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "e2e4"})
+    assert r["success"] and "chess(action='reply'" in r["result"] and "e7e5" in r["result"]
+    assert "media" not in r   # Syne to move: the picture comes after its reply
+    bad = run(db, {"action": "reply", "move": "e7e4"})
+    assert not bad["success"] and "illegal" in bad["error"]
+    ok = run(db, {"action": "reply", "move": "e7e5"})
+    assert ok["success"] and "media" in ok
+    assert db.games[7]["moves"] == "e2e4 e7e5"
+    early = run(db, {"action": "reply", "move": "d7d5"})
+    assert not early["success"] and "user's turn" in early["error"]
+
+
+def test_checkmate_ends_game_with_pgn(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    for human, syne in (("f2f3", "e7e5"), ("g2g4", "d8h4")):
+        run(db, {"action": "move", "move": human})
+        r = run(db, {"action": "reply", "move": syne})
+    assert "Syne wins" in r["result"] and "checkmate" in r["result"] and "PGN" in r["result"]
+    assert db.games[7]["status"] == "done" and db.games[7]["result"] == "0-1"
+    assert asyncio.run(C.load_game(7)) is None
+
+
+def test_promotion_defaults_to_queen_and_resign(db):
+    db.state["opp"] = "model"
+    run(db, {"action": "start", "color": "white"})
+    db.games[7]["moves"] = "a2a4 h7h6 a4a5 h6h5 a5a6 h5h4 a6b7 h4h3"
+    r = run(db, {"action": "move", "move": "b7a8"})
+    assert r["success"] and db.games[7]["moves"].endswith("b7a8q")
+    r = run(db, {"action": "resign"})
+    assert r["success"] and "Syne wins" in r["result"]
+
+
+def test_off_refuses(db):
+    db.state["opp"] = "off"
+    r = run(db, {"action": "start"})
+    assert not r["success"] and "/chess" in r["error"]
+
+
+def test_stockfish_missing_tells_install(db, monkeypatch):
+    monkeypatch.setattr(C, "stockfish_path", lambda: "")
+    r = run(db, {"action": "start"})
+    assert not r["success"] and C.INSTALL_HINT in r["error"]
+
+
+def test_render_board_png(tmp_path):
+    b = chess.Board()
+    b.push_uci("e2e4")
+    p = C.render_board(b, str(tmp_path / "b.png"), white_bottom=False)
+    assert Path(p).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_wiring():
+    root = Path(C.__file__).resolve().parent.parent
+    assert '"syne.abilities.chess", "ChessAbility"' in (root / "abilities/loader.py").read_text()
+    tg = (root / "communication/telegram.py").read_text()
+    assert 'CommandHandler("chess", self._cmd_chess)' in tg and 'data.startswith("chess:")' in tg
+    assert "self._turn_user_text = user_message" in (root / "conversation.py").read_text()
+    assert "_m84_chess" in (root / "db/migrations.py").read_text()
+    assert "chess_games" in (root / "db/schema.sql").read_text()
+
+
+def test_restart_ends_the_game_and_starts_a_new_one(db):
+    run(db, {"action": "start", "color": "white"})
+    run(db, {"action": "move", "move": "e2e4"})
+    r = run(db, {"action": "restart", "color": "white"})
+    assert r["success"] and "ended without a result" in r["result"]
+    assert db.games[7]["moves"] == "" and db.games[7]["status"] == "active"
+    r = run(db, {"action": "restart"})          # also works with no game running
+    assert r["success"]

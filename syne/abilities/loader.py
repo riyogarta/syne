@@ -26,6 +26,7 @@ def get_bundled_ability_classes() -> list[Type[Ability]]:
     """
     classes = []
     _imports = [
+        ("syne.abilities.chess", "ChessAbility"),
         ("syne.abilities.image_gen", "ImageGenAbility"),
         ("syne.abilities.image_analysis", "ImageAnalysisAbility"),
         ("syne.abilities.maps", "MapsAbility"),

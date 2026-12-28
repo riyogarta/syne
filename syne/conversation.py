@@ -2388,6 +2388,8 @@ class Conversation:
             self._cached_input_data: dict = {}
             self._message_metadata = message_metadata
             self._turn_inbound = (message_metadata or {}).get("inbound") or self.inbound
+            # the user's own words this turn: chess plays only a move written here
+            self._turn_user_text = user_message or ""
             CURRENT_CONVERSATION.set(self)
             # Provenance taint: seed from this turn's INPUT (image / uploaded
             # file / URL). May also flip True later if an untrusted tool runs
