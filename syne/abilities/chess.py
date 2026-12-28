@@ -212,6 +212,29 @@ _FONT_PATHS = (
 )
 
 
+# Piece pictures (v1.25.34, Riyo 28 Dec 2026): wK.png ... bP.png, 90 px with
+# transparency. The text glyphs below are the fallback when a file is missing.
+PIECES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chess_pieces")
+_sprites: dict = {}
+
+
+def _sprite(symbol: str, size: int):
+    """The picture of a piece ('K', 'p', ...) at size px, or None."""
+    key = (symbol, size)
+    if key not in _sprites:
+        name = ("w" if symbol.isupper() else "b") + symbol.upper()
+        path = os.path.join(PIECES_DIR, f"{name}.png")
+        img = None
+        if os.path.isfile(path):
+            try:
+                from PIL import Image
+                img = Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
+            except Exception as e:
+                logger.warning(f"chess piece {path} could not be read: {e}")
+        _sprites[key] = img
+    return _sprites[key]
+
+
 def _font(size: int):
     from PIL import ImageFont
     for p in _FONT_PATHS:
@@ -275,7 +298,10 @@ def render_board(board, path: str, white_bottom: bool = True, marks: Optional[di
                 continue
             sym = piece.symbol()
             cx, cy = x0 + sq / 2, y0 + sq / 2
-            if glyphs:
+            sprite = _sprite(sym, sq)
+            if sprite is not None:
+                img.paste(sprite, (x0, y0), sprite)
+            elif glyphs:
                 # a filled glyph for both colours, outlined, reads best
                 g = _GLYPHS[sym.lower()]
                 white = piece.color == chess.WHITE

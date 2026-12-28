@@ -361,3 +361,14 @@ def test_analysis_switch_wired():
     assert 'callback_data="chess:ana:on"' in tg and "ANALYSIS_KEY" in tg
     assert "_m85_chess_analysis" in (root / "db/migrations.py").read_text()
     assert "'chess.analysis', 'true'" in (root / "db/schema.sql").read_text()
+
+
+def test_piece_pictures_used(tmp_path, monkeypatch):
+    for n in ("wK", "wQ", "wR", "wB", "wN", "wP", "bK", "bQ", "bR", "bB", "bN", "bP"):
+        assert os.path.isfile(os.path.join(C.PIECES_DIR, f"{n}.png"))
+    assert C._sprite("K", 64).size == (64, 64) and C._sprite("p", 64).mode == "RGBA"
+    # a missing set falls back to the glyphs
+    monkeypatch.setattr(C, "PIECES_DIR", str(tmp_path))
+    monkeypatch.setattr(C, "_sprites", {})
+    p = C.render_board(chess.Board(), str(tmp_path / "b.png"))
+    assert os.path.isfile(p) and C._sprite("K", 64) is None
