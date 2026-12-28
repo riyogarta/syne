@@ -837,6 +837,7 @@ All configuration lives in the `config` table. Change via conversation or `updat
 | `security.keep_rejected_drafts` | `false` | Keep rejected drafts in `turn_stats.rewrites.rejected` (`/drafts`) |
 | `chess.opponent` | `"off"` | Chess opponent: `off`, `model` or `stockfish` (`/chess`; Stockfish: `sudo apt install stockfish`) |
 | `chess.level` | `5` | Stockfish level 1-20 (`/chess`) |
+| `chess.analysis` | `true` | Analysis and comment after every move on/off (`/chess`) |
 | `kg.extract_enabled` | `true` | Background KG extraction on/off (`/kgextract`) |
 | `abilities.self_modification_enabled` | `false` | Ability creation by Syne (`/createability`) |
 

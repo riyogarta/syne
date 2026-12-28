@@ -41,6 +41,9 @@ def db(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "save_game", save_game)
     monkeypatch.setattr(C, "new_game", new_game)
     monkeypatch.setattr(C, "get_settings", settings)
+    async def analysis():
+        return state.get("analysis", True)
+    monkeypatch.setattr(C, "get_analysis", analysis)
     monkeypatch.setattr(C, "engine_move", engine)
     monkeypatch.setattr(C, "stockfish_path", lambda: "/usr/games/stockfish")
     monkeypatch.setattr(C, "open_engine", lambda: None)
@@ -327,3 +330,34 @@ def test_words_must_fit_the_move(db):
     run(db, {"action": "reply", "move": "d8d5"})
     r = run(db, {"action": "move", "move": "b1c3"}, text="gajah ke c4")   # the model swapped the piece
     assert not r["success"] and "does not ask for" in r["error"]
+
+
+
+def test_analysis_off_moves_only(db, monkeypatch):
+    eng = _FakeEngine()
+    monkeypatch.setattr(C, "open_engine", lambda: eng)
+    db.state["analysis"] = False
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "a2a3"})
+    assert r["success"] and "Syne played e7e5" in r["result"]       # Stockfish still plays
+    assert "Engine on the user's move" not in r["result"] and "Analysis is off" in r["result"]
+    assert "Comment on this move" not in r["result"] and eng.calls == []
+
+
+def test_analysis_off_model_mode_opens_no_engine(db, monkeypatch):
+    opened = []
+    monkeypatch.setattr(C, "open_engine", lambda: opened.append(1) or _FakeEngine())
+    db.state.update(opp="model", analysis=False)
+    run(db, {"action": "start", "color": "white"})
+    r = run(db, {"action": "move", "move": "e2e4"})
+    assert r["success"] and opened == [] and "Analysis is off" in r["result"]
+    r = run(db, {"action": "reply", "move": "e7e5"})
+    assert "Analysis is off" in r["result"]
+
+
+def test_analysis_switch_wired():
+    root = Path(C.__file__).resolve().parent.parent
+    tg = (root / "communication/telegram.py").read_text()
+    assert 'callback_data="chess:ana:on"' in tg and "ANALYSIS_KEY" in tg
+    assert "_m85_chess_analysis" in (root / "db/migrations.py").read_text()
+    assert "'chess.analysis', 'true'" in (root / "db/schema.sql").read_text()

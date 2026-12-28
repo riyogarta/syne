@@ -1698,3 +1698,8 @@ INSERT INTO config (key, value, description) VALUES
     ('chess.opponent', '"off"', 'Chess opponent: "off", "model" (the chat model picks from the legal moves) or "stockfish" (needs the stockfish binary on the server: sudo apt install stockfish). Set via /chess (owner).'),
     ('chess.level', '5', 'Stockfish level 1-20 when chess.opponent is "stockfish". Set via /chess.')
 ON CONFLICT (key) DO NOTHING;
+
+-- Chess analysis on/off (v1.25.33)
+INSERT INTO config (key, value, description) VALUES
+    ('chess.analysis', 'true', 'Chess: after every move the engine judges the user''s move (needs Stockfish), the model comments and draws its ideas on the board. false = the moves only. Set via /chess.')
+ON CONFLICT (key) DO NOTHING;

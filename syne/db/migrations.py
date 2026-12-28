@@ -2073,6 +2073,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chess_games_active
 ON CONFLICT (key) DO NOTHING;""")
 
 
+async def _m85_chess_analysis(conn) -> None:
+    """v1.25.33 (Riyo, 28 Dec 2026). Idempotent. chess.analysis (default true):
+    analysis and comment after every move, switched in /chess."""
+    await conn.execute("""INSERT INTO config (key, value, description) VALUES
+    ('chess.analysis', 'true', 'Chess: after every move the engine judges the user''s move (needs Stockfish), the model comments and draws its ideas on the board. false = the moves only. Set via /chess.')
+ON CONFLICT (key) DO NOTHING;""")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2158,6 +2166,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (82, _m82_guard_checks_facts, "transactional"),
     (83, _m83_source_reuse_minutes, "transactional"),
     (84, _m84_chess, "transactional"),
+    (85, _m85_chess_analysis, "transactional"),
 ]
 
 

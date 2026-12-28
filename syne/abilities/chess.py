@@ -32,6 +32,7 @@ from .base import Ability
 logger = logging.getLogger("syne.ability.chess")
 
 OPPONENT_KEY = "chess.opponent"
+ANALYSIS_KEY = "chess.analysis"
 LEVEL_KEY = "chess.level"
 OPPONENTS = ("off", "model", "stockfish")
 LEVEL_DEFAULT = 5
@@ -46,6 +47,10 @@ COMMENT_NOTE = (
     "chess(action='annotate', arrows=[...], squares=[...]), e.g. arrows=['c4f7','c5f2'], "
     "squares=['f7'] for 'your bishop eyes f7, mine eyes f2'. Draw every arrow or target "
     "the comment mentions, nothing it does not mention; at most 6 of each."
+)
+PLAIN_NOTE = (
+    "Analysis is off (/chess): say the moves in one short line, no judgement of the "
+    "moves, no comment, no annotate."
 )
 NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading of the position."
 
@@ -175,6 +180,15 @@ def user_asked_for(board, uci: str, text: str) -> bool:
         if p is not None and words & set(PIECE_WORDS.get(p.piece_type, ())):
             return True
     return False
+
+
+async def get_analysis() -> bool:
+    """Analysis and comment after every move (v1.25.33, /chess). Default on."""
+    from ..db.models import get_config
+    v = await get_config(ANALYSIS_KEY, True)
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().strip('"').lower() not in ("false", "0", "no", "off", "")
 
 
 async def get_settings() -> tuple[str, int]:
@@ -710,6 +724,8 @@ class ChessAbility(Ability):
             "- Stockfish mode: the tool plays Syne's move itself. Model mode: after the "
             "user's move the tool lists the legal moves; pick one and call "
             "chess(action='reply', move=...) in the same turn.\n"
+            "- Analysis can be off (/chess): then the chess result says so; say the moves "
+            "in one line, no comment, no annotate. When it is on:\n"
             "- The tool sends the board picture. After every move comment in 2-4 "
             "sentences: the quality of the user's move (the engine label when the tool "
             "gives one, with the better move), the idea of Syne's move, threats now. "
@@ -829,21 +845,24 @@ class ChessAbility(Ability):
         if mv not in board.legal_moves:
             return {"success": False, "error": f"illegal move {uci}: {_illegal_reason(board, uci)}. "
                                                "The board did not change."}
-        session = open_engine()
+        analysis = await get_analysis()
+        # the engine is needed to judge (analysis on) or to play (Stockfish)
+        need = analysis or game["opponent"] == "stockfish"
+        session = open_engine() if need else None
         if session is None:
-            return await self._after_user_move(game, board, mv, conv, None)
+            return await self._after_user_move(game, board, mv, conv, None, analysis)
         saved = dict(game)   # the move is not stored until the end
         try:
             async with session as eng:
-                return await self._after_user_move(game, board, mv, conv, eng)
+                return await self._after_user_move(game, board, mv, conv, eng, analysis)
         except Exception as e:
             logger.warning(f"chess engine failed, going on without analysis: {e}")
-            return await self._after_user_move(saved, board_of(saved), mv, conv, None)
+            return await self._after_user_move(saved, board_of(saved), mv, conv, None, analysis)
 
-    async def _after_user_move(self, game, board, mv, conv, eng) -> dict:
+    async def _after_user_move(self, game, board, mv, conv, eng, analysis: bool = True) -> dict:
         uci = mv.uci()
         judged = ""
-        before = await eng.evaluate(board) if eng else None
+        before = await eng.evaluate(board) if (eng and analysis) else None
         board_before = board.copy()
         board.push(mv)
         game["moves"] = " ".join(m.uci() for m in board.move_stack)
@@ -863,7 +882,10 @@ class ChessAbility(Ability):
             # after_cp is for Syne (to move); the bar is from White's side
             marks["eval"] = after_cp if not human_white else -after_cp
             _marks[game["session_id"]] = marks
-        comment = (" " + COMMENT_NOTE + ("" if eng else " " + NO_ENGINE_NOTE))
+        if analysis:
+            comment = " " + COMMENT_NOTE + ("" if eng else " " + NO_ENGINE_NOTE)
+        else:
+            comment = " " + PLAIN_NOTE
         if done:
             return await self._finish(game, board, *done, played=f"The user played {uci}.{judged}")
         if game["opponent"] == "stockfish":
@@ -877,7 +899,7 @@ class ChessAbility(Ability):
             await save_game(game)
             check = " Check." if board.is_check() else ""
             now = ""
-            if eng:
+            if eng and analysis:
                 cp, _ = await eng.evaluate(board)
                 now = f" Evaluation now for the user: {_pawns(cp)}."
                 if game["session_id"] in _marks:
@@ -907,8 +929,9 @@ class ChessAbility(Ability):
             return await self._finish(game, board, *done, played=f"Syne played {uci}.")
         await save_game(game)
         check = " Check." if board.is_check() else ""
-        return self._report(game, board, f"Syne played {uci}.{check} The user's move. "
-                                         "Say in the comment what this move aims at.")
+        tail = ("Say in the comment what this move aims at." if await get_analysis()
+                else PLAIN_NOTE)
+        return self._report(game, board, f"Syne played {uci}.{check} The user's move. " + tail)
 
     def _annotate(self, game, params) -> dict:
         """Draw the ideas of the comment on the last picture (v1.25.31): the
