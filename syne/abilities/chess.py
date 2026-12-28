@@ -915,7 +915,7 @@ def classify(loss: int, was_best: bool) -> str:
 def _pawns(cp: int) -> str:
     if abs(cp) >= 90000:
         n = 100000 - abs(cp)
-        return f"{'winning' if cp > 0 else 'losing'}: mate in {max(1, (n + 1) // 2)}"
+        return f"{'winning' if cp > 0 else 'losing'}: mate in {max(1, n)}"
     return f"{cp / 100:+.2f}"
 
 
