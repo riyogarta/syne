@@ -640,8 +640,9 @@ def _add_side_panel(img, board, white_bottom: bool, marks: dict, margin: int, sq
     if trend:
         txt, col = trend
         d.text((px0, g_top - 16), txt, font=font, anchor="lm", fill=col)
-    if len(hist) >= 2:
-        _draw_graph(d, hist, px0, g_top, panel_w - 10, g_bot - g_top)
+    # before two evaluations (or without analysis) the graph is drawn flat:
+    # the box and a straight line at 0 (v1.25.57, Riyo 29 Dec 2026)
+    _draw_graph(d, hist if len(hist) >= 2 else [0, 0], px0, g_top, panel_w - 10, g_bot - g_top)
     return out
 
 

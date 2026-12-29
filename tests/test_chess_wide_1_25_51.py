@@ -66,3 +66,13 @@ def test_platform_of():
 
     assert C._platform_of(Conv()) == "whatsapp"
     assert C._platform_of(None) == ""
+
+
+def test_flat_graph_before_two_evaluations(tmp_path):
+    # v1.25.57: the graph box and a straight line at 0 from the first picture
+    path = C.render_board(chess.Board(), str(tmp_path / "f.png"))
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    column = [im.getpixel((w - 150, y)) for y in range(100, h - 80)]
+    assert (38, 36, 33) in column                         # the box
+    assert sum(1 for c in column if min(c) > 200) >= 1    # the straight line across it
