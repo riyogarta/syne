@@ -20,6 +20,7 @@ is sent.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -464,7 +465,25 @@ BADGES = {
 }
 
 
-def render_board(board, path: str, white_bottom: bool = True, marks: Optional[dict] = None) -> str:
+# Picture shape per platform (v1.25.51, Riyo 29 Dec 2026): WhatsApp crops a
+# square picture in its landscape bubble; these platforms get a wider canvas.
+# Telegram and the rest keep the square. Add "discord" here if it crops too.
+_WIDE_PLATFORMS = {"whatsapp"}
+WIDE_RATIO = 1.35
+_platform: contextvars.ContextVar = contextvars.ContextVar("chess_platform", default="")
+
+
+def _platform_of(conv) -> str:
+    """The platform of this turn's chat ('telegram', 'whatsapp', ...), or ''."""
+    try:
+        inb = conv._inb() if conv is not None and hasattr(conv, "_inb") else None
+    except Exception:
+        inb = None
+    return str(getattr(inb, "platform", "") or "").strip().lower()
+
+
+def render_board(board, path: str, white_bottom: bool = True, marks: Optional[dict] = None,
+                 wide: Optional[bool] = None) -> str:
     """Draw the position as a PNG at path (overwritten). The last move and a
     king in check are highlighted. Chess glyphs need a font that has them
     (DejaVu Sans); without one, pieces are drawn as lettered discs.
@@ -537,22 +556,31 @@ def render_board(board, path: str, white_bottom: bool = True, marks: Optional[di
     if marks:
         img = _draw_marks(img, marks, white_bottom, sq, margin)
     img = _add_panels(img, board, white_bottom, marks or {}, margin, sq)
-    img = _square(img)
+    if wide is None:
+        wide = _platform.get() in _WIDE_PLATFORMS
+    img = _square(img, wide)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     img.save(path, "PNG")
     return path
 
 
-def _square(img):
+def _square(img, wide: bool = False):
     """Pad the picture to a square (v1.25.46): chat apps crop a tall picture
     in the message bubble (the board's bottom rows or the graph went
-    missing); a square is shown whole everywhere."""
+    missing); a square is shown whole on Telegram.
+
+    wide (v1.25.51, Riyo 29 Dec 2026): WhatsApp shows a square picture in a
+    landscape bubble and cut the top and bottom off (file letters, rank 1,
+    the graph). For the platforms in _WIDE_PLATFORMS the picture is padded
+    further left and right to WIDE_RATIO x its height, so only background
+    is lost there."""
     from PIL import Image
     side = max(img.width, img.height)
-    if img.width == img.height:
+    width = max(img.width, round(side * WIDE_RATIO)) if wide else side
+    if (img.width, img.height) == (width, side):
         return img
-    out = Image.new("RGB", (side, side), (49, 46, 43))
-    out.paste(img, ((side - img.width) // 2, (side - img.height) // 2))
+    out = Image.new("RGB", (width, side), (49, 46, 43))
+    out.paste(img, ((width - img.width) // 2, (side - img.height) // 2))
     return out
 
 
@@ -1282,6 +1310,7 @@ class ChessAbility(Ability):
         if opponent == "off":
             return {"success": False, "error": "chess is turned off (the owner turns it on with /chess)"}
         conv = context.get("conv")
+        _platform.set(_platform_of(conv))   # picture shape (v1.25.51)
         try:
             if action in ("start", "restart"):
                 named = game_opponent(params)
