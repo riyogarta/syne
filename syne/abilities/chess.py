@@ -465,16 +465,12 @@ BADGES = {
 }
 
 
-# Picture shape per platform (v1.25.51, Riyo 29 Dec 2026): platforms listed
-# here get a canvas WIDE_RATIO x its height instead of the square. Empty since
-# v1.25.53: WhatsApp cropped because the picture went out without its size;
-# whatsapp.py now sends width/height and the square board is shown whole and
-# large there. Add a platform only if it crops a square picture.
-# v1.25.55: WhatsApp still showed the square picture in a landscape bubble
-# (about 1.25-1.4 x its height) and cut the top and bottom off. It now gets a
-# landscape layout: the trays, trend and graph sit in a panel at the right of
-# the board instead of above and below it, so the board keeps its size.
-_WIDE_PLATFORMS: set = {"whatsapp"}
+# Picture shape (v1.25.51-56, Riyo 29 Dec 2026): WhatsApp showed a square
+# picture in a landscape bubble and cut the top and bottom off, even with its
+# size sent. The picture is now landscape on every platform: the trays, trend
+# and graph sit in a panel at the right of the board (_add_side_panel), at
+# least WIDE_RATIO x its height. The square (_add_panels) stays for wide=False.
+# _platform is the turn's platform, kept for a platform-specific shape.
 WIDE_RATIO = 1.5
 _platform: contextvars.ContextVar = contextvars.ContextVar("chess_platform", default="")
 
@@ -562,7 +558,7 @@ def render_board(board, path: str, white_bottom: bool = True, marks: Optional[di
     if marks:
         img = _draw_marks(img, marks, white_bottom, sq, margin)
     if wide is None:
-        wide = _platform.get() in _WIDE_PLATFORMS
+        wide = True   # one layout on every platform (v1.25.56)
     if wide:
         img = _add_side_panel(img, board, white_bottom, marks or {}, margin, sq)
     else:
@@ -634,16 +630,18 @@ def _add_side_panel(img, board, white_bottom: bool, marks: dict, margin: int, sq
     tray(not bottom, top_y + small / 2, upward=False)
     tray(bottom, low_y - small / 2, upward=True)
 
+    # the trend, then the graph filling the panel between the two trays
+    # (room for two rows of taken pieces at each end; v1.25.56: taller graph)
     hist = marks.get("history") or []
-    mid = pad + margin + sq * 4
     trend = marks.get("trend")
-    graph_h = 150 if len(hist) >= 2 else 0
+    tray_room = (small + 2) * 2 + 16
+    g_top = pad + margin + tray_room + 30
+    g_bot = pad + margin + sq * 8 - tray_room
     if trend:
         txt, col = trend
-        ty = mid - graph_h / 2 - 16 if graph_h else mid
-        d.text((px0, ty), txt, font=font, anchor="lm", fill=col)
-    if graph_h:
-        _draw_graph(d, hist, px0, mid - graph_h / 2, panel_w - 10, graph_h)
+        d.text((px0, g_top - 16), txt, font=font, anchor="lm", fill=col)
+    if len(hist) >= 2:
+        _draw_graph(d, hist, px0, g_top, panel_w - 10, g_bot - g_top)
     return out
 
 
@@ -654,7 +652,7 @@ def _square(img, wide: bool = False):
 
     wide (v1.25.51, Riyo 29 Dec 2026): WhatsApp shows a square picture in a
     landscape bubble and cut the top and bottom off (file letters, rank 1,
-    the graph). For the platforms in _WIDE_PLATFORMS the picture is padded
+    the graph). With wide the picture is padded
     further left and right to WIDE_RATIO x its height, so only background
     is lost there."""
     from PIL import Image

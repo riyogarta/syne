@@ -258,7 +258,7 @@ def test_analysis_drawn_on_the_board(db, monkeypatch, tmp_path):
     assert "green arrow" in r["result"]
     from PIL import Image
     im = Image.open(r["media"])
-    assert im.width == im.height and im.width > 576   # square
+    assert im.width >= round(im.height * C.WIDE_RATIO) and im.height == 596   # landscape (v1.25.56)
 
 
 def test_model_mode_marks_wait_for_the_reply(db, monkeypatch):
@@ -602,14 +602,15 @@ def test_turns_record_evals_and_draw_the_graph(db, monkeypatch):
     m = seen[-1]
     assert m["history"] and len(m["history"]) == 2 and m["trend"]
     from PIL import Image
-    assert Image.open(r["media"]).height > 700     # strips and the graph
+    im = Image.open(r["media"])
+    assert im.width > 900 and im.height == 596     # the graph sits in the side panel
 
 
 def test_picture_has_capture_strips_without_analysis(tmp_path):
     from PIL import Image
     p = C.render_board(chess.Board(), str(tmp_path / "x.png"))
     im = Image.open(p)
-    assert im.height == 568 + 68 and im.width == im.height   # square, not cropped in chat
+    assert im.height == 568 + 28 and im.width == round(im.height * C.WIDE_RATIO)   # landscape
 
 
 

@@ -23,14 +23,11 @@ def _size(tmp_path, platform):
     return Image.open(path).size
 
 
-def test_telegram_stays_square(tmp_path):
-    w, h = _size(tmp_path, "telegram")
-    assert w == h
-
-
-def test_unknown_platform_square(tmp_path):
-    w, h = _size(tmp_path, "")
-    assert w == h
+def test_same_layout_everywhere_since_1_25_56(tmp_path):
+    sizes = {p: _size(tmp_path, p) for p in ("telegram", "whatsapp", "", "discord")}
+    assert len(set(sizes.values())) == 1
+    w, h = sizes["telegram"]
+    assert w >= round(h * C.WIDE_RATIO)
 
 
 def test_whatsapp_landscape_since_1_25_55(tmp_path):
