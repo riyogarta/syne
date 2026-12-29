@@ -469,7 +469,7 @@ BADGES = {
 # square picture in its landscape bubble; these platforms get a wider canvas.
 # Telegram and the rest keep the square. Add "discord" here if it crops too.
 _WIDE_PLATFORMS = {"whatsapp"}
-WIDE_RATIO = 1.35
+WIDE_RATIO = 1.5   # 1.35 still cut the top letters and the graph (v1.25.52)
 _platform: contextvars.ContextVar = contextvars.ContextVar("chess_platform", default="")
 
 
