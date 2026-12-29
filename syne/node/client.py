@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import platform
+import time
 import uuid
 from typing import Callable, Optional
 
@@ -26,6 +27,12 @@ logger = logging.getLogger("syne.node")
 
 # Node config file location
 NODE_CONFIG_PATH = os.path.expanduser("~/.syne/node.json")
+
+# v1.25.61 (Yuli, 29 Dec 2026): send_message gives up only after this long
+# WITHOUT any message from the server. It used to stop after 5 minutes in
+# total while a long turn was still running; the late answer was then
+# drawn over the prompt line and nothing said the turn had ended.
+RESPONSE_IDLE_TIMEOUT = 1800
 
 
 def load_node_config() -> Optional[dict]:
@@ -119,6 +126,8 @@ class NodeClient:
         self._connected = asyncio.Event()
         self._response_done = asyncio.Event()
         self._last_response = ""
+        self._last_activity = 0.0
+        self.timed_out = False   # the last send_message gave up waiting
         self.server_meta: dict = {}  # stores meta info from server
         self.server_mode_refused = False  # last error was "forbidden" (server mode)
         self._pending_msg: Optional[dict] = None  # message consumed during connect()
@@ -210,6 +219,8 @@ class NodeClient:
 
         self._last_response = ""
         self._response_done.clear()
+        self.timed_out = False
+        self._last_activity = time.monotonic()
 
         refs = []
         for att in attachments or []:
@@ -227,12 +238,20 @@ class NodeClient:
             payload["attachments"] = refs
         await self._ws.send(json.dumps(payload))
 
-        # Process messages until response is done (5 min timeout)
-        try:
-            await asyncio.wait_for(self._response_done.wait(), timeout=300)
-        except asyncio.TimeoutError:
-            return self._last_response or "Error: Response timed out (5 minutes)"
-        return self._last_response
+        # Wait until the answer is done. Every message from the server (text,
+        # thinking, tool activity, status) is a sign of life; only a silence
+        # of RESPONSE_IDLE_TIMEOUT ends the wait.
+        while True:
+            left = RESPONSE_IDLE_TIMEOUT - (time.monotonic() - self._last_activity)
+            if left <= 0:
+                self.timed_out = True
+                minutes = max(1, RESPONSE_IDLE_TIMEOUT // 60)
+                return self._last_response or f"Error: no answer from the server for {minutes} minutes"
+            try:
+                await asyncio.wait_for(self._response_done.wait(), timeout=left)
+                return self._last_response
+            except asyncio.TimeoutError:
+                continue
 
     async def fetch_history(self, cwd: str = "", limit: int = 20, timeout: float = 8) -> Optional[dict]:
         """Ask the server for this folder's recent messages (v1.24.45).
@@ -285,12 +304,17 @@ class NodeClient:
     async def _dispatch(self, msg: dict) -> None:
         """Dispatch a single incoming message by type."""
         msg_type = msg.get("type", "")
+        self._last_activity = time.monotonic()
+        # v1.25.61: once send_message gave up waiting, late output of that
+        # turn is not drawn (it landed in the prompt line); the CLI shows
+        # the answer from the history with the next message instead.
+        quiet = self.timed_out
 
         if msg_type == "response_chunk":
             text = msg.get("text", "")
             done = msg.get("done", False)
             self._last_response += text
-            if self._on_response:
+            if self._on_response and not quiet:
                 self._on_response(text, done)
             if done:
                 self._response_done.set()
@@ -325,11 +349,11 @@ class NodeClient:
                 fut.set_result(res if isinstance(res, dict) else {"success": False, "error": "empty answer"})
 
         elif msg_type == "thinking_chunk":
-            if self._on_thinking:
+            if self._on_thinking and not quiet:
                 self._on_thinking(msg.get("text", ""))
 
         elif msg_type == "tool_activity":
-            if self._on_tool_activity:
+            if self._on_tool_activity and not quiet:
                 self._on_tool_activity(
                     msg.get("name", ""),
                     msg.get("args", {}),
@@ -337,7 +361,7 @@ class NodeClient:
                 )
 
         elif msg_type == "status":
-            if self._on_status:
+            if self._on_status and not quiet:
                 self._on_status(msg.get("message", ""))
 
         elif msg_type == "file":
@@ -380,7 +404,7 @@ class NodeClient:
             if self.server_mode_refused:
                 self.server_meta["server_mode"] = False
             self._last_response += f"\nError: {error_msg}\n"
-            if self._on_response:
+            if self._on_response and not quiet:
                 self._on_response(f"\nError: {error_msg}\n", True)
             self._response_done.set()
 

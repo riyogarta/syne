@@ -206,9 +206,11 @@ class TestNodeClientSendMessage:
         client._ws = AsyncMock()
 
         # Don't set _response_done → will timeout
-        with patch.object(client._response_done, "wait", side_effect=asyncio.TimeoutError):
+        with patch("syne.node.client.RESPONSE_IDLE_TIMEOUT", 0), \
+                patch.object(client._response_done, "wait", side_effect=asyncio.TimeoutError):
             result = await client.send_message("test")
-        assert "timed out" in result.lower()
+        assert "no answer" in result.lower()
+        assert client.timed_out is True
 
 
 class TestNodeClientDisconnect:

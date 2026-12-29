@@ -3335,6 +3335,14 @@ async def run_cli(debug: bool = False, yolo: bool = False, fresh: bool = False, 
                         _write("\n")
                     if node_client._last_response.strip():
                         globals()["_last_answer"] = node_client._last_response
+                    if getattr(node_client, "timed_out", False):
+                        # v1.25.61: the server was silent too long; it may still
+                        # be working, its answer comes with the next message
+                        from ..node.client import RESPONSE_IDLE_TIMEOUT
+                        globals()["_missed_turn"] = user_input
+                        _write(f"\n  {_DIM_YELLOW}No word from the server for "
+                               f"{RESPONSE_IDLE_TIMEOUT // 60} minutes. It may still be working; "
+                               f"the answer is shown with your next message.{_RESET}\n\n")
                     if not node_client._connected.is_set():
                         # v1.25.20: the connection dropped during the answer
                         globals()["_missed_turn"] = user_input
