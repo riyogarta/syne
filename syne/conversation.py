@@ -3585,7 +3585,8 @@ class Conversation:
         turn_stats["rewrites"] = {budget, used, triggers, outcome, citation}
         (citation = the last citation verdict: checked, passed, failed, unknown;
         {enabled: false} when /citation is off). outcome:
-        clean, exhausted, checker_error (the checker failed, reply tagged
+        clean, exhausted, repeated (a rewrite failed again on a rule, memory
+        or citation that failed the round before; v1.25.54), checker_error (the checker failed, reply tagged
         "unavailable"), rewrite_failed, rewrite_empty, consent (a rewrite left
         a consent prompt pending), skipped (both steps off).
         """
@@ -3644,12 +3645,19 @@ class Conversation:
         warnings: list = []
         cit_failed: list = []
         earlier: list = []  # (phase, nudge) of earlier rewrites, kept for later ones
+        # What failed in the previous round (v1.25.54, Riyo 29 Dec 2026): when a
+        # rewrite fails on a rule, memory or citation that already failed the
+        # round before, the loop stops. A violation that sits in an action
+        # already taken (a commit made, a search order) cannot be rewritten
+        # away; two replies burnt all 10 rewrites on one rule.
+        prev_keys: set = set()
         attempt = 0
         deadline = _ts_time.monotonic() + REWRITE_LOOP_MAX_S
         while True:
             attempt += 1
             draft = current.content or ""
             failed = None  # (phase, nudge, what failed)
+            fail_keys: set = set()  # "rule:X", "mem:7", "cit:ref" of this round
 
             if cit_setup is not None:
                 try:
@@ -3669,6 +3677,7 @@ class Conversation:
                         )
                         failed = ("citation", _cit.build_nudge(cres),
                                   "citations " + ", ".join(cit_failed))
+                        fail_keys = {f"cit:{r}" for r in cit_failed}
 
             if failed is None and fact_pending:
                 if _searched_since(getattr(self, "_tool_trace", None),
@@ -3681,6 +3690,7 @@ class Conversation:
                     )
                     failed = ("fact_check", _fact_nudge(fact_reason, search_names),
                               f"{FACT_RULE} (no search)")
+                    fail_keys = {f"fact:{FACT_RULE} (no search)"}
 
             # The memory guard runs alongside the rule checker (Riyo, 22 Dec
             # 2026): in sequence it added its whole time (about 4 s with
@@ -3732,6 +3742,7 @@ class Conversation:
                             "system rejects a rewrite that makes no such call."
                         )
                     failed = ("rule_check", _rc_nudge, ", ".join(verdict.violated))
+                    fail_keys = {f"rule:{r}" for r in verdict.violated}
                 else:
                     logger.info(f"Rule checker: CLEAN (round {attempt})")
 
@@ -3752,6 +3763,7 @@ class Conversation:
                     _p, _n, _w = failed
                     failed = (_p, _n + "\n\n" + _mg.build_nudge(result),
                               f"{_w}; memories {result.memory_ids}")
+                    fail_keys |= {f"mem:{i}" for i in result.memory_ids}
 
             if failed is None and mg_setup is not None:
                 if guard_task is not None:
@@ -3770,6 +3782,7 @@ class Conversation:
                         _mg.build_nudge(result),
                         f"memories {result.memory_ids}",
                     )
+                    fail_keys = {f"mem:{i}" for i in result.memory_ids}
 
             if failed is None:
                 break
@@ -3783,8 +3796,15 @@ class Conversation:
                     "draft": draft[:REJECTED_DRAFT_CHARS],
                 })
             out_of_time = _ts_time.monotonic() >= deadline
-            if stats["used"] >= budget or out_of_time:
-                stats["outcome"] = "exhausted"
+            repeated = sorted(k.split(":", 1)[1] for k in fail_keys & prev_keys)
+            if stats["used"] >= budget or out_of_time or repeated:
+                stopped = bool(repeated) and stats["used"] < budget and not out_of_time
+                stats["outcome"] = "repeated" if stopped else "exhausted"
+                if stopped:
+                    logger.warning(
+                        f"Rewrite stopped: {', '.join(repeated)} failed again "
+                        f"(round {attempt}, rewrites {stats['used']}/{budget})"
+                    )
                 # The steps after the failing one never ran on this draft:
                 # run them once (no rewrite) so the tag names everything.
                 what = await self._unchecked_failures(
@@ -3793,13 +3813,18 @@ class Conversation:
                 )
                 if cit_failed:
                     current = _dc.replace(current, content=_cit.mark_unverified(draft, cit_failed))
-                why = (f"time limit ({REWRITE_LOOP_MAX_S}s)" if out_of_time and stats["used"] < budget
-                       else f"budget exhausted ({budget})")
+                if stopped:
+                    why = "stopped, same violation repeated"
+                elif out_of_time and stats["used"] < budget:
+                    why = f"time limit ({REWRITE_LOOP_MAX_S}s)"
+                else:
+                    why = f"budget exhausted ({budget})"
                 warnings.append(f"⚠️ [Rewrite {why} — response may violate: {what}]")
                 break
 
             stats["used"] += 1
             stats["triggers"].append(phase)
+            prev_keys = fail_keys
             # Rebuilt from the base context each round so rewrites do not
             # accumulate stale drafts.
             retry_ctx = list(context)

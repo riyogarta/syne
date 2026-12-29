@@ -16,6 +16,7 @@ from syne.rule_checker import (
 
 CLEAN = CheckResult(VerdictState.CLEAN)
 BAD = CheckResult(VerdictState.VIOLATED, ["NO_EMDASH"], "em dash")
+BAD2 = CheckResult(VerdictState.VIOLATED, ["NO_PREAMBLE"], "preamble")
 ERR = CheckResult(VerdictState.ERROR, reason="down")
 CONFLICT = G.GuardResult(conflict=True, memory_ids=[7], reason="r",
                          memories=[{"id": 7, "category": "decision",
@@ -99,7 +100,7 @@ async def test_shared_budget_mixed_triggers(monkeypatch):
 
 
 async def test_budget_exhausted_sends_last_draft_with_tag(monkeypatch):
-    fake, st = _conv([BAD] * 20, [OK])
+    fake, st = _conv([BAD, BAD2] * 10, [OK])
     out = await _run(monkeypatch, fake, budget=3)
     assert st == {"budget": 3, "used": 3, "triggers": ["rule_check"] * 3,
                   "outcome": "exhausted"}
@@ -109,7 +110,7 @@ async def test_budget_exhausted_sends_last_draft_with_tag(monkeypatch):
 
 
 async def test_budget_is_clamped(monkeypatch):
-    fake, st = _conv([BAD] * 30, [OK])
+    fake, st = _conv([BAD, BAD2] * 15, [OK])
     await _run(monkeypatch, fake, budget=99)
     assert st["budget"] == 20 and st["used"] == 20
 
@@ -227,10 +228,13 @@ async def test_same_step_corrections_travel_too(monkeypatch):
 
 
 async def test_same_correction_not_repeated(monkeypatch):
-    fake, st = _conv([BAD, BAD, CLEAN], [OK] * 3)
+    # Same rule twice in a row stops the loop since v1.25.54, so another rule
+    # sits in between; the third note must carry the em dash note only once.
+    fake, st = _conv([BAD, BAD2, BAD, CLEAN], [OK] * 5)
     await _run(monkeypatch, fake)
-    note2 = fake._llm_call.call_args_list[1].kwargs["messages"][-1].content
-    assert "earlier corrections" not in note2
+    note3 = fake._llm_call.call_args_list[2].kwargs["messages"][-1].content
+    assert note3.count("em dash") == 1
+    assert "earlier corrections" in note3 and "preamble" in note3
 
 
 async def test_every_note_says_change_only_what_is_needed(monkeypatch):
