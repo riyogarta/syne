@@ -470,7 +470,11 @@ BADGES = {
 # v1.25.53: WhatsApp cropped because the picture went out without its size;
 # whatsapp.py now sends width/height and the square board is shown whole and
 # large there. Add a platform only if it crops a square picture.
-_WIDE_PLATFORMS: set = set()
+# v1.25.55: WhatsApp still showed the square picture in a landscape bubble
+# (about 1.25-1.4 x its height) and cut the top and bottom off. It now gets a
+# landscape layout: the trays, trend and graph sit in a panel at the right of
+# the board instead of above and below it, so the board keeps its size.
+_WIDE_PLATFORMS: set = {"whatsapp"}
 WIDE_RATIO = 1.5
 _platform: contextvars.ContextVar = contextvars.ContextVar("chess_platform", default="")
 
@@ -557,13 +561,90 @@ def render_board(board, path: str, white_bottom: bool = True, marks: Optional[di
         d.text((size - margin / 2, y), rank_label, font=label_font, anchor="mm", fill=(200, 200, 200))
     if marks:
         img = _draw_marks(img, marks, white_bottom, sq, margin)
-    img = _add_panels(img, board, white_bottom, marks or {}, margin, sq)
     if wide is None:
         wide = _platform.get() in _WIDE_PLATFORMS
-    img = _square(img, wide)
+    if wide:
+        img = _add_side_panel(img, board, white_bottom, marks or {}, margin, sq)
+    else:
+        img = _square(_add_panels(img, board, white_bottom, marks or {}, margin, sq))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     img.save(path, "PNG")
     return path
+
+
+def _add_side_panel(img, board, white_bottom: bool, marks: dict, margin: int, sq: int):
+    """Landscape picture (v1.25.55, Riyo 29 Dec 2026): the board as drawn,
+    with a panel at its right: the pieces the opponent took and the lead at
+    the top, the trend and the evaluation graph in the middle, the pieces the
+    user took and the lead at the bottom. Padded with the background to at
+    least WIDE_RATIO x its height, so a bubble that crops a little at either
+    side loses only background."""
+    import chess
+    from PIL import Image, ImageDraw, ImageFilter
+
+    pad = 14
+    side = 36           # background at the left and right, for a bubble that crops the sides
+    panel_w = 230
+    h = img.height + pad * 2
+    content_w = img.width + panel_w + pad
+    w = max(content_w + side * 2, round(h * WIDE_RATIO))
+    out = Image.new("RGB", (w, h), (49, 46, 43))
+    x_off = (w - content_w) // 2
+    out.paste(img, (x_off, pad))
+    d = ImageDraw.Draw(out)
+    font, _ = _font(15)
+    px0 = x_off + img.width + 6                    # the panel's left edge
+    small = 22
+    step = small * 0.72
+    per_row = max(1, int((panel_w - 50) // step))
+    caps = captured(board)
+    lead = material_lead(board)
+    bottom = chess.WHITE if white_bottom else chess.BLACK
+    top_y = pad + margin + 4                       # level with rank 8
+    low_y = pad + margin + sq * 8 - 4              # level with rank 1
+
+    def tray(who, y, upward):
+        """Rows of the taken pieces, growing away from the board's edge (down
+        at the top, up at the bottom); the lead after the last row."""
+        pieces = caps[who]
+        rows = [pieces[i:i + per_row] for i in range(0, len(pieces), per_row)] or [[]]
+        n = len(rows)
+        x, ry = px0, y
+        for r, row in enumerate(rows):
+            ry = y + r * (small + 2) if not upward else y - (n - 1 - r) * (small + 2)
+            x = px0
+            for t in row:
+                sym = chess.piece_symbol(t)
+                sym = sym if who == chess.WHITE else sym.upper()   # the taken piece's colour
+                sp = _sprite(sym, small)
+                pos = (int(x), int(ry - small / 2))
+                if sp is not None:
+                    if sym.islower():
+                        # a dark piece on the dark background: a thin light edge
+                        edge = sp.getchannel("A").filter(ImageFilter.MaxFilter(3))
+                        out.paste((170, 170, 170), pos, edge)
+                    out.paste(sp, pos, sp)
+                else:
+                    d.text((x + small / 2, ry), sym, font=font, anchor="mm", fill=(220, 220, 220))
+                x += step
+        side_lead = lead if who == chess.WHITE else -lead
+        if side_lead > 0:
+            d.text((x + 8, ry), f"+{side_lead}", font=font, anchor="lm", fill=(255, 255, 255))
+
+    tray(not bottom, top_y + small / 2, upward=False)
+    tray(bottom, low_y - small / 2, upward=True)
+
+    hist = marks.get("history") or []
+    mid = pad + margin + sq * 4
+    trend = marks.get("trend")
+    graph_h = 150 if len(hist) >= 2 else 0
+    if trend:
+        txt, col = trend
+        ty = mid - graph_h / 2 - 16 if graph_h else mid
+        d.text((px0, ty), txt, font=font, anchor="lm", fill=col)
+    if graph_h:
+        _draw_graph(d, hist, px0, mid - graph_h / 2, panel_w - 10, graph_h)
+    return out
 
 
 def _square(img, wide: bool = False):

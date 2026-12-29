@@ -33,9 +33,23 @@ def test_unknown_platform_square(tmp_path):
     assert w == h
 
 
-def test_whatsapp_square_since_1_25_53(tmp_path):
+def test_whatsapp_landscape_since_1_25_55(tmp_path):
+    # a square was still cropped top and bottom on WhatsApp: landscape layout
+    # with the panel at the right, the board at full height
     w, h = _size(tmp_path, "whatsapp")
-    assert w == h
+    assert w >= round(h * C.WIDE_RATIO) and h < 620
+
+
+def test_side_panel_with_analysis(tmp_path):
+    b = chess.Board()
+    for m in "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5".split():
+        b.push_uci(m)
+    marks = {"eval": -30, "history": [30, 25, -30], "trend": ("x", (200, 0, 0))}
+    path = C.render_board(b, str(tmp_path / "s.png"), marks=marks, wide=True)
+    w, h = Image.open(path).size
+    sq_path = C.render_board(b, str(tmp_path / "q.png"), marks=marks, wide=False)
+    sw, sh = Image.open(sq_path).size
+    assert sw == sh and h < sh and w / h >= C.WIDE_RATIO   # panels moved to the side
 
 
 def test_wide_on_request(tmp_path):
