@@ -560,6 +560,11 @@ no `wacli` any more. Pairing is a one-time QR scan; the QR is written to
 - **The trigger word is mandatory**, in groups AND DMs, including from the
   owner. There is deliberately no switch to disable it: a WhatsApp reply comes
   back to us as `from_me`, so an untriggered bot would answer itself.
+  Exceptions: a reply (quote) to one of Syne's messages, and the self-chat
+  (a paired number's chat with itself, for the owner or any family member
+  with their own number), where text and media need no trigger because only
+  that person and Syne are there. Syne's own messages in the self-chat are
+  dropped by sent id and by the reply marker.
 - **Warning**: enabling this means the bot reads and replies in those chats.
 
 There is no config key for the session store, by design. whatsmeow keeps the

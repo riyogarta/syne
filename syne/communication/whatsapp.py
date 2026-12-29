@@ -51,8 +51,8 @@ THE TRIGGER WORD IS ABSOLUTE
 ----------------------------
 Ported verbatim from the wacli bridge (abilities/whatsapp.py:753-813) so
 behaviour does not change under users:
-  * text ALWAYS requires the trigger word — in groups AND in DMs, from
-    strangers AND from the owner. A group's require_mention flag is read only
+  * text requires the trigger word — in groups AND in DMs, from strangers
+    AND from the owner; the self-chat is the one exception (below). A group's require_mention flag is read only
     to decide `enabled`; it deliberately does NOT relax the trigger.
   * from_me in a group is processed like anyone else's message (trigger
     word anywhere in the text). Syne runs on the owner's own number, so the
@@ -64,7 +64,10 @@ behaviour does not change under users:
     the message is attributed to the owner: a Sender block names them and
     InboundContext.sender_access carries the owner's access, not the
     friend's. Same echo guards and rate brake as in a group
-  * media in the self-chat needs no trigger (there is no one else to address)
+  * the self-chat (a number's chat with itself) needs no trigger, text or
+    media (v1.25.50): only the number's owner and Molt are there. Molt's own
+    messages there are dropped by sent id and by the reply marker, then by
+    the echo hash, and the rate brake applies
   * a reply (quote) to one of Syne's own messages needs no trigger: replying
     to the bot is addressing it. Syne's messages are recognised by the ids
     recorded on send and, after a restart, by the reply marker they start
@@ -267,6 +270,9 @@ _DOC_B64_EXT = (".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt")
 # replies instead of a loop.
 _FROM_ME_MAX = 3
 _FROM_ME_WINDOW = 60.0
+# The self-chat needs no trigger (v1.25.50), so the owner typing there is
+# every message: a higher cap, still a stop for a loop.
+_SELF_CHAT_MAX = 10
 
 # Bounded cache for @lid -> phone number lookups. One entry per contact that
 # ever messages us, so a couple of thousand is already generous.
@@ -1004,13 +1010,13 @@ class WhatsAppChannel:
             del self._echo[k]
         self._echo[self._content_hash(chat_jid, text)] = now
 
-    def _from_me_braked(self, chat_jid: str) -> bool:
-        """True if this group already had _FROM_ME_MAX from_me triggers in the
+    def _from_me_braked(self, chat_jid: str, limit: int = _FROM_ME_MAX) -> bool:
+        """True if this chat already had `limit` from_me triggers in the
         last _FROM_ME_WINDOW seconds. Records the hit when not braked."""
         now = time.time()
         hits = [t for t in self._from_me_hits.get(chat_jid, [])
                 if now - t < _FROM_ME_WINDOW]
-        if len(hits) >= _FROM_ME_MAX:
+        if len(hits) >= limit:
             self._from_me_hits[chat_jid] = hits
             logger.warning(
                 "[whatsapp] from_me brake: %d triggers in %ss in %s, ignoring",
@@ -1548,6 +1554,7 @@ class WhatsAppChannel:
         # owner_in_dm: the owner typing "Molt ..." in a DM with someone else.
         # The chat is that person's, the speaker is the owner.
         owner_in_dm = False
+        is_self_chat = False
         if from_me:
             if is_group:
                 # The owner typing in a group from their own phone. Allowed
@@ -1567,6 +1574,13 @@ class WhatsAppChannel:
                     or (bool(self._own_pn) and chat_pn == self._own_pn)
                 )
                 owner_in_dm = not is_self_chat
+
+        # v1.25.50 (Riyo, 29 Dec 2026): a self-chat needs no trigger word, so
+        # Syne's own replies there (from_me too) must never come back as input:
+        # dropped by sent id (this or any Syne number) or by the reply marker.
+        if is_self_chat and await self._is_syne_reply(msg_id, text or caption):
+            logger.info("[whatsapp] drop: Molt's own message in the self-chat (%s)", msg_id)
+            return
 
         # Echo suppression: our own replies come back as from_me, and in a
         # self-chat the rules above let them through, so match on content. This
@@ -1621,7 +1635,7 @@ class WhatsAppChannel:
                 return
 
         if media_kind:
-            if from_me and not is_group and not owner_in_dm:
+            if is_self_chat:
                 # Self-chat media needs no trigger — there is no one else being
                 # addressed in a chat with yourself.
                 text = caption or ""
@@ -1634,14 +1648,18 @@ class WhatsAppChannel:
                 )
                 return
         else:
-            if not reply_to_bot and not self._has_trigger_word(text, trigger):
+            # The self-chat needs no trigger either (v1.25.50): only the
+            # number's owner and Molt are there.
+            if (not is_self_chat and not reply_to_bot
+                    and not self._has_trigger_word(text, trigger)):
                 logger.info('[whatsapp] no trigger "%s" in: %s', trigger, text[:80])
                 return
             text = self._strip_trigger_word(text, trigger)
             if not text:
                 return
 
-        if from_me and (is_group or owner_in_dm) and self._from_me_braked(chat_jid):
+        if from_me and (is_group or owner_in_dm or is_self_chat) and self._from_me_braked(
+                chat_jid, _SELF_CHAT_MAX if is_self_chat else _FROM_ME_MAX):
             return
 
         # Edit addressed to us: stop the turn of the old version.
