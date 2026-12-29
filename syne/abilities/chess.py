@@ -584,14 +584,15 @@ def _add_side_panel(img, board, white_bottom: bool, marks: dict, margin: int, sq
     side = 36           # background at the left and right, for a bubble that crops the sides
     panel_w = 230
     h = img.height + pad * 2
-    content_w = img.width + panel_w + pad
+    gap = 22            # between the rank numbers and the panel (v1.25.60)
+    content_w = img.width + gap + panel_w
     w = max(content_w + side * 2, round(h * WIDE_RATIO))
     out = Image.new("RGB", (w, h), (49, 46, 43))
     x_off = (w - content_w) // 2
     out.paste(img, (x_off, pad))
     d = ImageDraw.Draw(out)
     font, _ = _font(15)
-    px0 = x_off + img.width + 6                    # the panel's left edge
+    px0 = x_off + img.width + gap                  # the panel's left edge
     small = 22
     step = small * 0.72
     per_row = max(1, int((panel_w - 50) // step))
