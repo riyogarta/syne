@@ -85,11 +85,12 @@ DEFAULTS: dict = {
 
 # Drafts shorter than this ("Iya.", "Oke.") are not checked.
 _MIN_WORDS = 3
-_DRAFT_CHARS = 4000
+_DRAFT_CHARS = 30000      # in the prompt (was 4000, v1.25.49)
+_EMBED_CHARS = 4000       # what is embedded to find the memories
 _TIME_CHARS = 600
 _TRACE_CHARS = 3000
 _MEMORY_CHARS = 1500
-_USER_CHARS = 1500
+_USER_CHARS = 30000       # was 1500
 
 Judge = Callable[[str, float], Awaitable[str]]
 
@@ -228,6 +229,7 @@ _PROMPT = """You check an assistant's draft reply against the owner's stored mem
 STORED MEMORIES (decisions, preferences, lessons and facts stored earlier; the date is when each was last updated):
 {memories}
 
+{conversation}
 OWNER'S MESSAGE:
 {user_message}
 
@@ -238,7 +240,7 @@ A CONFLICT is when the draft does any of these against one of the memories above
 - states something that the memory says is different or wrong;
 - re-opens, questions, or offers to revisit something the memory marks as decided, final, or not to be raised again;
 - proposes an action that the memory forbids or that the owner already rejected.
-A memory that is only on the same topic, or that the draft agrees with, is NOT a conflict. A fact that changed since it was stored is NOT a conflict when the tool calls this turn show the newer value and the draft follows them. A memory that asks for a check first (verify a time or date, search before answering, read a file) is respected when the evidence above shows the check was done: a date or time in the draft that agrees with the TIME CONTEXT or with a timestamp in the tool calls was verified. If unsure, answer CLEAN.
+A memory that is only on the same topic, or that the draft agrees with, is NOT a conflict. A fact that changed since it was stored is NOT a conflict when the tool calls this turn show the newer value and the draft follows them. A memory that asks for a check first (verify a time or date, search before answering, read a file) is respected when the evidence above shows the check was done: a date or time in the draft that agrees with the TIME CONTEXT or with a timestamp in the tool calls was verified. The owner's own words in the earlier conversation are newer than the stored memories: a draft that follows what the owner said there is NOT a conflict with an older memory. If unsure, answer CLEAN.
 
 Reply with exactly one line and nothing else:
 CLEAN
@@ -281,9 +283,12 @@ def _evidence_block(time_context: str = "", tool_trace: str = "") -> str:
 
 
 def build_prompt(draft: str, user_message: str, memories: list,
-                 time_context: str = "", tool_trace: str = "") -> str:
+                 time_context: str = "", tool_trace: str = "",
+                 conversation: str = "") -> str:
+    from .rule_checker import conversation_block
     return _PROMPT.format(
         memories="\n".join(_fmt_memory(m) for m in memories),
+        conversation=conversation_block(conversation),
         user_message=(user_message or "").strip()[:_USER_CHARS],
         draft=(draft or "").strip()[:_DRAFT_CHARS],
         evidence=_evidence_block(time_context, tool_trace),
@@ -332,13 +337,14 @@ async def check_draft(
     user_id=None,
     time_context: str = "",
     tool_trace: str = "",
+    conversation: str = "",
 ) -> Optional[GuardResult]:
     """Run the guard on one draft. None = guard could not decide (fail-open)."""
     text = (draft or "").strip()
     if len([w for w in text.split() if len(w) > 1]) < _MIN_WORDS:
         return GuardResult(conflict=False)
     try:
-        resp = await embed(text[:_DRAFT_CHARS])
+        resp = await embed(text[:_EMBED_CHARS])
         vector = getattr(resp, "vector", None)
     except Exception as e:
         logger.warning(f"Memory guard: embed failed: {type(e).__name__}: {e}")
@@ -370,7 +376,8 @@ async def check_draft(
 
     try:
         raw = await judge(build_prompt(text, user_message, candidates,
-                                       time_context, tool_trace), cfg["timeout"])
+                                       time_context, tool_trace, conversation),
+                          cfg["timeout"])
     except Exception as e:
         logger.warning(f"Memory guard: judge failed: {type(e).__name__}: {e}")
         return None

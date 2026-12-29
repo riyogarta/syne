@@ -49,6 +49,27 @@ _UNTRUSTED_TOOLS = frozenset({
 _MEDIA_TOOLS = frozenset({"send_file", "memory_get_file"})
 
 
+async def _judge_conversation(conv) -> str:
+    """The earlier turns of a chat for the rule checker and the memory guard
+    (v1.25.49), within security.judge_context_chars. '' when off or when the
+    conversation has no message cache."""
+    cache = getattr(conv, "_message_cache", None)
+    if not cache:
+        return ""
+    from .db.models import get_config as _gc
+    from .rule_checker import (JUDGE_CONTEXT_KEY, JUDGE_CONTEXT_DEFAULT,
+                               clamp_context_chars, render_conversation)
+    try:
+        budget = clamp_context_chars(await _gc(JUDGE_CONTEXT_KEY, JUDGE_CONTEXT_DEFAULT))
+    except Exception:
+        budget = JUDGE_CONTEXT_DEFAULT
+    try:
+        return render_conversation(cache, budget)
+    except Exception as e:
+        logger.debug(f"Judge conversation not rendered: {e}")
+        return ""
+
+
 _NON_ANTHROPIC_GUARDRAILS = """
 
 # Accuracy & Tool Discipline (CRITICAL — VIOLATIONS = WRONG ANSWERS)
@@ -3379,6 +3400,7 @@ class Conversation:
                 tool_trace=trace_text,
                 available_tools=setup.get("tool_names") or (),
                 earlier_trace=earlier_text,
+                conversation=await _judge_conversation(self),
                 timeout=setup["timeout"],
             )
         self._ts_note_judge("rule_check", attempt, _jsink)
@@ -3505,6 +3527,7 @@ class Conversation:
                 user_id=(getattr(self, "user", None) or {}).get("id"),
                 time_context=getattr(self, "_last_time_context", "") or "",
                 tool_trace=trace_text,
+                conversation=await _judge_conversation(self),
             )
         self._ts_note_judge("memory_guard_judge", attempt, _jsink)
         return result

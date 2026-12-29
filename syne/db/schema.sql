@@ -1719,3 +1719,8 @@ INSERT INTO config (key, value, description) VALUES
     ('chess.max_time', '3', 'Chess: Stockfish thinking time per move in seconds at level 20 (0.5-30). Levels 1-19 use 1 s, their Elo calibration.')
 ON CONFLICT (key) DO NOTHING;
 ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS evals JSONB NOT NULL DEFAULT '[]';
+
+-- Earlier conversation for the judges (v1.25.49)
+INSERT INTO config (key, value, description) VALUES
+    ('security.judge_context_chars', '20000', 'Characters of the earlier conversation of the chat (user and assistant messages, newest first) that the rule checker and the memory guard get as context, so a short reply or a reference to what was said before can be judged. A message that no longer fits whole keeps its head and tail. 0 = off (only the last user message). Clamped 0-100000. Default 20000.')
+ON CONFLICT (key) DO NOTHING;

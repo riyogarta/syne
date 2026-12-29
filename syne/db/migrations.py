@@ -2114,6 +2114,14 @@ async def _m89_chess_evals(conn) -> None:
         "ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS evals JSONB NOT NULL DEFAULT '[]'")
 
 
+async def _m90_judge_context(conn) -> None:
+    """v1.25.49 (Riyo, 29 Dec 2026). Idempotent. security.judge_context_chars
+    (20000): the earlier conversation the rule checker and the guard get."""
+    await conn.execute("""INSERT INTO config (key, value, description) VALUES
+    ('security.judge_context_chars', '20000', 'Characters of the earlier conversation of the chat (user and assistant messages, newest first) that the rule checker and the memory guard get as context, so a short reply or a reference to what was said before can be judged. A message that no longer fits whole keeps its head and tail. 0 = off (only the last user message). Clamped 0-100000. Default 20000.')
+ON CONFLICT (key) DO NOTHING;""")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2204,6 +2212,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (87, _m87_chess_undo_toggle, "transactional"),
     (88, _m88_chess_engine, "transactional"),
     (89, _m89_chess_evals, "transactional"),
+    (90, _m90_judge_context, "transactional"),
 ]
 
 
