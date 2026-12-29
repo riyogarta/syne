@@ -88,3 +88,16 @@ def test_no_eval_bar_and_trend_under_the_graph(tmp_path):
     sq = Image.open(C.render_board(b, str(tmp_path / "s.png"), marks={"eval": 250}, wide=False))
     sq0 = Image.open(C.render_board(b, str(tmp_path / "s0.png"), wide=False))
     assert sq.size == sq0.size   # padded to a square either way
+
+
+def test_flat_trend_has_no_equals_sign():
+    # v1.25.59: an unchanged evaluation shows just the number, in grey
+    game = {"human_color": "white", "evals": [[2, 40], [4, 42]]}
+    txt, col = C.trend(game)[1]
+    assert txt == "+0.42" and col == (180, 180, 180)
+
+
+def test_trend_arrow_has_a_space():
+    up = C.trend({"human_color": "white", "evals": [[2, 0], [4, 70]]})[1][0]
+    down = C.trend({"human_color": "white", "evals": [[2, 70], [4, 0]]})[1][0]
+    assert up == "▲ 0.70  +0.70" and down == "▼ 0.70  +0.00"

@@ -1150,12 +1150,12 @@ def trend(game: dict) -> Optional[tuple]:
     delta = _clip(cps[-1]) - _clip(cps[-2])
     if abs(delta) < TREND_FLAT:
         return ("about the same as at the user's previous turn",
-                ("= " + _pawns(cps[-1]), (180, 180, 180)))
+                (_pawns(cps[-1]), (180, 180, 180)))   # grey, no sign of change (v1.25.59)
     if delta > 0:
         return (f"improved by {min(delta, 9999) / 100:.2f} since the user's previous turn",
-                (f"\u25b2{min(delta, 9999) / 100:.2f}  {_pawns(cps[-1])}", (110, 200, 120)))
+                (f"\u25b2 {min(delta, 9999) / 100:.2f}  {_pawns(cps[-1])}", (110, 200, 120)))
     return (f"worse by {min(-delta, 9999) / 100:.2f} since the user's previous turn",
-            (f"\u25bc{min(-delta, 9999) / 100:.2f}  {_pawns(cps[-1])}", (230, 110, 100)))
+            (f"\u25bc {min(-delta, 9999) / 100:.2f}  {_pawns(cps[-1])}", (230, 110, 100)))
 
 
 def eval_summary(game: dict) -> str:
