@@ -128,6 +128,17 @@ _MARKER_REPEAT = 3  # identity emoji repeated on the reply-marker line
 logger = logging.getLogger("syne.whatsapp")
 
 
+def _image_size(path: str) -> Optional[tuple[int, int]]:
+    """(width, height) of an image file, or None when it cannot be read."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return int(im.width), int(im.height)
+    except Exception as e:
+        logger.debug("image size of %s unknown: %s", path, e)
+        return None
+
+
 # WhatsApp accepts long bodies, but 4096 matches Telegram and keeps replies
 # readable on a phone. Passed explicitly because split_message's default is a
 # Telegram assumption, not a WhatsApp fact.
@@ -2228,7 +2239,14 @@ class WhatsAppChannel:
         """Send one attachment, routed by extension."""
         ext = os.path.splitext(path)[1].lower()
         if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-            resp = await self.client.send_image(to=target, file=path, caption=caption)
+            # neonize leaves width/height empty; WhatsApp then draws its default
+            # landscape bubble and crops the picture. Sending the real size gives
+            # a bubble of the picture's own shape (v1.25.53, Riyo 29 Dec 2026).
+            msg = await self.client.build_image_message(path, caption)
+            size = _image_size(path)
+            if size:
+                msg.imageMessage.width, msg.imageMessage.height = size
+            resp = await self.client.send_message(target, msg)
         else:
             resp = await self.client.send_document(
                 to=target,

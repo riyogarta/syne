@@ -33,8 +33,15 @@ def test_unknown_platform_square(tmp_path):
     assert w == h
 
 
-def test_whatsapp_is_wide(tmp_path):
+def test_whatsapp_square_since_1_25_53(tmp_path):
     w, h = _size(tmp_path, "whatsapp")
+    assert w == h
+
+
+def test_wide_on_request(tmp_path):
+    from PIL import Image
+    path = C.render_board(chess.Board(), str(tmp_path / "w.png"), wide=True)
+    w, h = Image.open(path).size
     assert w == round(h * C.WIDE_RATIO)
 
 

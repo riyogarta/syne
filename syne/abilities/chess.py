@@ -465,11 +465,13 @@ BADGES = {
 }
 
 
-# Picture shape per platform (v1.25.51, Riyo 29 Dec 2026): WhatsApp crops a
-# square picture in its landscape bubble; these platforms get a wider canvas.
-# Telegram and the rest keep the square. Add "discord" here if it crops too.
-_WIDE_PLATFORMS = {"whatsapp"}
-WIDE_RATIO = 1.5   # 1.35 still cut the top letters and the graph (v1.25.52)
+# Picture shape per platform (v1.25.51, Riyo 29 Dec 2026): platforms listed
+# here get a canvas WIDE_RATIO x its height instead of the square. Empty since
+# v1.25.53: WhatsApp cropped because the picture went out without its size;
+# whatsapp.py now sends width/height and the square board is shown whole and
+# large there. Add a platform only if it crops a square picture.
+_WIDE_PLATFORMS: set = set()
+WIDE_RATIO = 1.5
 _platform: contextvars.ContextVar = contextvars.ContextVar("chess_platform", default="")
 
 
