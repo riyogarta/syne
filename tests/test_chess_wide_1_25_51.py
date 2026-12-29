@@ -76,3 +76,15 @@ def test_flat_graph_before_two_evaluations(tmp_path):
     column = [im.getpixel((w - 150, y)) for y in range(100, h - 80)]
     assert (38, 36, 33) in column                         # the box
     assert sum(1 for c in column if min(c) > 200) >= 1    # the straight line across it
+
+
+def test_no_eval_bar_and_trend_under_the_graph(tmp_path):
+    # v1.25.58: the landscape picture has no bar; same size with or without eval
+    b = chess.Board()
+    plain = Image.open(C.render_board(b, str(tmp_path / "p.png"))).size
+    with_eval = Image.open(C.render_board(b, str(tmp_path / "e.png"), marks={"eval": 250})).size
+    assert plain == with_eval
+    # the square layout keeps the bar
+    sq = Image.open(C.render_board(b, str(tmp_path / "s.png"), marks={"eval": 250}, wide=False))
+    sq0 = Image.open(C.render_board(b, str(tmp_path / "s0.png"), wide=False))
+    assert sq.size == sq0.size   # padded to a square either way

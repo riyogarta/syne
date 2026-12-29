@@ -603,7 +603,7 @@ def test_turns_record_evals_and_draw_the_graph(db, monkeypatch):
     assert m["history"] and len(m["history"]) == 2 and m["trend"]
     from PIL import Image
     im = Image.open(r["media"])
-    assert im.width > 900 and im.height == 596     # the graph sits in the side panel
+    assert im.width >= round(im.height * C.WIDE_RATIO) and im.height == 596   # the graph sits in the side panel
 
 
 def test_picture_has_capture_strips_without_analysis(tmp_path):

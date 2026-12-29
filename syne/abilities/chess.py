@@ -555,10 +555,12 @@ def render_board(board, path: str, white_bottom: bool = True, marks: Optional[di
         y = margin + i * sq + sq / 2
         d.text((margin / 2, y), rank_label, font=label_font, anchor="mm", fill=(200, 200, 200))
         d.text((size - margin / 2, y), rank_label, font=label_font, anchor="mm", fill=(200, 200, 200))
-    if marks:
-        img = _draw_marks(img, marks, white_bottom, sq, margin)
     if wide is None:
         wide = True   # one layout on every platform (v1.25.56)
+    if marks:
+        # the landscape picture has no evaluation bar: the graph at the
+        # right shows the same, and the number sits under it (v1.25.58)
+        img = _draw_marks(img, marks, white_bottom, sq, margin, bar=not wide)
     if wide:
         img = _add_side_panel(img, board, white_bottom, marks or {}, margin, sq)
     else:
@@ -630,16 +632,21 @@ def _add_side_panel(img, board, white_bottom: bool, marks: dict, margin: int, sq
     tray(not bottom, top_y + small / 2, upward=False)
     tray(bottom, low_y - small / 2, upward=True)
 
-    # the trend, then the graph filling the panel between the two trays
-    # (room for two rows of taken pieces at each end; v1.25.56: taller graph)
+    # the graph filling the panel between the two trays (room for two rows
+    # of taken pieces at each end; v1.25.56), the trend under it (v1.25.58);
+    # before a trend, the evaluation now from the user's side
     hist = marks.get("history") or []
     trend = marks.get("trend")
     tray_room = (small + 2) * 2 + 16
-    g_top = pad + margin + tray_room + 30
-    g_bot = pad + margin + sq * 8 - tray_room
+    g_top = pad + margin + tray_room
+    g_bot = pad + margin + sq * 8 - tray_room - 30
     if trend:
         txt, col = trend
-        d.text((px0, g_top - 16), txt, font=font, anchor="lm", fill=col)
+        d.text((px0, g_bot + 16), txt, font=font, anchor="lm", fill=col)
+    elif marks.get("eval") is not None:
+        ev = marks["eval"] if white_bottom else -marks["eval"]
+        txt = _pawns(ev).replace("winning: mate in ", "M").replace("losing: mate in ", "-M")
+        d.text((px0, g_bot + 16), txt, font=font, anchor="lm", fill=(200, 200, 200))
     # before two evaluations (or without analysis) the graph is drawn flat:
     # the box and a straight line at 0 (v1.25.57, Riyo 29 Dec 2026)
     _draw_graph(d, hist if len(hist) >= 2 else [0, 0], px0, g_top, panel_w - 10, g_bot - g_top)
@@ -771,7 +778,8 @@ def _draw_graph(d, hist: list, x0: float, y0: float, width: float, height: float
     d.line(pts, fill=(235, 235, 235), width=2)
 
 
-def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int):
+def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int,
+                bar: bool = True):
     import chess
     import math
     from PIL import Image, ImageDraw
@@ -835,7 +843,7 @@ def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int):
 
     # evaluation bar on the left, the user's side at the bottom
     ev = marks.get("eval")
-    if ev is None:
+    if ev is None or not bar:
         return img
     bar_w = 22
     out = Image.new("RGB", (img.width + bar_w + 6, img.height), (49, 46, 43))
