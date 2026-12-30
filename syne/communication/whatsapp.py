@@ -1362,6 +1362,28 @@ class WhatsAppChannel:
             "from_reply": True,
         }
 
+    async def _fetch_proxy_image(self, ev: Any) -> dict:
+        """Download a photo sent in a WA proxy chat (v1.25.63).
+
+        {"mime_type", "base64"} on success, else {"error": reason}.
+        """
+        img = ev.Message.imageMessage
+        declared = int(img.fileLength or 0)
+        if declared > _IMAGE_MAX_BYTES:
+            return {"error": f"terlalu besar ({declared} byte)"}
+        try:
+            raw = await self.client.download_any(ev.Message)
+        except Exception as e:
+            logger.error("[wa_proxy] image download failed: %s", e)
+            return {"error": "gagal diunduh"}
+        if not raw:
+            return {"error": "gagal diunduh"}
+        if len(raw) > _IMAGE_MAX_BYTES:
+            return {"error": f"terlalu besar ({len(raw)} byte)"}
+        logger.info("[wa_proxy] image downloaded: %d bytes", len(raw))
+        return {"mime_type": img.mimetype or "image/jpeg",
+                "base64": base64.b64encode(raw).decode("utf-8")}
+
     async def _is_reply_to_bot(self, quoted_id: str, quoted_text: str,
                                chat_jid: str = "") -> bool:
         """True if the quoted message is one Syne sent.
@@ -1616,8 +1638,12 @@ class WhatsAppChannel:
                 chat_jid, alt_pn, (getattr(self, "number", None) or {}).get("id"))
             if proxy_task is not None:
                 if not from_me:
+                    image = None
+                    if media_kind == "image":
+                        image = await self._fetch_proxy_image(ev)
                     await wa_proxy.handle_inbound(
                         self, proxy_task, chat_jid, text, caption, media_kind,
+                        image=image,
                     )
                 else:
                     # Syne's own sends were dropped above (id dedup, echo

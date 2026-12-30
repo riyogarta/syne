@@ -42,6 +42,10 @@ REPLY_DELAY_MAX_S = 15.0
 REPLY_DELAY_PER_CHAR_S = 0.15
 REPLY_DELAY_CAP_S = 120.0
 SWEEP_EVERY_S = 3600.0
+# v1.25.63 (Riyo, 30 Dec 2026): a photo from the other side is read by the
+# image_analysis ability (/vision) and its content goes into the transcript.
+IMAGE_TIMEOUT_S = 90.0
+IMAGE_NOTE_MAX = 2000
 
 _locks: dict[int, asyncio.Lock] = {}
 _ticks: dict[int, int] = {}
@@ -457,17 +461,59 @@ async def run_turn(channel: Any, task_id: int, humanize: bool = False) -> dict:
 
 # ── Inbound / background ─────────────────────────────────────
 
+async def describe_image(channel: Any, image: Optional[dict], caption: str = "") -> str:
+    """What a photo from the other side shows, read by image_analysis, or why
+    it could not be read. Never raises: the chat goes on either way."""
+    if not image:
+        return "gagal dibaca: tidak terunduh"
+    if image.get("error"):
+        return f"gagal dibaca: {image['error']}"
+    agent = getattr(channel, "agent", None)
+    abilities = getattr(agent, "abilities", None) if agent is not None else None
+    reg = abilities.get("image_analysis") if abilities is not None else None
+    if reg is None or not getattr(reg, "enabled", True):
+        return "gagal dibaca: image analysis tidak aktif"
+    try:
+        desc = await asyncio.wait_for(
+            reg.instance.pre_process(
+                "image",
+                {"base64": image.get("base64", ""),
+                 "mime_type": image.get("mime_type") or "image/jpeg"},
+                caption or "",
+                config=reg.config,
+            ),
+            timeout=IMAGE_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("[wa_proxy] image analysis timed out")
+        return "gagal dibaca: vision terlalu lama"
+    except Exception as e:
+        logger.warning("[wa_proxy] image analysis failed: %s: %s", type(e).__name__, e)
+        return f"gagal dibaca: {type(e).__name__}"
+    desc = " ".join((desc or "").split())
+    if not desc:
+        return "gagal dibaca: hasil kosong"
+    if len(desc) > IMAGE_NOTE_MAX:
+        desc = desc[:IMAGE_NOTE_MAX] + "…"
+    return f"isi gambar: {desc}"
+
+
 async def handle_inbound(channel: Any, task: dict, chat_jid: str, text: str,
-                         caption: str, media_kind: str) -> None:
+                         caption: str, media_kind: str,
+                         image: Optional[dict] = None) -> None:
     """Store a message from the other side and answer it after a short pause.
 
     A paused task keeps the message (so the resume sees it) but does not
     answer. Never sends a 👀 receipt: the other side must see nothing
-    unusual.
+    unusual. ``image`` is the downloaded photo ({mime_type, base64}) or
+    {error}; its content is read and stored with the bubble (v1.25.63).
     """
     body = (text or "").strip()
     if media_kind:
-        body = f"[mengirim {media_kind}]" + (f" {caption}" if caption else "")
+        tag = media_kind
+        if media_kind == "image" and image is not None:
+            tag = f"image, {await describe_image(channel, image, caption)}"
+        body = f"[mengirim {tag}]" + (f" {caption}" if caption else "")
     if not body:
         return
     tid = task["id"]
