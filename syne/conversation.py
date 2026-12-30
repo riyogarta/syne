@@ -3385,6 +3385,11 @@ class Conversation:
                 earlier_text = await _earlier(self, draft)
             except Exception as e:
                 logger.debug(f"Rule checker: earlier tool calls not rendered: {e}")
+        guides_text = ""
+        try:
+            guides_text = self._called_ability_guides()
+        except Exception as e:
+            logger.debug(f"Rule checker: ability guides not rendered: {e}")
 
         _jsink: list = []
         with _judge_usage(_jsink):
@@ -3401,6 +3406,7 @@ class Conversation:
                 available_tools=setup.get("tool_names") or (),
                 earlier_trace=earlier_text,
                 conversation=await _judge_conversation(self),
+                ability_guides=guides_text,
                 timeout=setup["timeout"],
             )
         self._ts_note_judge("rule_check", attempt, _jsink)
@@ -3421,6 +3427,34 @@ class Conversation:
         except Exception as e:
             logger.debug(f"Rule checker: DATE_VERIFY evidence not logged: {e}")
         return verdict
+
+    def _called_ability_guides(self) -> str:
+        """Guides of the abilities called this turn, for the rule checker
+        (v1.25.62, Riyo 30 Dec 2026). Content a guide requires (the chess
+        move comment) was judged as unrequested under BREVITY because the
+        checker never saw the guide. Empty when no ability ran."""
+        from .rule_checker import GUIDE_CHARS
+        reg = getattr(self, "abilities", None)
+        if reg is None:
+            return ""
+        seen: list = []
+        parts: list = []
+        for e in getattr(self, "_tool_trace", None) or []:
+            name = e.get("name") if isinstance(e, dict) else None
+            if not name or name in seen or e.get("status") == "skipped":
+                continue
+            seen.append(name)
+            ab = reg.get(name)
+            if ab is None or not getattr(ab, "enabled", False):
+                continue
+            try:
+                g = (ab.instance.get_guide(True, ab.config or {}) or "").strip()
+            except Exception as ex:
+                logger.debug(f"Rule checker: guide of {name} not read: {ex}")
+                continue
+            if g:
+                parts.append(f"## {name}\n{g[:GUIDE_CHARS]}")
+        return "\n\n".join(parts)
 
     async def _earlier_trace_text(self, draft: str) -> str:
         """Tool calls of earlier turns of this chat that ran within
