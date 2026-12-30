@@ -1634,8 +1634,13 @@ class WhatsAppChannel:
         # send, never a trigger, so Syne cannot answer itself as Molt there.
         if not is_group:
             from . import wa_proxy
+            # v1.25.64 (Riyo, 30 Dec 2026): the owner's own bubble in a @lid
+            # chat does not carry the other side's number as SenderAlt, so the
+            # task is looked up by the chat's own number first.
+            proxy_pn = wa_proxy.lookup_pn(
+                from_me, alt_pn, await self._resolve_lid_pn(chat_jid))
             proxy_task = await wa_proxy.find_task(
-                chat_jid, alt_pn, (getattr(self, "number", None) or {}).get("id"))
+                chat_jid, proxy_pn, (getattr(self, "number", None) or {}).get("id"))
             if proxy_task is not None:
                 if not from_me:
                     image = None

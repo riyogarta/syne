@@ -250,6 +250,17 @@ async def open_task_for(phone: str, number_id: Optional[int] = None,
     return dict(row) if row else None
 
 
+def lookup_pn(from_me: bool, alt_pn: str, chat_pn: str) -> str:
+    """Number of the other side of a DM, for find_task (v1.25.64).
+
+    chat_pn (the chat's own @lid resolved to a number) wins. Without it the
+    sender's SenderAlt is used, but only for the other side's bubbles: on the
+    owner's own bubble the sender is the owner, not the person investigated."""
+    if chat_pn:
+        return chat_pn
+    return "" if from_me else (alt_pn or "")
+
+
 async def find_task(chat_jid: str, alt_pn: str = "",
                     number_id: Optional[int] = None) -> Optional[dict]:
     """Open task for the number behind this DM on this Syne number, or None.
