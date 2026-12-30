@@ -80,6 +80,11 @@ class CitationResult:
         }
 
 
+def _digits_only(raw: str) -> bool:
+    """True when a mention has no letter (no "QS", no name): "(13:58)"."""
+    return not re.search(r"[^\W\d_]", raw or "")
+
+
 def strip_code(text: str) -> str:
     return _CODE.sub(" ", text or "")
 
@@ -101,7 +106,6 @@ async def check_citations(draft: str, indexes: Iterable, complete: set,
     res = CitationResult()
     for index in indexes:
         is_complete = index.node_type in complete
-        bucket = res.failed if is_complete else res.unknown
         valid: list = []   # (raw, ref)
         seen: set = set()
         for m in re.finditer(index.mention, text):
@@ -114,6 +118,11 @@ async def check_citations(draft: str, indexes: Iterable, complete: set,
             ref, why = _R.make_ref(index, name or None, _R._unit_num(g),
                                    g.get("a1"), g.get("a2"))
             res.checked += 1
+            # v1.25.65 (Riyo, 30 Dec 2026): a mention of digits only, such as
+            # "(13:58)", may be a clock time, not a reference: when it fails
+            # it is only logged (UNKNOWN). A reply quoting "13:58" from a chat
+            # screenshot was rewritten as a wrong "surah 13 ayah 58".
+            bucket = res.failed if is_complete and not _digits_only(raw) else res.unknown
             if ref is None:
                 bucket.append((raw, why))
             else:
@@ -128,6 +137,7 @@ async def check_citations(draft: str, indexes: Iterable, complete: set,
         if existing is not None and names:
             have = await existing(index.node_type, sorted(set(names)))
         for raw, ref in valid:
+            bucket = res.failed if is_complete and not _digits_only(raw) else res.unknown
             if ref.end - ref.start + 1 <= max_range and any(
                 index.node_name(ref.unit, a) not in have for a in ref.item_range()
             ):

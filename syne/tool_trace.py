@@ -31,6 +31,9 @@ unverified.
 v1.25.01: a UTC timestamp (+00:00, Z, UTC) is also listed in the server's
 local zone, and a bare clock (date '+%H:%M:%S') gets today's local date.
 
+v1.25.65: a clock with hour and minute only (13:57, e.g. read from a chat
+screenshot) is listed as "13:57 (time only, no date printed)".
+
 Dates (v1.25.09): a call that ran also carries the calendar dates printed in
 its output in any common form (2026-12-04, 04 Dec 2026, 4 Desember 2026,
 Dec 4, 2026). The checker sees those the draft also writes, without the
@@ -74,6 +77,12 @@ _MONTHS = {m: i for i, m in enumerate(
 _UTC_SUFFIX = re.compile(r"(?:[.,]\d+)?(?:\+00(?::?00)?|Z|\s?UTC)(?![\w+-])")
 _BARE_TIME = re.compile(
     r"(?<![\d:.,-])([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:[.,]\d+)?(?![\d:])")
+# v1.25.65 (Riyo, 30 Dec 2026): a clock with hour and minute only (13:57),
+# as image_analysis prints the times read from a chat screenshot. Before, such
+# a time never reached the checker and DATE_VERIFY failed the reply.
+_BARE_HM = re.compile(r"(?<![\d:.,-])([01]\d|2[0-3]):([0-5]\d)(?![\d:])")
+HM_ONLY_LABEL = "(time only, no date printed)"
+_HM_ONLY = re.compile(r"^\d{2}:\d{2} ")
 _DRAFT_HM = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)")
 _DRAFT_HMS = re.compile(
     r"(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)[:.]([0-5]\d)(?!\d)")
@@ -208,10 +217,21 @@ def _tool_times(text: str) -> list:
     for m in _BARE_TIME.finditer(text):
         if any(a <= m.start() < b for a, b in spans):
             continue
+        spans.append(m.span())
         hh, mi, ss = m.groups()
         if add(f"{now:%Y-%m-%d} {hh}:{mi}:{ss}" + (f" {label}" if label else "")):
+            return list(seen)
+    for m in _BARE_HM.finditer(text):
+        if any(a <= m.start() < b for a, b in spans):
+            continue
+        if add(f"{m.group(1)}:{m.group(2)} {HM_ONLY_LABEL}"):
             break
     return list(seen)
+
+
+def _hm_key(t: str) -> str:
+    """'HH:MM' of a times entry, dated or hour-and-minute only."""
+    return t[:5] if _HM_ONLY.match(t) else t[11:16]
 
 
 def _local(dt: datetime) -> str:
@@ -345,8 +365,9 @@ def _line(no: int, e: dict, hms=frozenset(), hmss=frozenset(),
         # the first 5 same-minute times in output order filled the list, so a
         # quoted time printed later never reached the checker (DATE_VERIFY
         # failed one reply 5 times on 14:36:05 and 14:36:56).
-        exact = [t for t in e["times"] if t[11:19] in hmss][:MAX_EXACT_TIMES]
-        near = [t for t in e["times"] if t[11:16] in hms and t not in exact]
+        exact = [t for t in e["times"]
+                 if not _HM_ONLY.match(t) and t[11:19] in hmss][:MAX_EXACT_TIMES]
+        near = [t for t in e["times"] if _hm_key(t) in hms and t not in exact]
         shown = exact + near[:max(0, MAX_TOOL_TIMES - len(exact))]
         if shown:
             out += " times: " + " | ".join(shown)
