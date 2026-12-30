@@ -11,13 +11,16 @@
 #   bash chess_install_maia.sh uninstall  remove everything it installed
 #
 # Folder: $SYNE_MAIA_DIR (default ~/.syne-maia), about 1.1 GB, most of it
-# PyTorch for CPU. The Maia-3 code is pinned to a tested commit; a newer one
-# comes with a Syne update, never on its own.
+# PyTorch for CPU. Everything is pinned to the tested versions: the Maia-3
+# code (git commit), PyTorch, and the model weights (Hugging Face revision).
+# A newer one comes with a Syne update, never on its own.
 
 set -euo pipefail
 
 MAIA_REPO="https://github.com/CSSLab/maia3.git"
 MAIA_COMMIT="1e13597c42d4858b7cfd7cfdae01e297263364b2"
+MODEL_REVISION="b6559de2398d7140b985f28fd2c19fb5e47ddabe"   # UofTCSSLab/Maia3-5M
+TORCH_VERSION="2.16.0"
 TORCH_INDEX="https://download.pytorch.org/whl/cpu"
 DIR="${SYNE_MAIA_DIR:-$HOME/.syne-maia}"
 PY="${SYNE_MAIA_PYTHON:-python3}"
@@ -68,7 +71,7 @@ fi
 
 # PyTorch for CPU first: without the CPU index pip takes the GPU build (several GB)
 step 4 "installing PyTorch for CPU (about 200 MB)"
-"$DIR/venv/bin/pip" install -q --disable-pip-version-check torch --index-url "$TORCH_INDEX" \
+"$DIR/venv/bin/pip" install -q --disable-pip-version-check "torch==$TORCH_VERSION" --index-url "$TORCH_INDEX" \
     || fail "PyTorch install failed"
 
 step 5 "installing Maia-3"
@@ -76,13 +79,21 @@ step 5 "installing Maia-3"
     || fail "Maia-3 install failed"
 
 step 6 "downloading the Maia-3 model (about 21 MB)"
-HF_HOME="$DIR/hf" "$DIR/venv/bin/maia3-cache" >/dev/null || fail "model download failed"
+HF_HOME="$DIR/hf" "$DIR/venv/bin/maia3-cache" --revision "$MODEL_REVISION" >/dev/null \
+    || fail "model download failed"
 
+# The test plays one move the way Syne does: the same flags and options.
+# Syne sets the options by name, so they must be among the ones the engine
+# offers (an unknown setoption is ignored silently by Maia-3).
 step 7 "testing"
-OUT="$(printf 'uci\nisready\nposition startpos\ngo nodes 1\n' \
+OUT="$(printf 'uci\nsetoption name Elo value 1500\nsetoption name Temperature value 1.0\nisready\nposition startpos\ngo nodes 1\n' \
     | HF_HOME="$DIR/hf" HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 timeout 180 \
-      "$DIR/venv/bin/maia3-5m" --device cpu --no-use-amp 2>/dev/null || true)"
+      "$DIR/venv/bin/maia3-5m" --device cpu --no-use-amp --use-uci-history \
+      --revision "$MODEL_REVISION" 2>/dev/null || true)"
+for opt in Elo Temperature; do
+    echo "$OUT" | grep -q "^option name $opt " || fail "the engine has no '$opt' option"
+done
 echo "$OUT" | grep -q '^bestmove [a-h][1-8]' || fail "the engine did not answer with a move"
 
-echo "$MAIA_COMMIT" > "$DIR/installed"
+echo "$MAIA_COMMIT $MODEL_REVISION" > "$DIR/installed"
 echo "MAIA_OK $DIR/venv/bin/maia3-5m"

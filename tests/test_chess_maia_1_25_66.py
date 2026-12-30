@@ -115,7 +115,20 @@ def test_install_script_itself():
     assert "download.pytorch.org/whl/cpu" in src and 'MAIA_COMMIT="' in src
     assert src.index("installing PyTorch") < src.index("installing Maia-3")    # CPU torch first
     assert 'id -u)" = "0"' in src and "sudo" not in src.split("set -euo")[1].replace("with sudo", "")
-    assert 'echo "$MAIA_COMMIT" > "$DIR/installed"' in src                    # marker last
+    assert 'echo "$MAIA_COMMIT $MODEL_REVISION" > "$DIR/installed"' in src    # marker last
+    # pinned: code, PyTorch, model weights (review 30 Dec 2026)
+    assert '"torch==$TORCH_VERSION"' in src and '--revision "$MODEL_REVISION"' in src
+    assert C.MAIA_MODEL_REVISION in src
+    # the test sets the options Syne sets and checks the engine offers them
+    assert "setoption name Elo value 1500" in src and "for opt in Elo Temperature" in src
+    assert "--use-uci-history" in src
+
+
+def test_engine_started_like_the_install_test():
+    import inspect
+    src = inspect.getsource(C._MaiaEngine._start)
+    assert '"--revision", MAIA_MODEL_REVISION' in src and '"Temperature": MAIA_TEMPERATURE' in src
+    assert '"maia"' in C.__doc__ and "chess_install_maia.sh" in C.__doc__
 
 
 def test_wiring():

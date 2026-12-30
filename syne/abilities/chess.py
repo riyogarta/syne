@@ -6,9 +6,13 @@ e2-e4, e7e8q for a promotion, e1g1 to castle) and every move is checked with
 python-chess against the stored position. Undo (v1.25.35) takes back the
 user's last move and Syne's reply to it; the game counts the undos.
 
-The opponent is picked by the owner with /chess (config chess.opponent):
+The opponent is picked by the owner with /chess (config chess.opponent), or
+named by the user for one game:
   - "stockfish": the stockfish binary on the server, level chess.level 1-20.
     Not installed by Syne: sudo apt install stockfish.
+  - "maia" (v1.25.66): Maia-3, a human-like engine that plays the moves
+    Lichess players of a rating play, Elo chess.maia_elo 800-2400. Installed
+    from /chess by chess_install_maia.sh into ~/.syne-maia (no sudo).
   - "model": the chat model picks its move from the legal moves this ability
     lists, and sends it with action "reply"; an illegal pick is refused.
   - "off": the ability is disabled.
@@ -116,7 +120,8 @@ async def stockfish_check(timeout: float = 10.0) -> tuple[bool, str]:
 
 # ── Maia-3 (v1.25.66, Riyo 30 Dec 2026) ──────────────────────────────────
 # A human-like opponent: Maia-3 (CSSLab) plays the moves Lichess players of a
-# given rating play, sampled from its move probabilities (Temperature 1.0),
+# given rating play, sampled from its move probabilities (MAIA_TEMPERATURE,
+# set on every start; 0 would always pick the most likely move),
 # so games vary and the mistakes are human ones. Not in the repo: /chess runs
 # chess_install_maia.sh, which puts it in its own folder and venv (no sudo).
 # One process serves every chat and stays up between moves (starting it takes
@@ -127,6 +132,9 @@ MAIA_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chess_in
 MAIA_MIN, MAIA_MAX, MAIA_DEFAULT = 800, 2400, 1500
 MAIA_BUTTONS = (800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400)
 MAIA_IDLE = 600.0
+MAIA_TEMPERATURE = "1.0"
+# the model weights the install script fetched (Hugging Face revision)
+MAIA_MODEL_REVISION = "b6559de2398d7140b985f28fd2c19fb5e47ddabe"
 MAIA_INSTALL_TIMEOUT = 1800.0
 MAIA_HINT = ("the owner installs it from /chess (press Maia; it downloads about 1 GB "
              "and takes a few minutes, no sudo)")
@@ -177,7 +185,9 @@ class _MaiaEngine:
         env = dict(os.environ, HF_HOME=os.path.join(MAIA_DIR, "hf"), HF_HUB_OFFLINE="1",
                    OMP_NUM_THREADS=str(settings["threads"]))
         self.transport, self.engine = await chess.engine.popen_uci(
-            [path, "--device", "cpu", "--no-use-amp", "--use-uci-history"], env=env)
+            [path, "--device", "cpu", "--no-use-amp", "--use-uci-history",
+             "--revision", MAIA_MODEL_REVISION], env=env)
+        await self.engine.configure({"Temperature": MAIA_TEMPERATURE})
 
     async def stop(self):
         eng, tr = self.engine, self.transport
