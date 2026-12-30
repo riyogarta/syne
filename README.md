@@ -835,9 +835,10 @@ All configuration lives in the `config` table. Change via conversation or `updat
 | `memory.guard_enabled` | `true` | Memory guard on/off (`/guard`) |
 | `citation.enabled` | `true` | Citation check on/off (`/citation`) |
 | `security.keep_rejected_drafts` | `false` | Keep rejected drafts in `turn_stats.rewrites.rejected` (`/drafts`) |
-| `chess.opponent` | `"off"` | Chess opponent: `off`, `model` or `stockfish` (`/chess`; Stockfish: `sudo apt install stockfish`) |
+| `chess.opponent` | `"off"` | Chess opponent: `off`, `model`, `stockfish` or `maia` (`/chess`; Stockfish: `sudo apt install stockfish`; Maia-3, human-like, is installed from `/chess` into `~/.syne-maia`, about 1.1 GB, no sudo) |
 | `chess.level` | `5` | Stockfish level 1-20: 1-19 = Elo 1350-3150 (+100 per level), 20 = full strength (`/chess`) |
-| `chess.analysis` | `true` | Analysis and comment after every move on/off (`/chess`) |
+| `chess.maia_elo` | `1500` | Maia's Elo, 800-2400: the Lichess rating whose players it imitates (`/chess`) |
+| `chess.analysis` | `false` | Analysis and comment after every move on/off (`/chess`; needs Stockfish) |
 | `chess.undo` | `false` | Undo on request on/off (`/chess`) |
 | `chess.judge_depth` | `18` | Stockfish depth for judging moves and analyse (8-30) |
 | `chess.threads` | `0` | Stockfish threads, 0 = auto (half the cores, max 4) |

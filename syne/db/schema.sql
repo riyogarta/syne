@@ -1697,13 +1697,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chess_games_active
     ON chess_games (session_id) WHERE status = 'active';
 
 INSERT INTO config (key, value, description) VALUES
-    ('chess.opponent', '"off"', 'Chess opponent: "off", "model" (the chat model picks from the legal moves) or "stockfish" (needs the stockfish binary on the server: sudo apt install stockfish). Set via /chess (owner).'),
+    ('chess.opponent', '"off"', 'Chess opponent: "off", "model" (the chat model picks from the legal moves) "stockfish" (needs the stockfish binary on the server: sudo apt install stockfish) or "maia" (human-like, installed from /chess into ~/.syne-maia). Set via /chess (owner).'),
     ('chess.level', '5', 'Stockfish level 1-20 when chess.opponent is "stockfish": level 1-19 = Elo 1350-3150 (+100 per level, UCI_Elo), 20 = full strength. Set via /chess.')
 ON CONFLICT (key) DO NOTHING;
 
 -- Chess analysis on/off (v1.25.33)
 INSERT INTO config (key, value, description) VALUES
-    ('chess.analysis', 'true', 'Chess: after every move the engine judges the user''s move (needs Stockfish), the model comments and draws its ideas on the board. false = the moves only. Set via /chess.')
+    ('chess.analysis', 'false', 'Chess: after every move the engine judges the user''s move (needs Stockfish), the model comments and draws its ideas on the board. false = the moves only. Set via /chess.')
 ON CONFLICT (key) DO NOTHING;
 
 -- Chess undo on/off (v1.25.36)
@@ -1723,4 +1723,9 @@ ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS evals JSONB NOT NULL DEFAULT '[
 -- Earlier conversation for the judges (v1.25.49)
 INSERT INTO config (key, value, description) VALUES
     ('security.judge_context_chars', '20000', 'Characters of the earlier conversation of the chat (user and assistant messages, newest first) that the rule checker and the memory guard get as context, so a short reply or a reference to what was said before can be judged. A message that no longer fits whole keeps its head and tail. 0 = off (only the last user message). Clamped 0-100000. Default 20000.')
+ON CONFLICT (key) DO NOTHING;
+
+-- Maia, the human-like chess opponent (v1.25.66)
+INSERT INTO config (key, value, description) VALUES
+    ('chess.maia_elo', '1500', 'Chess: default Elo of Maia (800-2400), the human-like opponent: Maia-3 plays the moves Lichess players of that rating play. Maia is installed from /chess into ~/.syne-maia (no sudo). Set via /chess.')
 ON CONFLICT (key) DO NOTHING;

@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import contextvars
 import json
+import asyncio
 import logging
 import os
 import random
 import re
 import shutil
+import time
 from typing import Optional
 
 from .base import Ability
@@ -37,9 +39,10 @@ OPPONENT_KEY = "chess.opponent"
 ANALYSIS_KEY = "chess.analysis"
 UNDO_KEY = "chess.undo"
 LEVEL_KEY = "chess.level"
-OPPONENTS = ("off", "model", "stockfish")
+OPPONENTS = ("off", "model", "stockfish", "maia")
 LEVEL_DEFAULT = 5
 INSTALL_HINT = "sudo apt install stockfish"
+MAIA_ELO_KEY = "chess.maia_elo"
 
 # v1.25.30 (Riyo, 28 Dec 2026): a short analysis and comment after every move.
 NOTATION_NOTE = (
@@ -111,6 +114,183 @@ async def stockfish_check(timeout: float = 10.0) -> tuple[bool, str]:
                 transport.close()
 
 
+# ── Maia-3 (v1.25.66, Riyo 30 Dec 2026) ──────────────────────────────────
+# A human-like opponent: Maia-3 (CSSLab) plays the moves Lichess players of a
+# given rating play, sampled from its move probabilities (Temperature 1.0),
+# so games vary and the mistakes are human ones. Not in the repo: /chess runs
+# chess_install_maia.sh, which puts it in its own folder and venv (no sudo).
+# One process serves every chat and stays up between moves (starting it takes
+# about 2.5 s, a move about 0.1 s); it is stopped after MAIA_IDLE seconds
+# without a move.
+MAIA_DIR = os.environ.get("SYNE_MAIA_DIR") or os.path.expanduser("~/.syne-maia")
+MAIA_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chess_install_maia.sh")
+MAIA_MIN, MAIA_MAX, MAIA_DEFAULT = 800, 2400, 1500
+MAIA_BUTTONS = (800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400)
+MAIA_IDLE = 600.0
+MAIA_INSTALL_TIMEOUT = 1800.0
+MAIA_HINT = ("the owner installs it from /chess (press Maia; it downloads about 1 GB "
+             "and takes a few minutes, no sudo)")
+
+
+def maia_path() -> str:
+    """The Maia-3 engine when the install finished and passed its test, else ""."""
+    exe = os.path.join(MAIA_DIR, "venv", "bin", "maia3-5m")
+    if os.path.isfile(os.path.join(MAIA_DIR, "installed")) and os.access(exe, os.X_OK):
+        return exe
+    return ""
+
+
+def clamp_maia_elo(v) -> int:
+    try:
+        n = int(float(str(v).strip().strip('"')))
+    except Exception:
+        return MAIA_DEFAULT
+    return max(MAIA_MIN, min(MAIA_MAX, n))
+
+
+def maia_label(elo: int) -> str:
+    return f"Elo {clamp_maia_elo(elo)}"
+
+
+async def get_maia_elo() -> int:
+    from ..db.models import get_config
+    return clamp_maia_elo(await get_config(MAIA_ELO_KEY, MAIA_DEFAULT))
+
+
+class _MaiaEngine:
+    """The one Maia process (see above). Moves are serialised; a failed
+    process is restarted once."""
+
+    def __init__(self):
+        self.engine = None
+        self.transport = None
+        self.last = 0.0
+        self._lock = None
+        self._reaper = None
+
+    async def _start(self):
+        import chess.engine
+        path = maia_path()
+        if not path:
+            raise RuntimeError(f"Maia is not installed on the server; {MAIA_HINT}")
+        settings = await _engine_settings_safe()
+        env = dict(os.environ, HF_HOME=os.path.join(MAIA_DIR, "hf"), HF_HUB_OFFLINE="1",
+                   OMP_NUM_THREADS=str(settings["threads"]))
+        self.transport, self.engine = await chess.engine.popen_uci(
+            [path, "--device", "cpu", "--no-use-amp", "--use-uci-history"], env=env)
+
+    async def stop(self):
+        eng, tr = self.engine, self.transport
+        self.engine = self.transport = None
+        if eng is not None:
+            try:
+                await asyncio.wait_for(eng.quit(), 5)
+            except Exception:
+                if tr is not None:
+                    tr.close()
+
+    async def _reap(self):
+        while self.engine is not None:
+            await asyncio.sleep(60)
+            if self.engine is not None and time.monotonic() - self.last > MAIA_IDLE:
+                async with self._lock:
+                    if time.monotonic() - self.last > MAIA_IDLE:
+                        await self.stop()
+        self._reaper = None
+
+    async def play(self, board, elo: int) -> str:
+        import chess.engine
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            for attempt in (1, 2):
+                try:
+                    if self.engine is None:
+                        await self._start()
+                    await self.engine.configure({"Elo": clamp_maia_elo(elo)})
+                    result = await asyncio.wait_for(
+                        self.engine.play(board, chess.engine.Limit(nodes=1)), 120)
+                    self.last = time.monotonic()
+                    if self._reaper is None:
+                        self._reaper = asyncio.create_task(self._reap())
+                    return result.move.uci()
+                except RuntimeError:
+                    raise
+                except Exception as e:
+                    logger.warning(f"Maia failed (attempt {attempt}): {type(e).__name__}: {e}")
+                    await self.stop()
+                    if attempt == 2:
+                        raise RuntimeError(f"Maia does not answer: {type(e).__name__}: {e}")
+
+
+_maia = _MaiaEngine()
+
+
+async def maia_move(board, elo: int) -> str:
+    """Maia's move as UCI. Raises RuntimeError when it is missing or fails."""
+    return await _maia.play(board, elo)
+
+
+# The install, run from /chess (one at a time). progress gets one line per
+# step; the full output goes to ~/.log-syne/maia-install.log.
+maia_install_state = {"running": False, "started": None}
+
+_STEP_RE = re.compile(r"^STEP (\d+)/(\d+): (.*)$")
+
+
+async def run_maia_script(action: str, progress=None) -> tuple[bool, str]:
+    """(ok, message) of chess_install_maia.sh install|uninstall."""
+    import sys
+    log_dir = os.path.expanduser("~/.log-syne")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, "maia-install.log")
+    env = dict(os.environ, SYNE_MAIA_DIR=MAIA_DIR,
+               SYNE_MAIA_PYTHON=getattr(sys, "_base_executable", "") or "python3")
+    if action == "uninstall":
+        await _maia.stop()
+    tail: list = []
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "bash", MAIA_SCRIPT, action, env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    except Exception as e:
+        return False, f"the install script did not start: {e}"
+    ok_line = ""
+    try:
+        with open(log_path, "a") as log:
+            log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {action} ===\n")
+
+            async def read():
+                nonlocal ok_line
+                while True:
+                    raw = await proc.stdout.readline()
+                    if not raw:
+                        break
+                    line = raw.decode(errors="replace").rstrip()
+                    log.write(line + "\n")
+                    log.flush()
+                    tail.append(line)
+                    del tail[:-15]
+                    m = _STEP_RE.match(line)
+                    if m and progress is not None:
+                        try:
+                            await progress(int(m.group(1)), int(m.group(2)), m.group(3))
+                        except Exception:
+                            pass
+                    if line.startswith(("MAIA_OK", "MAIA_REMOVED")):
+                        ok_line = line
+
+            await asyncio.wait_for(read(), MAIA_INSTALL_TIMEOUT)
+            await proc.wait()
+    except asyncio.TimeoutError:
+        proc.kill()
+        return False, f"timed out after {int(MAIA_INSTALL_TIMEOUT / 60)} minutes"
+    if proc.returncode == 0 and ok_line:
+        return True, ok_line
+    fails = [l for l in tail if l.startswith("FAIL:")]
+    return False, (fails[-1][5:].strip() if fails else "\n".join(tail[-6:]) or "no output")
+
+
 # Levels by Elo (v1.25.39, Riyo 28 Dec 2026): level 1-19 = Elo 1350-3150 in
 # steps of 100, played with UCI_LimitStrength + UCI_Elo (Stockfish's own Elo
 # calibration, 1320-3190, against engines on the CCRL list, not human ratings).
@@ -168,14 +348,77 @@ def nearest_level(elo) -> int:
 
 
 def game_opponent(params: dict) -> Optional[str]:
-    """The opponent the user named for this game (v1.25.45): 'model' or
-    'stockfish'; an Elo or level alone means Stockfish. None = not named."""
+    """The opponent the user named for this game: 'model', 'stockfish' or
+    'maia'; a level alone means Stockfish (levels are Stockfish's).
+    None = not named (an Elo alone is settled by pick_opponent)."""
     opp = str(params.get("opponent") or "").strip().lower()
-    if opp in ("model", "stockfish"):
+    if opp in ("model", "stockfish", "maia"):
         return opp
-    if params.get("elo") not in (None, "") or params.get("level") not in (None, ""):
+    if params.get("level") not in (None, "") and params.get("elo") in (None, ""):
         return "stockfish"
     return None
+
+
+def _elo_number(v) -> Optional[int]:
+    """The Elo asked for; 'max' counts as above every Maia rating."""
+    if v in (None, ""):
+        return None
+    if isinstance(v, str) and v.strip().lower() in ("max", "maximum", "maksimal", "full"):
+        return 99999
+    try:
+        return int(float(str(v).strip()))
+    except Exception:
+        return None
+
+
+def pick_opponent(default: str, params: dict, sf: bool, maia: bool) -> tuple:
+    """(opponent, error) for start/restart (v1.25.66, Riyo 30 Dec 2026).
+    error is a note for the model and means no game is started.
+
+    Named opponent: that one, when it is installed (Maia up to MAIA_MAX).
+    An Elo without a name follows the /chess default: Stockfish plays any
+    Elo; Maia plays up to MAIA_MAX and above it the user is offered
+    Stockfish; the chat model has no Elo, so the owner is told to change the
+    default. Neither named nor an Elo: the default."""
+    named = game_opponent(params)
+    elo = _elo_number(params.get("elo"))
+    sf_offer = ("Stockfish is installed: offer the user a game against Stockfish at that "
+                "Elo (they name Stockfish)." if sf else
+                f"Stockfish is not installed either; the owner can install it: {INSTALL_HINT}.")
+    if named == "stockfish" and not sf:
+        return None, f"Stockfish is not installed on the server. The owner installs it: {INSTALL_HINT}"
+    if named == "maia":
+        if not maia:
+            return None, f"Maia is not installed on the server; {MAIA_HINT}."
+        if elo is not None and elo > MAIA_MAX:
+            return None, (f"Maia plays human ratings only up to Elo {MAIA_MAX}; "
+                          f"no game was started. {sf_offer}")
+        return "maia", None
+    if named:
+        return named, None
+    if elo is None:
+        return default, None
+    if default == "stockfish":
+        return ("stockfish", None) if sf else (
+            None, f"Stockfish is not installed on the server. The owner installs it: {INSTALL_HINT}")
+    if default == "maia":
+        if elo > MAIA_MAX:
+            return None, (f"The /chess default is Maia, which plays human ratings only up to "
+                          f"Elo {MAIA_MAX}; no game was started. {sf_offer} The owner can also "
+                          "make Stockfish the default in /chess.")
+        return ("maia", None) if maia else (None, f"Maia is not installed on the server; {MAIA_HINT}.")
+    # the chat model has no Elo
+    have = [n for n, ok in (("Maia (human-like, Elo 800-2400)", maia),
+                            ("Stockfish (any Elo)", sf)) if ok]
+    if have:
+        how = ("Installed: " + " and ".join(have) + ". Suggest the owner makes one of them "
+               "the default in /chess (or the user names it: 'against Maia 1600').")
+    else:
+        how = ("No engine is installed: suggest installing Maia (from /chess, no sudo) for "
+               f"human-like ratings up to {MAIA_MAX}, or Stockfish ({INSTALL_HINT}) for any "
+               "rating, and making it the default in /chess.")
+    return None, ("There is no opponent with an Elo rating right now: the /chess default is "
+                  f"the chat model, which has none. No game was started. {how}")
 
 
 def clamp_level(v) -> int:
@@ -383,9 +626,10 @@ def user_asked_for(board, uci: str, text: str) -> bool:
 
 
 async def get_analysis() -> bool:
-    """Analysis and comment after every move (v1.25.33, /chess). Default on."""
+    """Analysis and comment after every move (v1.25.33, /chess). Default off
+    since v1.25.66 (it needs Stockfish)."""
     from ..db.models import get_config
-    v = await get_config(ANALYSIS_KEY, True)
+    v = await get_config(ANALYSIS_KEY, False)
     if isinstance(v, bool):
         return v
     return str(v).strip().strip('"').lower() not in ("false", "0", "no", "off", "")
@@ -1257,7 +1501,7 @@ def _illegal_reason(board, uci: str) -> str:
 
 class ChessAbility(Ability):
     name = "chess"
-    description = "Play chess against Syne (Stockfish or the chat model) and analyse games"
+    description = "Play chess against Syne (Stockfish, Maia or the chat model) and analyse games"
     version = "1.0"
     # anyone may play (r); no consent prompt (no x)
     permission = 0o444
@@ -1305,14 +1549,15 @@ class ChessAbility(Ability):
                         "mate": {"type": "boolean", "description": "For a move said in words: gives mate"},
                         "color": {"type": "string", "enum": ["white", "black", "random"],
                                   "description": "The user's colour for start/restart (default random)"},
-                        "opponent": {"type": "string", "enum": ["model", "stockfish"],
+                        "opponent": {"type": "string", "enum": ["model", "stockfish", "maia"],
                                      "description": "For start/restart, only when the user names "
-                                                    "the opponent for this game: the chat model or "
-                                                    "Stockfish. Omit to use the /chess default."},
+                                                    "the opponent for this game: the chat model, "
+                                                    "Stockfish or Maia. Omit to use the /chess default."},
                         "elo": {"type": "string",
-                                "description": "Stockfish only, for start/restart, only when the user "
-                                               "names one: the Elo to play (e.g. '1870', or 'max'); "
-                                               "the nearest level is used. Omit to use the default."},
+                                "description": "For start/restart, only when the user names one: the "
+                                               "Elo to play (e.g. '1870', or 'max'). Stockfish uses "
+                                               "the nearest level, Maia plays it as is (800-2400). "
+                                               "Omit to use the default."},
                         "level": {"type": "integer",
                                   "description": "Stockfish only, for start/restart, only when the user "
                                                  "names a level 1-20. Omit to use the default."},
@@ -1338,15 +1583,20 @@ class ChessAbility(Ability):
             return "- Status: **off** (the owner turns it on with /chess)\n" + off_rule
         return off_rule + (
             "- One board per chat; in a group every member plays the same side.\n"            "- Notation: " + NOTATION_NOTE + "\n"
+            "- Opponents: Stockfish (the engine, level 1-20, Elo 1350-3150 or max), Maia "
+            "(human-like: plays the moves Lichess players of a rating play, Elo 800-2400) "
+            "and the chat model (no rating).\n"
             "- Opponent per game: when the user names one ('play against the model', "
-            "'against Stockfish'), pass opponent with start or restart; an Elo or level "
-            "alone means Stockfish. Not named: the /chess default; restart keeps the "
-            "running game's opponent. /chess off still means no chess at all.\n"
-            "- Stockfish strength per game: when the user names an Elo ('play at Elo "
-            "1870') or a level, pass elo / level with start or restart; the tool picks the "
-            "nearest level (1-19 = Elo 1350-3150, 20 = max) and says which. Not named: the "
-            "default from /chess (restart keeps the last game's level). The chat model has "
-            "no level.\n"
+            "'against Stockfish', 'against Maia 1600'), pass opponent with start or restart. "
+            "Not named: the /chess default; restart keeps the running game's opponent and "
+            "strength. /chess off still means no chess at all.\n"
+            "- Strength per game: when the user names an Elo ('play at Elo 1870') or a "
+            "Stockfish level, pass elo / level with start or restart; the tool says what it "
+            "plays. An Elo without a named opponent follows the /chess default; when the "
+            "tool refuses (an engine is not installed, Maia above 2400, or the default is the "
+            "chat model, which has no Elo), no game was started: tell the user what the tool "
+            "says and pass on its suggestion (install an engine, name Stockfish, or change "
+            "the default in /chess). Do not start another game on your own.\n"
             "- Everything goes by conversation, in any language: 'let's play chess' -> "
             "start; 'I resign' -> resign; 'restart', 'start over' -> restart (ask the "
             "colour only if the user cares); 'draw?' -> draw; 'show the board' -> status.\n"
@@ -1368,7 +1618,7 @@ class ChessAbility(Ability):
             "counts the undos; the count is in the result at the end and in the PGN.\n"
             "- Undo can be off (/chess, default off): then the tool refuses it; tell the "
             "user in one line that the owner turns it on with /chess.\n"
-            "- Stockfish mode: the tool plays Syne's move itself. Model mode: after the "
+            "- Stockfish and Maia mode: the tool plays Syne's move itself. Model mode: after the "
             "user's move the tool lists the legal moves; pick one and call "
             "chess(action='reply', move=...) in the same turn.\n"
             "- Analysis can be off (/chess): then the chess result says so; say the moves "
@@ -1404,19 +1654,29 @@ class ChessAbility(Ability):
         _platform.set(_platform_of(conv))   # picture shape (v1.25.51)
         try:
             if action in ("start", "restart"):
-                named = game_opponent(params)
+                asked = (game_opponent(params) is not None
+                         or params.get("elo") not in (None, ""))
+                old = await load_game(session_id) if action == "restart" else None
+                if old is not None and not asked:
+                    # 'restart' plays the same opponent and strength unless new ones are named
+                    opponent = old.get("opponent") or opponent
+                    level = int(old.get("level") or level)
+                    if opponent == "maia" and not maia_path():
+                        return {"success": False,
+                                "error": f"Maia is not installed on the server any more; {MAIA_HINT}."}
+                else:
+                    opponent, err = pick_opponent(opponent, params, bool(stockfish_path()),
+                                                  bool(maia_path()))
+                    if err:
+                        return {"success": False, "error": err}
+                    if opponent == "maia":
+                        level = await get_maia_elo()
             if action == "start":
-                return await self._start(session_id, params, named or opponent, level)
+                return await self._start(session_id, params, opponent, level)
             if action == "restart":
-                old = await load_game(session_id)
                 if old is not None:
                     old["status"], old["result"], old["reason"] = "done", "*", "restarted"
                     await save_game(old)
-                if old is not None and not named:
-                    # 'restart' plays the same opponent and strength unless new ones are named
-                    opponent = old.get("opponent") or opponent
-                    if opponent == "stockfish":
-                        level = clamp_level(old.get("level"))
                 r = await self._start(session_id, params, opponent, level)
                 if r.get("success") and old is not None:
                     r["result"] = (f"The previous game ({len((old.get('moves') or '').split())} "
@@ -1461,6 +1721,8 @@ class ChessAbility(Ability):
         if opponent == "stockfish" and not stockfish_path():
             return {"success": False,
                     "error": f"Stockfish is not installed on the server. The owner installs it: {INSTALL_HINT}"}
+        if opponent == "maia" and not maia_path():
+            return {"success": False, "error": f"Maia is not installed on the server; {MAIA_HINT}."}
         color = str(params.get("color") or "random").lower()
         if color not in ("white", "black"):
             color = random.choice(("white", "black"))
@@ -1473,16 +1735,29 @@ class ChessAbility(Ability):
                 asked = f" (asked: Elo {params.get('elo')}; the nearest level is used)"
             elif params.get("level") not in (None, ""):
                 level = clamp_level(params.get("level"))
+        elif opponent == "maia":
+            # chess_games.level holds Maia's Elo (v1.25.66)
+            e = _elo_number(params.get("elo"))
+            if e is not None:
+                level = clamp_maia_elo(e)
+                if e < MAIA_MIN:
+                    asked = f" (asked: Elo {e}; Maia's lowest is {MAIA_MIN})"
+            else:
+                level = clamp_maia_elo(level)
         game = await new_game(session_id, color, opponent, level)
         board = board_of(game)
         note = f"New game. The user plays {color}."
         if opponent == "stockfish":
             note += f" Opponent: Stockfish level {level_label(level)}{asked}."
+        elif opponent == "maia":
+            note += (f" Opponent: Maia {maia_label(level)}{asked}, a human-like engine that "
+                     "plays like Lichess players of that rating.")
         else:
-            note += " Opponent: the chat model (no level or Elo; those are for Stockfish)."
+            note += " Opponent: the chat model (no level or Elo; those are for Stockfish and Maia)."
         if color == "black":
-            if opponent == "stockfish":
-                mv = await engine_move(board, game["level"])
+            if opponent in ("stockfish", "maia"):
+                mv = await (maia_move(board, game["level"]) if opponent == "maia"
+                            else engine_move(board, game["level"]))
                 board.push_uci(mv)
                 game["moves"] = mv
                 await save_game(game)
@@ -1575,8 +1850,11 @@ class ChessAbility(Ability):
             comment = " " + PLAIN_NOTE
         if done:
             return await self._finish(game, board, *done, played=f"The user played {uci}.{judged}")
-        if game["opponent"] == "stockfish":
-            reply = await (eng.play(board, game["level"]) if eng else engine_move(board, game["level"]))
+        if game["opponent"] in ("stockfish", "maia"):
+            if game["opponent"] == "maia":
+                reply = await maia_move(board, game["level"])
+            else:
+                reply = await (eng.play(board, game["level"]) if eng else engine_move(board, game["level"]))
             reply_uci, reply = reply, lan(board, reply)
             board.push_uci(reply_uci)
             game["moves"] = " ".join(m.uci() for m in board.move_stack)
@@ -1607,7 +1885,7 @@ class ChessAbility(Ability):
     async def _reply(self, game, params) -> dict:
         import chess
         if game["opponent"] != "model":
-            return {"success": False, "error": "reply is for model mode only; Stockfish plays by itself"}
+            return {"success": False, "error": "reply is for model mode only; Stockfish and Maia play by themselves"}
         board = board_of(game)
         human_white = game["human_color"] == "white"
         if (board.turn == chess.WHITE) == human_white:
@@ -1722,14 +2000,18 @@ class ChessAbility(Ability):
         try:
             lines = await engine_analyse(board, depth=12, lines=1)
         except RuntimeError as e:
+            if game["opponent"] == "maia":
+                return self._report(game, board, "Maia declines the draw (no Stockfish on the "
+                                                 "server to judge the position). The game goes on.")
             return {"success": False, "error": str(e)}
         score = lines[0][0] if lines else "?"
+        who = "Maia" if game["opponent"] == "maia" else "Stockfish"
         m = re.match(r"([+-]\d+\.\d+)", score)
         balanced = bool(m) and abs(float(m.group(1))) <= 0.5 and len(board.move_stack) >= 20
         if balanced:
             return await self._finish(game, board, "1/2-1/2", "draw agreed",
-                                      played=f"Stockfish accepts the draw (evaluation {score}).")
-        return self._report(game, board, f"Stockfish declines the draw (evaluation {score}, "
+                                      played=f"{who} accepts the draw (evaluation {score}).")
+        return self._report(game, board, f"{who} declines the draw (evaluation {score}, "
                                          "or too early). The game goes on.")
 
     async def _finish(self, game, board, result, reason, played: str = "") -> dict:

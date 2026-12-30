@@ -3539,25 +3539,34 @@ Or just send me a message!"""
         await self._chess_menu_main(update)
 
     async def _chess_menu_main(self, update_or_query, note: str = ""):
-        """One list, the /checker way: Off, Model, Stockfish; a level row when
-        Stockfish is picked. Picking Model or Stockfish turns the chess
-        ability on, Off turns it off."""
+        """One list, the /checker way: Off, Model, Stockfish, Maia; a level row
+        when Stockfish is picked, an Elo row when Maia is. Picking an opponent
+        turns the chess ability on, Off turns it off."""
         from ..abilities.chess import (get_settings, get_analysis, get_undo, stockfish_path,
-                                       INSTALL_HINT, level_label)
+                                       INSTALL_HINT, level_label, get_maia_elo, maia_path,
+                                       MAIA_BUTTONS, maia_install_state)
 
         opponent, level = await get_settings()
         analysis = await get_analysis()
         undo = await get_undo()
         sf = stockfish_path()
-        names = {"off": "Off", "model": "Model (the chat model)", "stockfish": f"Stockfish level {level_label(level)}"}
+        maia_elo = await get_maia_elo()
+        names = {"off": "Off", "model": "Model (the chat model)",
+                 "stockfish": f"Stockfish level {level_label(level)}",
+                 "maia": f"Maia Elo {maia_elo}"}
         buttons = [[InlineKeyboardButton(f"{'✅ ' if opponent == k else ''}{label}",
                                          callback_data=f"chess:opp:{k}")]
-                   for k, label in (("off", "Off"), ("model", "Model"), ("stockfish", "Stockfish"))]
+                   for k, label in (("off", "Off"), ("model", "Model"), ("stockfish", "Stockfish"),
+                                    ("maia", "Maia"))]
         if opponent == "stockfish":
             # '6 (Elo 1850)', three per row (Riyo, 28 Dec 2026)
             lv_btns = [InlineKeyboardButton(f"{'✅ ' if lv == level else ''}{level_label(lv)}",
                                             callback_data=f"chess:lvl:{lv}") for lv in range(1, 21)]
             buttons += [lv_btns[i:i + 3] for i in range(0, 20, 3)]
+        if opponent == "maia":
+            el_btns = [InlineKeyboardButton(f"{'✅ ' if e == maia_elo else ''}Elo {e}",
+                                            callback_data=f"chess:melo:{e}") for e in MAIA_BUTTONS]
+            buttons += [el_btns[i:i + 3] for i in range(0, len(el_btns), 3)]
         if opponent != "off":
             buttons.append([
                 InlineKeyboardButton(f"{'✅ ' if analysis else ''}Analysis ON", callback_data="chess:ana:on"),
@@ -3567,6 +3576,8 @@ Or just send me a message!"""
                 InlineKeyboardButton(f"{'✅ ' if undo else ''}Undo ON", callback_data="chess:undo:on"),
                 InlineKeyboardButton(f"{'✅ ' if not undo else ''}Undo OFF", callback_data="chess:undo:off"),
             ])
+        if maia_path() and not maia_install_state["running"]:
+            buttons.append([InlineKeyboardButton("🗑 Remove Maia", callback_data="chess:maia:rm")])
         text = (
             f"<b>Chess</b>: {names[opponent]}\n"
             f"<b>Analysis & comment</b>: {'ON' if analysis else 'OFF'}\n"
@@ -3576,8 +3587,13 @@ Or just send me a message!"""
             "<code>e1g1</code> to castle.\n\n"
             "Model: the chat model picks from the legal moves. Stockfish: the engine on "
             "the server, level 1 (Elo 1350) to 19 (Elo 3150), +100 per level; 20 = full "
-            "strength. Elo is Stockfish's own calibration against engines (CCRL), not a "
-            "Chess.com or Lichess rating.\n\n"
+            "strength. Maia: a human-like engine (Maia-3) that plays the moves Lichess "
+            "players of the chosen rating play, Elo 800 to 2400; installed from here, "
+            "about 1 GB, no sudo.\n\n"
+            "Stockfish Elo is calibrated against other chess engines (CCRL list), not human "
+            "players. Maia Elo is the Lichess rating of the human players whose games Maia "
+            "learned from. The two are not directly comparable, and neither equals a FIDE "
+            "rating.\n\n"
             "Analysis & comment: after every move the engine judges the user's move "
             "(needs Stockfish), the model comments and draws its ideas on the board. "
             "OFF: the moves only.\n\n"
@@ -3587,6 +3603,13 @@ Or just send me a message!"""
         if opponent == "stockfish" and not sf:
             text += (f"\n\n⚠️ Stockfish is not installed on the server. Install it there:\n"
                      f"<code>{INSTALL_HINT}</code>\nNo restart needed.")
+        if opponent == "maia" and not maia_path() and not maia_install_state["running"]:
+            text += "\n\n⚠️ Maia is not installed on the server any more: press Maia to install it."
+        if analysis and not sf:
+            text += ("\n\n⚠️ Analysis is ON but Stockfish is not installed, so there is no "
+                     f"engine judgement. Install it there:\n<code>{INSTALL_HINT}</code>")
+        if maia_install_state["running"]:
+            text += f"\n\n⏳ Maia is being installed (started {maia_install_state['started']})."
         if note:
             text = f"{note}\n\n{text}"
         markup = InlineKeyboardMarkup(buttons)
@@ -3602,7 +3625,26 @@ Or just send me a message!"""
         parts = data.split(":")
         note = ""
         sf_bad = ""
-        if len(parts) == 3 and parts[1] == "opp" and parts[2] == "stockfish":
+        if len(parts) == 3 and parts[1] == "maia":
+            await self._chess_maia_callback(query, parts[2])
+            return
+        if len(parts) == 3 and parts[1] == "opp" and parts[2] == "maia":
+            from ..abilities.chess import maia_path, maia_install_state
+            if maia_install_state["running"]:
+                sf_bad = (f"⏳ Maia is being installed (started {maia_install_state['started']}); "
+                          "you get a message when it is done.")
+            elif not maia_path():
+                await self._chess_maia_offer(query)
+                return
+        if len(parts) == 3 and parts[1] == "ana" and parts[2] == "on":
+            from ..abilities.chess import stockfish_path, INSTALL_HINT
+            if not stockfish_path():
+                sf_bad = ("⚠️ Analysis needs Stockfish, which is not installed on the server, "
+                          f"so it stays OFF. Install it there:\n<code>{INSTALL_HINT}</code>\n"
+                          "then press Analysis ON again. No restart needed.")
+        if sf_bad:
+            pass
+        elif len(parts) == 3 and parts[1] == "opp" and parts[2] == "stockfish":
             # v1.25.38: Stockfish is picked only when it runs on the server
             from ..abilities.chess import stockfish_check, INSTALL_HINT
             ok, why = await stockfish_check()
@@ -3644,7 +3686,104 @@ Or just send me a message!"""
             await set_config(LEVEL_KEY, lv)
             from ..abilities.chess import level_label
             note = f"Stockfish level <b>{level_label(lv)}</b>."
+        elif len(parts) == 3 and parts[1] == "melo":
+            from ..abilities.chess import MAIA_ELO_KEY, clamp_maia_elo
+            e = clamp_maia_elo(parts[2])
+            await set_config(MAIA_ELO_KEY, e)
+            note = f"Maia <b>Elo {e}</b>."
         await self._chess_menu_main(query, note=note)
+
+    # ── Maia install from /chess (v1.25.66, Riyo 30 Dec 2026) ──
+
+    async def _chess_maia_offer(self, query):
+        """Maia picked but not installed: say what the install does, ask first."""
+        text = ("⚠️ <b>Maia is not installed yet.</b>\n\n"
+                "Installing it takes a few minutes: it downloads about 1 GB (PyTorch for CPU "
+                "and the Maia-3 model) into its own folder (<code>~/.syne-maia</code>), as the "
+                "user that runs Syne; no sudo needed. Syne keeps working during the install, "
+                "and you get a message when it is done. Maia is then picked as the opponent.")
+        markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton("Install Maia now", callback_data="chess:maia:install"),
+            InlineKeyboardButton("Cancel", callback_data="chess:maia:cancel"),
+        ]])
+        await query.edit_message_text(text, parse_mode="HTML", reply_markup=markup)
+
+    async def _chess_maia_callback(self, query, what: str):
+        from ..abilities import chess as _chess
+        if what == "cancel":
+            await self._chess_menu_main(query)
+            return
+        if what == "rm":
+            markup = InlineKeyboardMarkup([[
+                InlineKeyboardButton("Remove Maia", callback_data="chess:maia:rmyes"),
+                InlineKeyboardButton("Cancel", callback_data="chess:maia:cancel"),
+            ]])
+            await query.edit_message_text(
+                "Remove Maia from the server? This deletes <code>~/.syne-maia</code> (about "
+                "1.1 GB). It can be installed again from /chess.",
+                parse_mode="HTML", reply_markup=markup)
+            return
+        if _chess.maia_install_state["running"]:
+            await self._chess_menu_main(query)
+            return
+        if what == "rmyes":
+            ok, msg = await _chess.run_maia_script("uninstall")
+            note = "Maia removed." if ok else f"⚠️ Removing Maia failed: {msg}"
+            opp, _ = await _chess.get_settings()
+            if ok and opp == "maia":
+                await set_config(_chess.OPPONENT_KEY, "off")
+                reg = self.agent.abilities if self.agent else None
+                if reg and reg.get("chess"):
+                    await reg.disable("chess")
+                note += " The opponent was Maia, so chess is now Off."
+            await self._chess_menu_main(query, note=note)
+            return
+        if what == "install":
+            chat_id = query.message.chat_id
+            from datetime import datetime
+            _chess.maia_install_state.update(running=True, started=datetime.now().strftime("%H:%M"))
+            await self._chess_menu_main(query)
+            t = asyncio.create_task(self._run_maia_install(chat_id))
+            self._maia_install_task = t   # keep a reference while it runs
+
+    async def _run_maia_install(self, chat_id: int) -> None:
+        """The install in the background; one message shows the progress and
+        the result. On success Maia becomes the opponent."""
+        from ..abilities import chess as _chess
+        msg = None
+        try:
+            msg = await self.app.bot.send_message(chat_id=chat_id, text="⏳ Installing Maia...")
+
+            async def progress(n: int, total: int, what: str) -> None:
+                try:
+                    await msg.edit_text(f"⏳ Installing Maia: step {n}/{total}, {what}...")
+                except Exception:
+                    pass
+
+            ok, info = await _chess.run_maia_script("install", progress)
+            if ok:
+                await set_config(_chess.OPPONENT_KEY, "maia")
+                reg = self.agent.abilities if self.agent else None
+                if reg and reg.get("chess"):
+                    await reg.enable("chess")
+                elo = await _chess.get_maia_elo()
+                text = (f"✅ Maia is installed and is now the chess opponent (Elo {elo}). "
+                        "Change the Elo in /chess.")
+            else:
+                text = (f"❌ Maia was not installed: {info}\n\nThe full log is in "
+                        "~/.log-syne/maia-install.log. Press Maia in /chess to try again.")
+        except Exception as e:
+            logger.error(f"Maia install failed: {e}", exc_info=True)
+            text = f"❌ Maia was not installed: {type(e).__name__}: {e}"
+        finally:
+            _chess.maia_install_state.update(running=False, started=None)
+        try:
+            if msg is not None:
+                await msg.edit_text(text)
+            else:
+                await self.app.bot.send_message(chat_id=chat_id, text=text)
+        except Exception:
+            await self.app.bot.send_message(chat_id=chat_id, text=text)
 
     # ── KG extraction (KG-RAG stage 2): on/off + model picked from /models ──
 

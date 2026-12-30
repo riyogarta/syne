@@ -2122,6 +2122,16 @@ async def _m90_judge_context(conn) -> None:
 ON CONFLICT (key) DO NOTHING;""")
 
 
+async def _m91_chess_maia(conn) -> None:
+    """v1.25.66 (Riyo, 30 Dec 2026). Idempotent. chess.maia_elo (1500): the
+    default Elo of Maia, the human-like opponent installed from /chess.
+    chess.opponent may now be "maia". chess.analysis stays as it is here;
+    new installs start with it off."""
+    await conn.execute("""INSERT INTO config (key, value, description) VALUES
+    ('chess.maia_elo', '1500', 'Chess: default Elo of Maia (800-2400), the human-like opponent: Maia-3 plays the moves Lichess players of that rating play. Maia is installed from /chess into ~/.syne-maia (no sudo). Set via /chess.')
+ON CONFLICT (key) DO NOTHING;""")
+
+
 MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (1, _m1_messages_status, "transactional"),
     (2, _m2_drop_legacy_compaction_config, "transactional"),
@@ -2213,6 +2223,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (88, _m88_chess_engine, "transactional"),
     (89, _m89_chess_evals, "transactional"),
     (90, _m90_judge_context, "transactional"),
+    (91, _m91_chess_maia, "transactional"),
 ]
 
 

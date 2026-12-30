@@ -361,7 +361,7 @@ def test_analysis_switch_wired():
     tg = (root / "communication/telegram.py").read_text()
     assert 'callback_data="chess:ana:on"' in tg and "ANALYSIS_KEY" in tg
     assert "_m85_chess_analysis" in (root / "db/migrations.py").read_text()
-    assert "'chess.analysis', 'true'" in (root / "db/schema.sql").read_text()
+    assert "'chess.analysis', 'false'" in (root / "db/schema.sql").read_text()   # off since v1.25.66
 
 
 def test_piece_pictures_used(tmp_path, monkeypatch):
@@ -624,11 +624,10 @@ def test_opponent_per_game(db, monkeypatch):
     run(db, {"action": "start", "color": "white"}, text="main lagi")
     assert db.games[7]["opponent"] == "stockfish"        # new game: the default
     run(db, {"action": "resign"})
-    # default model, an Elo alone means Stockfish
+    # default model, an Elo alone: no game, change the default (v1.25.66)
     db.state["opp"] = "model"
     r = run(db, {"action": "start", "color": "white", "elo": "1800"}, text="elo 1800")
-    assert db.games[7]["opponent"] == "stockfish" and db.games[7]["level"] == 5
-    run(db, {"action": "resign"})
+    assert not r["success"] and "default" in r["error"] and db.games[7]["status"] == "done"
     monkeypatch.setattr(C, "stockfish_path", lambda: "")
     r = run(db, {"action": "start", "opponent": "stockfish"}, text="lawan stockfish")
     assert not r["success"] and C.INSTALL_HINT in r["error"]
