@@ -69,7 +69,14 @@ def test_bare_king():
 def test_draw_offer_reason():
     b = chess.Board(RvB)
     assert "material" in C.draw_offer_reason({"human_color": "black"}, b, 40)
-    assert "material" in C.draw_offer_reason({"human_color": "black"}, b, None)
+    # without analysis only a certain draw: rook v bishop is not one, two knights are
+    assert C.draw_offer_reason({"human_color": "black"}, b, None) == ""
+    assert C.accept_reason(b, None) == ""
+    nn = chess.Board("8/8/4k3/8/8/8/8/1NN1K3 w - - 0 1")
+    assert "two knights" in C.draw_offer_reason({"human_color": "black"}, nn, None)
+    assert "two knights" in C.accept_reason(nn, None)
+    qbn = chess.Board("8/8/2bnk3/8/8/8/8/Q3K3 w - - 0 1")   # queen v bishop and knight
+    assert C.accept_reason(qbn, None) == "" and C.draw_offer_reason({"human_color": "black"}, qbn, None) == ""
     assert C.draw_offer_reason({"human_color": "black"}, b, 400) == ""         # engine disagrees
     assert C.draw_offer_reason({"human_color": "black", "draw_offer": 0}, b, 40) == ""
     assert C.draw_offer_reason({"human_color": "black"}, chess.Board(), None) == ""

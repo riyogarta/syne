@@ -1505,20 +1505,37 @@ ACCEPT_LEVEL_CP = 50     # ... or when the game is level after move 10
 PIECE_VALUE = {1: 1, 2: 3, 3: 3, 4: 5, 5: 9}   # chess.PAWN .. chess.QUEEN
 
 
+def _sides(board) -> dict:
+    import chess
+    return {c: sorted(p.piece_type for p in board.piece_map().values()
+                      if p.color == c and p.piece_type != chess.KING)
+            for c in (chess.WHITE, chess.BLACK)}
+
+
+def knights_v_bare_king(board) -> bool:
+    """Two knights against a bare king: no forced mate. With the endings
+    outcome() already ends (insufficient material), the only certain draw
+    without an engine, so the only one the path without analysis uses."""
+    import chess
+    side = _sides(board)
+    for strong, weak in ((chess.WHITE, chess.BLACK), (chess.BLACK, chess.WHITE)):
+        if side[strong] == [chess.KNIGHT, chess.KNIGHT] and not side[weak]:
+            return True
+    return False
+
+
 def drawn_material(board) -> bool:
     """Pawnless material the stronger side cannot normally force a win with:
     an edge smaller than a rook (rook against a minor piece, rook and minor
     piece against a rook, equal pieces) or two knights against a bare king.
-    Not a proof: the caller also asks Stockfish."""
+    Usually, not always (queen against bishop and knight is mostly won):
+    used only with analysis, where Stockfish must agree."""
     import chess
     if board.pieces(chess.PAWN, chess.WHITE) or board.pieces(chess.PAWN, chess.BLACK):
         return False
-    side = {c: sorted(p.piece_type for p in board.piece_map().values()
-                      if p.color == c and p.piece_type != chess.KING)
-            for c in (chess.WHITE, chess.BLACK)}
-    for strong, weak in ((chess.WHITE, chess.BLACK), (chess.BLACK, chess.WHITE)):
-        if side[strong] == [chess.KNIGHT, chess.KNIGHT] and not side[weak]:
-            return True
+    if knights_v_bare_king(board):
+        return True
+    side = _sides(board)
     value = {c: sum(PIECE_VALUE[t] for t in side[c]) for c in side}
     return abs(value[chess.WHITE] - value[chess.BLACK]) < 4
 
@@ -1573,13 +1590,13 @@ def resign_reason(game: dict, board, syne_cp: Optional[int]) -> str:
 
 def draw_offer_reason(game: dict, board, syne_cp: Optional[int]) -> str:
     """Why Syne offers a draw now, or '' for no offer. syne_cp None: no
-    evaluation, the material decides."""
+    evaluation, only a certain draw (two knights against a bare king)."""
     ply = len(board.move_stack)
     last = game.get("draw_offer")
     if last is not None and ply - last < DRAW_GAP:
         return ""
     if syne_cp is None:
-        return "the material left does not win" if drawn_material(board) else ""
+        return "two knights cannot force mate" if knights_v_bare_king(board) else ""
     if abs(syne_cp) >= 90000:
         return ""
     if drawn_material(board) and abs(syne_cp) <= DRAW_MATERIAL_CP:
@@ -1594,9 +1611,9 @@ def draw_offer_reason(game: dict, board, syne_cp: Optional[int]) -> str:
 
 def accept_reason(board, syne_cp: Optional[int]) -> str:
     """Why Syne takes the user's draw offer, or '' to decline. syne_cp None:
-    no evaluation, only a drawn ending by the material is taken."""
+    no evaluation, only a certain draw (two knights against a bare king)."""
     if syne_cp is None:
-        return "the material left does not win" if drawn_material(board) else ""
+        return "two knights cannot force mate" if knights_v_bare_king(board) else ""
     if syne_cp <= -ACCEPT_WORSE_CP:
         return "Syne stands worse"
     if drawn_material(board) and abs(syne_cp) <= DRAW_MATERIAL_CP:
@@ -1819,8 +1836,8 @@ class ChessAbility(Ability):
             "user in one line that the owner turns it on with /chess.\n"
             "- Resigning and draws, every opponent (part of the analysis): the tool resigns a "
             "lost game for you, offers a draw with your move in a level or drawn ending, and "
-            "answers the user's draw offer; with analysis off only the material left of an "
-            "ending counts. Tell the user what the tool says, naming the opponent it names "
+            "answers the user's draw offer; with analysis off only a certain ending counts (a "
+            "bare king against a queen or rook, two knights against a bare king). Tell the user what the tool says, naming the opponent it names "
             "(Stockfish, Maia, or the chat model by its name); never resign, offer or accept "
             "a draw yourself. After your offer: the user accepts (any language) -> "
             "chess(action='accept_draw'); a move declines it.\n"
@@ -2269,8 +2286,8 @@ class ChessAbility(Ability):
             return await self._finish(game, board, "1/2-1/2", "draw agreed",
                                       played=f"Syne ({who}) accepts the draw ({why}{ev}).")
         if syne_cp is None:
-            rule = ("without analysis only an ending the material left cannot win is drawn by "
-                    "agreement")
+            rule = ("without analysis only a certain draw, two knights against a bare king, is "
+                    "agreed")
         else:
             rule = (f"it accepts when it stands {ACCEPT_WORSE_CP / 100:g} pawn or more worse, in "
                     "a drawn ending, or in a level game after move 10")
