@@ -400,7 +400,7 @@ def _sniff_image_mime(data: bytes) -> str:
 # them: forced tool use is refused there while thinking is on. A forced call
 # that fails is made again without forcing; a 400 turns forcing off for that
 # provider and model until restart.
-FACT_RULE = "VERIFY_FACT_BEFORE_WRITE"
+FACT_RULE = "VERIFY_FACT_BEFORE_WRITE"   # = rule_checker.FACT_RULE (scope told to the checker)
 FACT_SEARCH_TOOLS = ("web_search", "fetch_url", "memory_search")
 _FORCED_TOOL_REJECTED: set = set()
 
@@ -464,7 +464,8 @@ def _fact_nudge(reason: str, names) -> str:
     tools = ", ".join(sorted(names))
     return (f"Your rewrite did not call {tools}. {FACT_RULE} is enforced by "
             f"the system: call one of them for the unchecked claims before "
-            f"writing. A rewrite without such a call is rejected again.\n"
+            f"writing. A rewrite without such a call is rejected again. A "
+            f"claim the search does not confirm is left out of the rewrite.\n"
             f"Unchecked: {reason}")
 
 
@@ -3773,7 +3774,9 @@ class Conversation:
                             "\nBefore rewriting, call "
                             + ", ".join(sorted(search_names))
                             + " for the claims named in the reason. The "
-                            "system rejects a rewrite that makes no such call."
+                            "system rejects a rewrite that makes no such call. "
+                            "Leave out a claim the search does not confirm "
+                            "instead of writing it again."
                         )
                     failed = ("rule_check", _rc_nudge, ", ".join(verdict.violated))
                     fail_keys = {f"rule:{r}" for r in verdict.violated}

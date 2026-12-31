@@ -34,6 +34,17 @@ local zone, and a bare clock (date '+%H:%M:%S') gets today's local date.
 v1.25.65: a clock with hour and minute only (13:57, e.g. read from a chat
 screenshot) is listed as "13:57 (time only, no date printed)".
 
+Errors and cited links (v1.25.68, Riyo 31 Dec 2026): the checker saw only
+"[error]" and three hostnames per search, so a reply that quoted a refusal of
+the chess ability, or cited the fourth link of a search, was failed as
+unverified and failed again after every rewrite. Now:
+
+- a failed call of a tool whose output is Syne's own (not ERROR_TEXT_EXTERNAL:
+  web pages, files, shell output) carries its error text, one short line;
+- a link the draft cites that a web_search of this turn returned, or that a
+  fetch_url opened, is listed as "cited:". Only links the draft also writes
+  travel, so the list stays short and no other result text goes along.
+
 Dates (v1.25.09): a call that ran also carries the calendar dates printed in
 its output in any common form (2026-12-04, 04 Dec 2026, 4 Desember 2026,
 Dec 4, 2026). The checker sees those the draft also writes, without the
@@ -50,7 +61,16 @@ from typing import Optional
 from urllib.parse import urlparse
 
 MAX_CALLS = 30
-MAX_CHARS = 1500
+MAX_CHARS = 2500
+MAX_ERROR_CHARS = 240
+MAX_CITED = 10
+# Tools whose output (and so their error text) may be written by others:
+# web pages, uploaded files, command output. Their error text never travels.
+ERROR_TEXT_EXTERNAL = frozenset({
+    "web_search", "fetch_url", "website_screenshot", "image_analysis",
+    "file_read", "pdf", "office", "shell", "exec", "read_source",
+})
+_URL = re.compile(r"https?://[^\s<>\"'`\])]+")
 MAX_SOURCES = 3
 MAX_HIT_TIMES = 5
 RETRIEVAL = ("memory_search", "history_search", "web_search", "fetch_url")
@@ -253,6 +273,20 @@ def _draft_hmss(draft) -> frozenset:
                      for h, m, sec in _DRAFT_HMS.findall(str(draft or "")))
 
 
+def _url_key(url) -> str:
+    """A link without scheme, www., fragment and trailing slash or dot, so
+    the same page matches however it is written."""
+    u = str(url or "").strip().rstrip(".,;:!?")
+    u = re.sub(r"^https?://", "", u, flags=re.I)
+    u = re.sub(r"^www\.", "", u, flags=re.I)
+    u = u.split("#", 1)[0].rstrip("/")
+    return u.lower()
+
+
+def _draft_urls(draft) -> frozenset:
+    return frozenset(k for k in (_url_key(u) for u in _URL.findall(str(draft or ""))) if k)
+
+
 def _args_text(name: str, args: dict) -> str:
     args = args if isinstance(args, dict) else {}
     if name == "memory_search":
@@ -285,6 +319,7 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
     head = text.lstrip()
     count: Optional[int] = None
     sources: list = []
+    urls: list = []
 
     if name == "memory_search":
         hits = [m for m in (_MEM_HIT.match(l) for l in text.splitlines()) if m]
@@ -300,6 +335,8 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
             hosts = []
             for l in lines:
                 m = _WEB_URL.match(l)
+                if m:
+                    urls.append(m.group(1))
                 if m and (h := _host(m.group(1))) and h not in hosts:
                     hosts.append(h)
             sources = hosts[:MAX_SOURCES]
@@ -313,6 +350,8 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
     elif name == "fetch_url":
         h = _host((args or {}).get("url"))
         sources = [h] if h else []
+        if (args or {}).get("url"):
+            urls = [str(args["url"])]
 
     if queued or _CONSENT_MARK in text or head.startswith(_PENDING_BLOCK):
         status = "held"
@@ -326,8 +365,11 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
         status = "empty"
     else:
         status = "ok"
+    error = ""
+    if status == "error" and name not in ERROR_TEXT_EXTERNAL:
+        error = _clean(text, MAX_ERROR_CHARS)
     if status in ("held", "skipped", "error"):
-        count, sources = None, []
+        count, sources, urls = None, [], []
     # history_search dates travel as hit times (sources); any other call
     # carries the timestamps printed in its own output, only when it ran.
     times = (_tool_times(text)
@@ -337,7 +379,7 @@ def entry(name: str, args: Optional[dict], content, ok: bool = True,
 
     return {"name": _clean(name, 40), "status": status, "count": count,
             "args": _args_text(name, args or {}), "sources": sources,
-            "times": times, "dates": dates}
+            "times": times, "dates": dates, "urls": urls, "error": error}
 
 
 def record(conv, name: str, args, result, queued: bool = False) -> None:
@@ -350,15 +392,26 @@ def record(conv, name: str, args, result, queued: bool = False) -> None:
 
 
 def _line(no: int, e: dict, hms=frozenset(), hmss=frozenset(),
-          draft_dates=frozenset()) -> str:
+          draft_dates=frozenset(), draft_urls=frozenset()) -> str:
     st = e["status"]
     if e.get("count") is not None:
         st += f", {e['count']} results"
     out = f"{no}. {e['name']} [{st}]"
     if e.get("args"):
         out += f" {e['args']}"
+    if e.get("error"):
+        out += f' error: "{e["error"]}"'
     if e.get("sources"):
         out += " sources: " + " | ".join(e["sources"])
+    if draft_urls and e.get("urls"):
+        cited, seen = [], set()
+        for u in e["urls"]:
+            k = _url_key(u)
+            if k in draft_urls and k not in seen:
+                seen.add(k)
+                cited.append(_clean(re.sub(r"^https?://", "", str(u).strip(), flags=re.I), 120))
+        if cited:
+            out += " cited: " + " | ".join(cited[:MAX_CITED])
     if hms and e.get("times"):
         # v1.25.05 (Riyo, 22 Dec 2026): a time the draft quotes to the second
         # comes first and is never cut by the cap of same-minute times. Before,
@@ -396,7 +449,8 @@ def render(trace, draft: str = "") -> tuple[str, dict]:
     hms = _draft_hms(draft)
     hmss = _draft_hmss(draft)
     ddays = frozenset(_dates(draft))
-    lines = {i: _line(i + 1, e, hms, hmss, ddays) for i, e in enumerate(trace)}
+    durls = _draft_urls(draft)
+    lines = {i: _line(i + 1, e, hms, hmss, ddays, durls) for i, e in enumerate(trace)}
     order = ([i for i, e in enumerate(trace) if e["name"] in RETRIEVAL]
              + [i for i, e in enumerate(trace) if e["name"] not in RETRIEVAL])
     chosen, used = set(), 0
@@ -526,6 +580,7 @@ def earlier_entries(tool_rows, call_args=None) -> list:
         # Decision #63346 (Riyo, 23 Dec 2026): only name, URL/query, status
         # and when it ran. Nothing read from the result text goes along.
         e["sources"] = [] if name != "fetch_url" else e["sources"]
+        e["urls"] = [] if name != "fetch_url" else e["urls"]   # fetch_url: its own URL argument
         e["times"], e["dates"] = [], []
         at = r.get("created_at")
         if isinstance(at, datetime):

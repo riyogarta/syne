@@ -470,6 +470,20 @@ PIECE_WORDS = {
     5: ("menteri", "mentri", "ratu", "queen", "permaisuri", "dame"),
     6: ("raja", "king"),
 }
+# A piece word may carry an ending (v1.25.68, Riyo 31 Dec 2026): "makan
+# mentrinya" (take the queen) was refused five times because "mentrinya" is
+# not "mentri". Plural and possessive endings: queens, kudanya, menterimu.
+PIECE_SUFFIXES = ("", "s", "es", "nya", "mu", "ku")
+
+
+def piece_words_in(text: str) -> set:
+    """Piece types named in text, a piece word with or without an ending."""
+    found = set()
+    for w in re.findall(r"[a-z]+", (text or "").lower()):
+        for t, words in PIECE_WORDS.items():
+            if any(w == p + s for p in words for s in PIECE_SUFFIXES):
+                found.add(t)
+    return found
 
 
 def castle_move(board, text: str) -> Optional[str]:
@@ -626,13 +640,10 @@ def user_asked_for(board, uci: str, text: str) -> bool:
         b.push(mv)
         if b.is_check():
             return True
-    words = set(re.findall(r"[a-z]+", t))
+    named = piece_words_in(t)
     piece = board.piece_at(mv.from_square)
     taken = board.piece_at(mv.to_square)
-    for p in (piece, taken):
-        if p is not None and words & set(PIECE_WORDS.get(p.piece_type, ())):
-            return True
-    return False
+    return any(p is not None and p.piece_type in named for p in (piece, taken))
 
 
 async def get_analysis() -> bool:

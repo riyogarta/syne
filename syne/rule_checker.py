@@ -238,7 +238,22 @@ TRACE_EVIDENCE_NOTE = (
     "call lists calendar dates printed in that call's own output (in any "
     "format, shown as YYYY-MM-DD) that the draft also writes: a date in "
     "the draft that matches one of them was read from that tool this turn "
-    "and is verified, even without a time.\n"
+    "and is verified, even without a time. "
+    # v1.25.68 (Riyo, 31 Dec 2026): what the record carries and what it does not.
+    "The error: field is the error text the call returned (only for tools "
+    "whose output is the system's own): a draft that quotes or reports it "
+    "matches the record. The cited: field lists links the draft writes that "
+    "this web_search returned or this fetch_url opened: such a link came "
+    "from a call; a link the draft cites that no call lists under cited: "
+    "(here or in the earlier turns below) did not. This record is a "
+    "summary: it never carries what a call returned (page text, a board "
+    "position, a score, a list). A fact the draft reports from the output "
+    "of a call that ran ok this turn, and that such a call could return, is "
+    "not unverified because its output is not shown here; fail it only when "
+    "no call that could have returned it ran. Likewise you cannot see "
+    "whether a page says what the draft says: judge whether a search or "
+    "fetch on the claim ran and whether a cited link came from one, never "
+    "whether its content matches.\n"
 )
 
 # v1.25.10 (Riyo, 23 Dec 2026): a source opened in an earlier turn of the same
@@ -368,6 +383,25 @@ def guide_block(guides: str) -> str:
             + "\n>>>\n" + GUIDE_NOTE)
 
 
+# v1.25.68 (Riyo, 31 Dec 2026): the system enforces VERIFY_FACT_BEFORE_WRITE
+# by code: a rewrite after it must call a search tool (conversation.FACT_RULE).
+# A search is useless for a fact read from a tool's output, the chat or memory
+# (a chess position failed five times that way), so when the rule is among
+# the hard rules the checker is told what it covers.
+FACT_RULE = "VERIFY_FACT_BEFORE_WRITE"
+FACT_RULE_SCOPE = (
+    f"How [{FACT_RULE}] is applied: it covers facts about the outside world "
+    "that a web search or a stored reference can confirm (history, science, "
+    "health, products, people, places, events, prices, quotes, word "
+    "origins). A fact taken from this chat, from the assistant's memory, "
+    "from the output of a tool called this turn, or from the state of an "
+    "ability (a game position, a setting, a file Syne holds) is outside it; "
+    "judge such a fact under the other rules only. Flag it only for a fact "
+    "about the outside world that no search or fetch on it backs, because "
+    "flagging it makes the assistant search before rewriting."
+)
+
+
 def _build_prompt_parts(
     draft: str, user_message: str, hard_rules: list[dict],
     tools_ran: bool = True, time_context: str = "",
@@ -400,6 +434,8 @@ def _build_prompt_parts(
         desc = r.get("description", "")
         rules_lines.append(f"- [{code}] {name}: {desc}")
     rules_block = "\n".join(rules_lines)
+    if any(r.get("code") == FACT_RULE for r in hard_rules):
+        rules_block += "\n\n" + FACT_RULE_SCOPE
 
     # Tools offered to the assistant this turn (Riyo, 22 Dec 2026). Without
     # this list the checker cannot tell a real capability from an invented
