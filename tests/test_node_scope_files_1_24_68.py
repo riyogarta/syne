@@ -100,6 +100,7 @@ def test_send_file_too_large(tmp_path, monkeypatch):
 def _client(cwd):
     c = NodeClient.__new__(NodeClient)
     c._cwd = str(cwd)
+    c.timed_out = False   # set in __init__ (v1.25.61), which __new__ skips
     got = []
     c._on_file = lambda p, n, e: got.append((p, n, e))
     return c, got
