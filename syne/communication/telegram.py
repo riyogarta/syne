@@ -1635,29 +1635,36 @@ class TelegramChannel(WebSearchMenuMixin):
         self, text: str, bot_username: str, trigger_name: str
     ) -> Tuple[bool, str]:
         """Check if bot is mentioned and strip the mention from text.
-        
+
+        The trigger name counts as a mention anywhere in the text, but it is
+        stripped only as a leading address ("Molt, pull ya"), as on WhatsApp.
+        v1.25.72 (Riyo, 31 Dec 2026): every occurrence was stripped, so
+        "Eh maksudnya ke Molt pull ya" reached the model as "Eh maksudnya ke
+        pull ya". A word boundary after the name keeps "molten" from
+        counting as a mention.
+
         Returns:
             Tuple of (is_mentioned, processed_text)
         """
         original_text = text
         is_mentioned = False
-        
+
         # Check @username (case-insensitive)
         username_pattern = re.compile(rf"@{re.escape(bot_username)}\b", re.IGNORECASE)
         if username_pattern.search(text):
             is_mentioned = True
             text = username_pattern.sub("", text).strip()
-        
-        # Check trigger name (case-insensitive, word boundary)
+
+        # Check trigger name (case-insensitive, whole word, anywhere);
+        # strip it only as a leading address, with optional comma/colon after
         if trigger_name:
-            # Match trigger name at word boundaries, with optional comma/colon after
-            trigger_pattern = re.compile(
-                rf"\b{re.escape(trigger_name)}[,:]?\s*", re.IGNORECASE
-            )
-            if trigger_pattern.search(text):
+            name = re.escape(trigger_name)
+            if re.search(rf"\b{name}\b", text, re.IGNORECASE):
                 is_mentioned = True
-                text = trigger_pattern.sub("", text).strip()
-        
+                text = re.sub(
+                    rf"^\s*{name}\b[,:]?\s*", "", text, flags=re.IGNORECASE
+                ).strip()
+
         return is_mentioned, text if text else original_text
 
     async def _handle_photo(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
