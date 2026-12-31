@@ -1712,8 +1712,8 @@ CREATE TABLE IF NOT EXISTS chess_games (
     session_id INTEGER NOT NULL,           -- one board per chat
     status VARCHAR(10) NOT NULL DEFAULT 'active',  -- active, done
     human_color VARCHAR(5) NOT NULL,       -- white, black
-    opponent VARCHAR(10) NOT NULL,         -- stockfish, model
-    level INTEGER NOT NULL DEFAULT 5,      -- stockfish 1-20
+    opponent VARCHAR(10) NOT NULL,         -- stockfish, maia, model
+    level INTEGER NOT NULL DEFAULT 5,      -- stockfish 1-20; maia: its Elo
     moves TEXT NOT NULL DEFAULT '',        -- UCI moves, space separated
     players JSONB NOT NULL DEFAULT '[]',   -- who made each human move
     result VARCHAR(10),                    -- 1-0, 0-1, 1/2-1/2

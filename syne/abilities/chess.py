@@ -33,6 +33,7 @@ import random
 import re
 import shutil
 import time
+from datetime import datetime
 from typing import Optional
 
 from .base import Ability
@@ -1475,11 +1476,19 @@ def pgn_of(game: dict, board=None) -> str:
     board = board or board_of(game)
     g = chess.pgn.Game.from_board(board)
     human = "Players" if _players(game) else "Player"
-    syne = (f"Syne (Stockfish level {level_label(game['level'])})"
-            if game["opponent"] == "stockfish" else "Syne")
+    # v1.25.70 (Riyo, 31 Dec 2026): Maia and its Elo, and the date the game began
+    if game["opponent"] == "stockfish":
+        syne = f"Syne (Stockfish level {level_label(game['level'])})"
+    elif game["opponent"] == "maia":
+        syne = f"Syne (Maia {maia_label(game['level'])})"
+    else:
+        syne = "Syne"
     g.headers["White"] = human if game["human_color"] == "white" else syne
     g.headers["Black"] = syne if game["human_color"] == "white" else human
     g.headers["Event"] = "Syne chess"
+    began = game.get("created_at")
+    if isinstance(began, datetime):
+        g.headers["Date"] = began.astimezone().strftime("%Y.%m.%d")
     if game.get("result"):
         g.headers["Result"] = game["result"]
     if game.get("undos"):
@@ -1545,15 +1554,17 @@ class ChessAbility(Ability):
                     "for the user; action=undo takes back the user's last move (and Syne's reply), "
                     "only when the user asks; action=annotate draws the ideas of your comment (arrows, ringed "
                     "squares) on this turn's board picture; action=draw is the user's draw offer; action=accept_draw accepts "
-                    "it (model mode); action=analyse evaluates a PGN, FEN or move list. Every reply "
-                    "sends a picture of the board."
+                    "it (model mode); action=analyse evaluates a PGN, FEN or move list; "
+                    "action=export gives the PGN and FEN of the running game, as text. Every "
+                    "other reply sends a picture of the board."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {"type": "string",
                                    "enum": ["start", "restart", "move", "reply", "annotate", "status",
-                                            "resign", "draw", "accept_draw", "analyse", "undo"]},
+                                            "resign", "draw", "accept_draw", "analyse", "undo",
+                                            "export"]},
                         "arrows": {"type": "array", "items": {"type": "string"},
                                    "description": "For annotate: arrows from-to, e.g. ['c4f7', 'c5f2']"},
                         "squares": {"type": "array", "items": {"type": "string"},
@@ -1621,6 +1632,10 @@ class ChessAbility(Ability):
             "- Everything goes by conversation, in any language: 'let's play chess' -> "
             "start; 'I resign' -> resign; 'restart', 'start over' -> restart (ask the "
             "colour only if the user cares); 'draw?' -> draw; 'show the board' -> status.\n"
+            "- 'give me the PGN', 'the FEN' (any language) -> chess(action='export'): send "
+            "what was asked (PGN, FEN, or both) exactly as the tool gives it, in a code block, "
+            "so it can be pasted into another chess program. Never write a PGN or FEN "
+            "yourself.\n"
             "- When a game runs and the user's message asks for a move, call "
             "chess(action='move', move=...). The user may write coordinates (e2e4), SAN "
             "(Nf3, exd5), castling (short / long, kingside / queenside, O-O; a plain "
@@ -1718,6 +1733,8 @@ class ChessAbility(Ability):
                 return self._annotate(game, params)
             if action == "status":
                 return self._report(game, board_of(game), "Current position.")
+            if action == "export":
+                return self._export(game)
             if action == "resign":
                 return await self._finish(game, board_of(game),
                                           "0-1" if game["human_color"] == "white" else "1-0",
@@ -2099,6 +2116,14 @@ class ChessAbility(Ability):
         return ("Your move (you are the opponent): pick one of these legal moves and call "
                 f"chess(action='reply', move=...) now: {legal}")
 
+    def _export(self, game) -> dict:
+        """PGN and FEN of the running game, as text, no picture (v1.25.70)."""
+        board = board_of(game)
+        return {"success": True,
+                "result": (f"PGN of the running game (result * = not finished):\n"
+                           f"{pgn_of(game, board)}\n\nFEN of the current position:\n"
+                           f"{board.fen()}")}
+
     def _report(self, game, board, note: str, final: bool = False) -> dict:
         text = note
         if not final:
@@ -2121,9 +2146,8 @@ class ChessAbility(Ability):
             if "Engine on the user's move" in text or "better was" in text:
                 text += ("\nThe picture shows the analysis: a badge on the user's move "
                          "(! best, \u2713 good, ?! inaccuracy, ? mistake, ?? blunder), a green "
-                         "arrow for the better move when there was one, the evaluation bar "
-                         "on the left; under the board the pieces each side took, the change "
-                         "since the user's previous turn and the evaluation graph (up = better "
-                         "for the user).")
+                         "arrow for the better move when there was one; beside the board the "
+                         "pieces each side took, the evaluation graph (up = better for the "
+                         "user) and under it the change since the user's previous turn.")
                 out["result"] = text
         return out
