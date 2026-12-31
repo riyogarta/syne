@@ -1721,6 +1721,7 @@ CREATE TABLE IF NOT EXISTS chess_games (
     undos INTEGER NOT NULL DEFAULT 0,      -- moves taken back (v1.25.35)
     evals JSONB NOT NULL DEFAULT '[]',     -- [[ply, cp from White]] at the user's turns (v1.25.43)
     draw_offer INTEGER,                    -- ply of Syne's last draw offer (v1.25.71)
+    advice BOOLEAN,                        -- advice in this game; NULL = /chess default (v1.25.75)
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -1756,6 +1757,7 @@ INSERT INTO config (key, value, description) VALUES
 ON CONFLICT (key) DO NOTHING;
 ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS evals JSONB NOT NULL DEFAULT '[]';
 ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS draw_offer INTEGER;
+ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS advice BOOLEAN;
 
 -- Earlier conversation for the judges (v1.25.49)
 INSERT INTO config (key, value, description) VALUES

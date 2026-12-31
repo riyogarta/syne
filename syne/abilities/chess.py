@@ -80,7 +80,9 @@ NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading
 NO_ADVICE_NOTE = (
     "Advice is off (/chess): judge only moves already played. Never say or hint which "
     "move the user should play next, and do not point out what they must defend or "
-    "attack now; no arrow or ring for a move the user has not played."
+    "attack now; no arrow or ring for a move the user has not played. When the user "
+    "asks for advice, call chess(action='advice', advice=true): it turns advice on for "
+    "this game only."
 )
 
 _MOVE_RE = re.compile(r"\b([a-h][1-8])\s*[-x ]?\s*([a-h][1-8])\s*=?\s*([qrbn])?\b", re.I)
@@ -726,10 +728,25 @@ def advice_line(board, best_uci: str, cp: int) -> tuple:
     mv = chess.Move.from_uci(best_uci)
     if mv not in board.legal_moves:
         return "", {}
-    text = (f" Advice (on in /chess): the engine's best move for the user now is "
+    text = (f" Advice (on in this game): the engine's best move for the user now is "
             f"{lan(board, mv)} (evaluation for the user {_pawns(cp)}). Give it to the user "
             "as advice, with the threat it answers if there is one.")
     return text, {"hint": (mv.from_square, mv.to_square)}
+
+
+def _truthy(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().strip('"').lower() in ("true", "1", "yes", "on", "ya")
+
+
+async def game_advice(game: dict) -> bool:
+    """Advice in this game (v1.25.75): what the user asked for this game,
+    else the /chess default (chess.advice)."""
+    v = (game or {}).get("advice")
+    if v is not None:
+        return bool(v)
+    return await get_advice()
 
 
 async def get_undo() -> bool:
@@ -1447,11 +1464,11 @@ async def save_game(game: dict) -> None:
     async with get_connection() as conn:
         await conn.execute(
             "UPDATE chess_games SET moves = $2, players = $3::jsonb, status = $4, "
-            "result = $5, reason = $6, undos = $7, evals = $8::jsonb, draw_offer = $9, "
+            "result = $5, reason = $6, undos = $7, evals = $8::jsonb, draw_offer = $9, advice = $10, "
             "updated_at = NOW() WHERE id = $1",
             game["id"], game["moves"], json.dumps(_players(game)), game["status"],
             game.get("result"), game.get("reason"), int(game.get("undos") or 0),
-            json.dumps(evals_of(game)), game.get("draw_offer"))
+            json.dumps(evals_of(game)), game.get("draw_offer"), game.get("advice"))
 
 
 def evals_of(game: dict) -> list:
@@ -1777,7 +1794,7 @@ class ChessAbility(Ability):
                     "properties": {
                         "action": {"type": "string",
                                    "enum": ["start", "restart", "move", "reply", "annotate", "status",
-                                            "resign", "draw", "accept_draw", "analyse", "undo",
+                                            "resign", "draw", "accept_draw", "analyse", "undo", "advice",
                                             "export"]},
                         "arrows": {"type": "array", "items": {"type": "string"},
                                    "description": "For annotate: arrows from-to, e.g. ['c4f7', 'c5f2']"},
@@ -1809,6 +1826,11 @@ class ChessAbility(Ability):
                                                  "names a level 1-20. Omit to use the default."},
                         "game": {"type": "string",
                                  "description": "For analyse: PGN, FEN, or moves in coordinates"},
+                        "advice": {"type": "boolean",
+                                   "description": "Only when the user asks: advice (the engine's "
+                                                  "best next move for the user) on or off for this "
+                                                  "game, with start/restart or action=advice. Omit "
+                                                  "to use the /chess default."},
                     },
                     "required": ["action"],
                 },
@@ -1887,9 +1909,11 @@ class ChessAbility(Ability):
             "chess(action='annotate', arrows=['c4f7'], squares=['f7']) before you answer: "
             "the words and the picture must match.\n"
             "- Analysis judges moves already played; advice says what to play BEFORE the "
-            "user moves. Advice is a separate switch (/chess, default off). Off: never say "
-            "or hint the user's next move or what they must defend, also when asked; tell "
-            "them in one line that the owner turns advice on with /chess. On: the tool "
+            "user moves. /chess sets the default (off unless the owner turns it on); the "
+            "user may ask otherwise for one game: 'play with advice' -> start/restart with "
+            "advice=true; 'give me advice' or 'no more advice' during a game -> "
+            "chess(action='advice', advice=true / false). Restart keeps the game's choice. "
+            "Off: never say or hint the user's next move or what they must defend. On: the tool "
             "gives the engine's best move for the user's next move (a blue arrow on the "
             "board); pass it on.\n"
             "- An illegal move is refused with the reason: tell the user, the board "
@@ -1948,6 +1972,8 @@ class ChessAbility(Ability):
             if action == "start":
                 return await self._start(session_id, params, opponent, level, conv)
             if action == "restart":
+                if old is not None and params.get("advice") is None and old.get("advice") is not None:
+                    params = dict(params, advice=old["advice"])
                 if old is not None:
                     old["status"], old["result"], old["reason"] = "done", "*", "restarted"
                     await save_game(old)
@@ -1975,6 +2001,8 @@ class ChessAbility(Ability):
                 return self._report(game, board_of(game), "Current position.")
             if action == "export":
                 return self._export(game)
+            if action == "advice":
+                return await self._set_advice(game, params)
             if action == "resign":
                 return await self._finish(game, board_of(game),
                                           "0-1" if game["human_color"] == "white" else "1-0",
@@ -2038,6 +2066,14 @@ class ChessAbility(Ability):
         else:
             note += (f" Opponent: the chat model, {await model_label(conv)} (no level or Elo; "
                      "those are for Stockfish and Maia).")
+        if params.get("advice") is not None:
+            want = _truthy(params.get("advice"))
+            game["advice"] = want
+            await save_game(game)
+            note += (f" Advice in this game: {'on' if want else 'off'} (the user's choice; the "
+                     "/chess default is unchanged).")
+            if want and not stockfish_path():
+                note += " Stockfish is not installed, so no advice can be given."
         if color == "black":
             if opponent in ("stockfish", "maia"):
                 mv = await (maia_move(board, game["level"]) if opponent == "maia"
@@ -2046,7 +2082,7 @@ class ChessAbility(Ability):
                 game["moves"] = mv
                 await save_game(game)
                 note += f" Syne (White) played {mv}."
-                if await get_advice():
+                if await game_advice(game):
                     session = open_engine()
                     if session is not None:
                         try:
@@ -2103,7 +2139,7 @@ class ChessAbility(Ability):
             return {"success": False, "error": f"illegal move {uci}: {_illegal_reason(board, uci)}. "
                                                "The board did not change."}
         analysis = await get_analysis()
-        advice = await get_advice()
+        advice = await game_advice(game)
         # the engine is needed to judge (analysis on), to advise (advice on)
         # or to play (Stockfish)
         need = analysis or advice or game["opponent"] == "stockfish"
@@ -2226,7 +2262,7 @@ class ChessAbility(Ability):
             return await self._finish(game, board, *done, played=f"Syne played {uci}.")
         check = " Check." if board.is_check() else ""
         analysis = await get_analysis()
-        advice = await get_advice()
+        advice = await game_advice(game)
         now = ""
         cp_user = None
         session = open_engine() if (analysis or advice) else None
@@ -2407,17 +2443,17 @@ class ChessAbility(Ability):
                         board.push(mv)
         if board is None:
             return {"success": False, "error": "give a PGN, FEN or moves in coordinates"}
-        if session_id and not await get_advice():
+        if session_id:
             g = await load_game(session_id)
-            if g is not None:
+            if g is not None and not await game_advice(g):
                 cur = board_of(g)
                 user_turn = (cur.turn == chess.WHITE) == (g["human_color"] == "white")
                 if user_turn and board.board_fen() == cur.board_fen() and board.turn == cur.turn:
                     return {"success": False,
                             "error": "Advice is off (/chess): the running game's position is not "
                                      "analysed before the user moves; that would be advice. Tell "
-                                     "the user in one line that the owner turns advice on with "
-                                     "/chess. After the game it can be analysed."}
+                                     "the user in one line: they can ask for advice in this game "
+                                     "(action='advice', advice=true), or analyse after the game."}
         head = f"Position (FEN): {board.fen()}\nSide to move: {'White' if board.turn else 'Black'}"
         try:
             lines = await engine_analyse(board)
@@ -2438,6 +2474,37 @@ class ChessAbility(Ability):
         legal = " ".join(sorted(m.uci() for m in board.legal_moves))
         return ("Your move (you are the opponent): pick one of these legal moves and call "
                 f"chess(action='reply', move=...) now: {legal}")
+
+    async def _set_advice(self, game, params) -> dict:
+        """Advice on or off for the running game only (v1.25.75)."""
+        import chess
+        if params.get("advice") is None:
+            on = await game_advice(game)
+            return {"success": True, "result": f"Advice in this game is {'on' if on else 'off'}."}
+        want = _truthy(params.get("advice"))
+        game["advice"] = want
+        await save_game(game)
+        text = (f"Advice in this game is now {'on' if want else 'off'} (the user's choice; the "
+                "/chess default is unchanged).")
+        if not want:
+            return {"success": True, "result": text + " " + NO_ADVICE_NOTE}
+        board = board_of(game)
+        user_turn = (board.turn == chess.WHITE) == (game["human_color"] == "white")
+        session = open_engine()
+        if session is None:
+            return {"success": True,
+                    "result": text + " Stockfish is not installed, so no advice can be given."}
+        if not user_turn:
+            return {"success": True, "result": text + " Advice comes with the user's next turn."}
+        try:
+            async with session as eng:
+                cp, best = await eng.evaluate(board)
+        except Exception as e:
+            logger.warning(f"chess advice failed: {e}")
+            return {"success": True, "result": text + " The engine failed; no advice now."}
+        tip, hm = advice_line(board, best, cp)
+        _marks.setdefault(game["session_id"], {}).update(hm)
+        return self._report(game, board, text + tip)
 
     def _export(self, game) -> dict:
         """PGN and FEN of the running game, as text, no picture (v1.25.70)."""
@@ -2473,7 +2540,7 @@ class ChessAbility(Ability):
                          "pieces each side took, the evaluation graph (up = better for the "
                          "user) and under it the change since the user's previous turn.")
                 out["result"] = text
-            if "Advice (on in /chess)" in text:
+            if "Advice (on in this game)" in text:
                 out["result"] = out["result"] + (
                     "\nThe blue arrow on the board is the advised next move for the user.")
         return out
