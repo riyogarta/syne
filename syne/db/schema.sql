@@ -1720,6 +1720,7 @@ CREATE TABLE IF NOT EXISTS chess_games (
     reason TEXT,
     undos INTEGER NOT NULL DEFAULT 0,      -- moves taken back (v1.25.35)
     evals JSONB NOT NULL DEFAULT '[]',     -- [[ply, cp from White]] at the user's turns (v1.25.43)
+    draw_offer INTEGER,                    -- ply of Syne's last draw offer (v1.25.71)
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -1749,6 +1750,7 @@ INSERT INTO config (key, value, description) VALUES
     ('chess.max_time', '3', 'Chess: Stockfish thinking time per move in seconds at level 20 (0.5-30). Levels 1-19 use 1 s, their Elo calibration.')
 ON CONFLICT (key) DO NOTHING;
 ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS evals JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS draw_offer INTEGER;
 
 -- Earlier conversation for the judges (v1.25.49)
 INSERT INTO config (key, value, description) VALUES

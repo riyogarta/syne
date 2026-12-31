@@ -59,7 +59,7 @@ NOTATION_NOTE = (
 COMMENT_NOTE = (
     "Comment on this move in 2-4 sentences, in the user's language: how good the "
     "user's move was (use the engine label when there is one, and say the better "
-    "move when it names one), what Syne's move aims at, any threat on the board now, and "
+    "move when it names one), what your move aims at, any threat on the board now, and "
     "whether the user's position improved, got worse or stayed about the same (the note "
     "says it). "
     "Before you answer, draw on the picture what the comment names: "
@@ -78,6 +78,49 @@ NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading
 _MOVE_RE = re.compile(r"\b([a-h][1-8])\s*[-x ]?\s*([a-h][1-8])\s*=?\s*([qrbn])?\b", re.I)
 # v1.25.35: an undo is done only when the user's own message asks for it
 _UNDO_RE = re.compile(r"\bundo|\bandu\b|\bbatal|\btarik\b|\bmundur|take\s*back|takeback", re.I)
+
+
+_SYNE_WORD = re.compile(r"\bSyne\b")
+
+
+async def bot_name() -> str:
+    """The bot's name from identity (asked at syne init, changeable), else Syne."""
+    try:
+        from ..db.models import get_identity
+        return str((await get_identity()).get("name") or "").strip() or "Syne"
+    except Exception:
+        return "Syne"
+
+
+async def model_label(conv=None) -> str:
+    """The chat model by its /models label: the one answering in this chat,
+    else the default (provider.active_model), else 'the chat model'."""
+    try:
+        p = getattr(conv, "provider", None)
+        from ..llm.hybrid import HybridProvider
+        if isinstance(p, HybridProvider):
+            p = p._chat
+        label = (getattr(p, "entry_label", "") or "").strip() if p is not None else ""
+        if label:
+            return label
+        from ..db.models import get_config
+        from ..llm.drivers import get_model_from_list
+        key = await get_config("provider.active_model", None)
+        models = await get_config("provider.models", None)
+        entry = get_model_from_list(models, key) if key and models else None
+        if entry:
+            return entry.get("label") or entry.get("model_id") or entry.get("key") or "the chat model"
+    except Exception:
+        pass
+    return "the chat model"
+
+
+def opponent_name(game: dict) -> str:
+    if game["opponent"] == "stockfish":
+        return "Stockfish"
+    if game["opponent"] == "maia":
+        return "Maia"
+    return game.get("model_label") or "the chat model"
 
 
 def stockfish_path() -> str:
@@ -1370,11 +1413,11 @@ async def save_game(game: dict) -> None:
     async with get_connection() as conn:
         await conn.execute(
             "UPDATE chess_games SET moves = $2, players = $3::jsonb, status = $4, "
-            "result = $5, reason = $6, undos = $7, evals = $8::jsonb, updated_at = NOW() "
-            "WHERE id = $1",
+            "result = $5, reason = $6, undos = $7, evals = $8::jsonb, draw_offer = $9, "
+            "updated_at = NOW() WHERE id = $1",
             game["id"], game["moves"], json.dumps(_players(game)), game["status"],
             game.get("result"), game.get("reason"), int(game.get("undos") or 0),
-            json.dumps(evals_of(game)))
+            json.dumps(evals_of(game)), game.get("draw_offer"))
 
 
 def evals_of(game: dict) -> list:
@@ -1443,6 +1486,126 @@ def eval_summary(game: dict) -> str:
     return text + "."
 
 
+# Syne resigns and offers draws like a player (v1.25.71, Riyo 31 Dec 2026),
+# against every opponent, as part of the analysis: with analysis on, Stockfish
+# at full strength judges with the material left; with analysis off (or no
+# Stockfish) only the material left of an ending decides. Evaluations are
+# Syne's, taken at its turns.
+RESIGN_CP = 600          # lost: -6 pawns or worse (a mate counts only in one move) ...
+RESIGN_TURNS = 3         # ... at three of its turns in a row
+BARE_KING_CP = 400       # a bare king against a queen or rook: lost at once (Stockfish
+                         # without tablebases rates king and rook v king only about +5)
+DRAW_CP = 25             # level: within a quarter pawn ...
+DRAW_TURNS = 6           # ... at six of its turns in a row ...
+DRAW_FROM_PLY = 60       # ... from move 30 on
+DRAW_MATERIAL_CP = 150   # pawnless material that does not win, when Stockfish agrees
+DRAW_GAP = 20            # plies between two offers of Syne
+ACCEPT_WORSE_CP = 100    # Syne takes the user's offer when it stands this much worse
+ACCEPT_LEVEL_CP = 50     # ... or when the game is level after move 10
+PIECE_VALUE = {1: 1, 2: 3, 3: 3, 4: 5, 5: 9}   # chess.PAWN .. chess.QUEEN
+
+
+def drawn_material(board) -> bool:
+    """Pawnless material the stronger side cannot normally force a win with:
+    an edge smaller than a rook (rook against a minor piece, rook and minor
+    piece against a rook, equal pieces) or two knights against a bare king.
+    Not a proof: the caller also asks Stockfish."""
+    import chess
+    if board.pieces(chess.PAWN, chess.WHITE) or board.pieces(chess.PAWN, chess.BLACK):
+        return False
+    side = {c: sorted(p.piece_type for p in board.piece_map().values()
+                      if p.color == c and p.piece_type != chess.KING)
+            for c in (chess.WHITE, chess.BLACK)}
+    for strong, weak in ((chess.WHITE, chess.BLACK), (chess.BLACK, chess.WHITE)):
+        if side[strong] == [chess.KNIGHT, chess.KNIGHT] and not side[weak]:
+            return True
+    value = {c: sum(PIECE_VALUE[t] for t in side[c]) for c in side}
+    return abs(value[chess.WHITE] - value[chess.BLACK]) < 4
+
+
+def syne_history(game: dict, ply: int) -> list:
+    """Syne's side of the stored evaluations before ply."""
+    sign = -1 if game["human_color"] == "white" else 1
+    return [sign * cp for p, cp in evals_of(game) if p < ply]
+
+
+MATED_NEXT = -(100000 - 1)   # Syne to move and mated in one whatever it plays
+
+
+def bare_king_lost(board, syne_white: bool) -> bool:
+    """Syne has its king alone and the user a queen or a rook that the king
+    cannot take now: a won mate. Needs no engine."""
+    import chess
+    syne = chess.WHITE if syne_white else chess.BLACK
+    if any(p.color == syne and p.piece_type != chess.KING for p in board.piece_map().values()):
+        return False
+    heavy = board.pieces(chess.QUEEN, not syne) | board.pieces(chess.ROOK, not syne)
+    if board.turn == syne:
+        takes = {m.to_square for m in board.legal_moves}
+        heavy = [q for q in heavy if q not in takes]
+    return bool(heavy)
+
+
+def _lost(v: int) -> bool:
+    """A lost turn: -6 pawns or worse. A longer mate does not count, the
+    user may not see it; mate in one does (resign_reason)."""
+    return -90000 < v <= -RESIGN_CP
+
+
+def resign_reason(game: dict, board, syne_cp: Optional[int]) -> str:
+    """Why Syne resigns at its turn now, or '' to play on. syne_cp None:
+    no evaluation (analysis off or no Stockfish), the material decides."""
+    syne_white = game["human_color"] != "white"
+    if syne_cp is None:
+        return ("only its king is left against the user's queen or rook"
+                if bare_king_lost(board, syne_white) else "")
+    if syne_cp <= MATED_NEXT:
+        return "the user mates next move whatever it plays"
+    if bare_king_lost(board, syne_white) and syne_cp <= -BARE_KING_CP:
+        return "only its king is left against the user's queen or rook"
+    ply = len(board.move_stack)
+    vals = syne_history(game, ply)[-(RESIGN_TURNS - 1):] + [syne_cp]
+    if len(vals) == RESIGN_TURNS and all(_lost(v) for v in vals):
+        return (f"its position is lost, {RESIGN_CP // 100} pawns or more behind for "
+                f"{RESIGN_TURNS} turns in a row")
+    return ""
+
+
+def draw_offer_reason(game: dict, board, syne_cp: Optional[int]) -> str:
+    """Why Syne offers a draw now, or '' for no offer. syne_cp None: no
+    evaluation, the material decides."""
+    ply = len(board.move_stack)
+    last = game.get("draw_offer")
+    if last is not None and ply - last < DRAW_GAP:
+        return ""
+    if syne_cp is None:
+        return "the material left does not win" if drawn_material(board) else ""
+    if abs(syne_cp) >= 90000:
+        return ""
+    if drawn_material(board) and abs(syne_cp) <= DRAW_MATERIAL_CP:
+        return "the material left does not win"
+    if ply < DRAW_FROM_PLY:
+        return ""
+    vals = syne_history(game, ply)[-(DRAW_TURNS - 1):] + [syne_cp]
+    if len(vals) == DRAW_TURNS and all(abs(v) <= DRAW_CP for v in vals):
+        return f"the game has stayed level for {DRAW_TURNS} moves"
+    return ""
+
+
+def accept_reason(board, syne_cp: Optional[int]) -> str:
+    """Why Syne takes the user's draw offer, or '' to decline. syne_cp None:
+    no evaluation, only a drawn ending by the material is taken."""
+    if syne_cp is None:
+        return "the material left does not win" if drawn_material(board) else ""
+    if syne_cp <= -ACCEPT_WORSE_CP:
+        return "Syne stands worse"
+    if drawn_material(board) and abs(syne_cp) <= DRAW_MATERIAL_CP:
+        return "the material left does not win"
+    if abs(syne_cp) <= ACCEPT_LEVEL_CP and len(board.move_stack) >= 20:
+        return "the position is level"
+    return ""
+
+
 async def new_game(session_id, human_color: str, opponent: str, level: int) -> dict:
     from ..db.connection import get_connection
     async with get_connection() as conn:
@@ -1482,7 +1645,7 @@ def pgn_of(game: dict, board=None) -> str:
     elif game["opponent"] == "maia":
         syne = f"Syne (Maia {maia_label(game['level'])})"
     else:
-        syne = "Syne"
+        syne = f"Syne ({game.get('model_label') or 'chat model'})"
     g.headers["White"] = human if game["human_color"] == "white" else syne
     g.headers["Black"] = syne if game["human_color"] == "white" else human
     g.headers["Event"] = "Syne chess"
@@ -1531,7 +1694,7 @@ def _illegal_reason(board, uci: str) -> str:
 
 class ChessAbility(Ability):
     name = "chess"
-    description = "Play chess against Syne (Stockfish, Maia or the chat model) and analyse games"
+    description = "Play chess with the user (you play through Stockfish, Maia or yourself) and analyse games"
     version = "1.0"
     # anyone may play (r); no consent prompt (no x)
     permission = 0o444
@@ -1551,10 +1714,10 @@ class ChessAbility(Ability):
                     "the USER's move, only one the user asked for in their message; action=reply plays "
                     "YOUR move when you are the opponent (model mode), picked from the legal moves "
                     "the tool listed; action=status shows the board; action=resign ends the game "
-                    "for the user; action=undo takes back the user's last move (and Syne's reply), "
+                    "for the user; action=undo takes back the user's last move (and your reply), "
                     "only when the user asks; action=annotate draws the ideas of your comment (arrows, ringed "
-                    "squares) on this turn's board picture; action=draw is the user's draw offer; action=accept_draw accepts "
-                    "it (model mode); action=analyse evaluates a PGN, FEN or move list; "
+                    "squares) on this turn's board picture; action=draw is the user's draw offer (the tool answers it); "
+                    "action=accept_draw accepts your open draw offer when the user agrees; action=analyse evaluates a PGN, FEN or move list; "
                     "action=export gives the PGN and FEN of the running game, as text. Every "
                     "other reply sends a picture of the board."
                 ),
@@ -1649,19 +1812,26 @@ class ChessAbility(Ability):
             "the move when exactly one legal move fits, and lists the candidates when "
             "several fit (then ask which one) or says none fits.\n"
             "- 'undo', 'take back my move' (any language) -> chess(action='undo'): takes back "
-            "the user's last move and Syne's reply to it (only the user's move when Syne has "
+            "the user's last move and your reply to it (only the user's move when you have "
             "not replied yet). Only when the user asks; never undo on your own. The game "
             "counts the undos; the count is in the result at the end and in the PGN.\n"
             "- Undo can be off (/chess, default off): then the tool refuses it; tell the "
             "user in one line that the owner turns it on with /chess.\n"
-            "- Stockfish and Maia mode: the tool plays Syne's move itself. Model mode: after the "
+            "- Resigning and draws, every opponent (part of the analysis): the tool resigns a "
+            "lost game for you, offers a draw with your move in a level or drawn ending, and "
+            "answers the user's draw offer; with analysis off only the material left of an "
+            "ending counts. Tell the user what the tool says, naming the opponent it names "
+            "(Stockfish, Maia, or the chat model by its name); never resign, offer or accept "
+            "a draw yourself. After your offer: the user accepts (any language) -> "
+            "chess(action='accept_draw'); a move declines it.\n"
+            "- Stockfish and Maia mode: the tool plays your move itself. Model mode: after the "
             "user's move the tool lists the legal moves; pick one and call "
             "chess(action='reply', move=...) in the same turn.\n"
             "- Analysis can be off (/chess): then the chess result says so; say the moves "
             "in one line, no comment, no annotate. When it is on:\n"
             "- The tool sends the board picture. After every move comment in 2-4 "
             "sentences: the quality of the user's move (the engine label when the tool "
-            "gives one, with the better move), the idea of Syne's move, threats now. "
+            "gives one, with the better move), the idea of your move, threats now. "
             "Then draw what the comment names with "
             "chess(action='annotate', arrows=['c4f7'], squares=['f7']) before you answer: "
             "the words and the picture must match.\n"
@@ -1675,6 +1845,17 @@ class ChessAbility(Ability):
     # ── execute ──────────────────────────────────────────────────────────
 
     async def execute(self, params: dict, context: dict) -> dict:
+        """The results name the bot by its name (identity), not "Syne"
+        (v1.25.71, Riyo 31 Dec 2026): the notes, the verdict and the PGN."""
+        out = await self._execute(params, context)
+        name = await bot_name()
+        if name != "Syne" and isinstance(out, dict):
+            for k in ("result", "error"):
+                if isinstance(out.get(k), str):
+                    out[k] = _SYNE_WORD.sub(lambda _m: name, out[k])
+        return out
+
+    async def _execute(self, params: dict, context: dict) -> dict:
         try:
             import chess  # noqa: F401
         except ImportError:
@@ -1708,12 +1889,12 @@ class ChessAbility(Ability):
                     if opponent == "maia":
                         level = await get_maia_elo()
             if action == "start":
-                return await self._start(session_id, params, opponent, level)
+                return await self._start(session_id, params, opponent, level, conv)
             if action == "restart":
                 if old is not None:
                     old["status"], old["result"], old["reason"] = "done", "*", "restarted"
                     await save_game(old)
-                r = await self._start(session_id, params, opponent, level)
+                r = await self._start(session_id, params, opponent, level, conv)
                 if r.get("success") and old is not None:
                     r["result"] = (f"The previous game ({len((old.get('moves') or '').split())} "
                                    "half-moves) was ended without a result. " + r["result"])
@@ -1723,6 +1904,8 @@ class ChessAbility(Ability):
             game = await load_game(session_id)
             if game is None:
                 return {"success": False, "error": "no game is running in this chat; start one with action=start"}
+            if game["opponent"] == "model":
+                game["model_label"] = await model_label(conv)
             if action == "move":
                 return await self._move(game, params, conv)
             if action == "reply":
@@ -1742,16 +1925,21 @@ class ChessAbility(Ability):
             if action == "draw":
                 return await self._draw_offer(game)
             if action == "accept_draw":
-                if game["opponent"] != "model":
-                    return {"success": False, "error": "accept_draw is for model mode only"}
-                return await self._finish(game, board_of(game), "1/2-1/2", "draw agreed")
+                board = board_of(game)
+                if game.get("draw_offer") is not None and game["draw_offer"] == len(board.move_stack):
+                    return await self._finish(game, board, "1/2-1/2", "draw agreed",
+                                              played="The user accepts Syne's draw offer.")
+                return {"success": False,
+                        "error": "Syne has no open draw offer (an offer lapses when the user "
+                                 "moves). The user can offer a draw: action=draw. The game "
+                                 "goes on."}
         except RuntimeError as e:
             return {"success": False, "error": str(e)}
         return {"success": False, "error": f"unknown action '{action}'"}
 
     # ── actions ──────────────────────────────────────────────────────────
 
-    async def _start(self, session_id, params, opponent, level) -> dict:
+    async def _start(self, session_id, params, opponent, level, conv=None) -> dict:
         if await load_game(session_id):
             return {"success": False,
                     "error": "a game is already running in this chat (no new board until it ends; "
@@ -1791,7 +1979,8 @@ class ChessAbility(Ability):
             note += (f" Opponent: Maia {maia_label(level)}{asked}, a human-like engine that "
                      "plays like Lichess players of that rating.")
         else:
-            note += " Opponent: the chat model (no level or Elo; those are for Stockfish and Maia)."
+            note += (f" Opponent: the chat model, {await model_label(conv)} (no level or Elo; "
+                     "those are for Stockfish and Maia).")
         if color == "black":
             if opponent in ("stockfish", "maia"):
                 mv = await (maia_move(board, game["level"]) if opponent == "maia"
@@ -1875,6 +2064,7 @@ class ChessAbility(Ability):
         done = _outcome(board)
         human_white = game["human_color"] == "white"
         _marks.pop(game["session_id"], None)
+        after_cp = None
         if eng and before is not None and not done:
             after_cp, _ = await eng.evaluate(board)
             line, marks = judge(board_before, mv, before, -after_cp)
@@ -1888,7 +2078,18 @@ class ChessAbility(Ability):
             comment = " " + PLAIN_NOTE
         if done:
             return await self._finish(game, board, *done, played=f"The user played {uci}.{judged}")
+        # Syne's turn (v1.25.71): resign a lost game, or offer a draw with its
+        # move; analysis off or no engine: the material left alone decides
+        syne_cp = after_cp if analysis else None
+        why = resign_reason(game, board, syne_cp)
+        if why:
+            ev = f" (evaluation for Syne {_pawns(syne_cp)})" if syne_cp is not None else ""
+            return await self._finish(
+                game, board, "1-0" if human_white else "0-1", "Syne resigned",
+                played=f"The user played {uci}.{judged} Syne ({opponent_name(game)}) "
+                       f"resigns: {why}{ev}.")
         if game["opponent"] in ("stockfish", "maia"):
+            offer = draw_offer_reason(game, board, syne_cp)
             if game["opponent"] == "maia":
                 reply = await maia_move(board, game["level"])
             else:
@@ -1901,6 +2102,11 @@ class ChessAbility(Ability):
                 return await self._finish(game, board, *done,
                                           played=f"The user played {uci}; Syne played {reply}.{judged}")
             check = " Check." if board.is_check() else ""
+            if offer:
+                game["draw_offer"] = len(board.move_stack)
+                check += (f" Syne ({opponent_name(game)}) offers a draw ({offer}). Ask the "
+                          "user: when they accept, chess(action='accept_draw'); their next "
+                          "move declines it.")
             now = ""
             if eng and analysis:
                 cp, _ = await eng.evaluate(board)
@@ -1942,11 +2148,13 @@ class ChessAbility(Ability):
         check = " Check." if board.is_check() else ""
         analysis = await get_analysis()
         now = ""
+        cp_user = None
         session = open_engine() if analysis else None
         if session is not None:
             try:
                 async with session as eng:
                     cp, _ = await eng.evaluate(board)
+                cp_user = cp
                 human_white = game["human_color"] == "white"
                 record_eval(game, len(board.move_stack), cp if human_white else -cp)
                 tr = trend(game)
@@ -1958,6 +2166,13 @@ class ChessAbility(Ability):
                     m["trend"] = tr[1]
             except Exception as e:
                 logger.warning(f"chess evaluation after the reply failed: {e}")
+        # a draw offer with the move (v1.25.71): the evaluation is the user's
+        syne_cp = -cp_user if cp_user is not None else None
+        offer = draw_offer_reason(game, board, syne_cp)
+        if offer:
+            game["draw_offer"] = len(board.move_stack)
+            check += (f" Syne ({opponent_name(game)}) offers a draw ({offer}). Ask the user: "
+                      "when they accept, chess(action='accept_draw'); their next move declines it.")
         await save_game(game)
         tail = ("Say in the comment what this move aims at." if analysis else PLAIN_NOTE)
         return self._report(game, board, f"Syne played {uci}.{check}{now} The user's move. " + tail)
@@ -1990,6 +2205,7 @@ class ChessAbility(Ability):
             players.pop()
         game["players"] = players
         game["undos"] = int(game.get("undos") or 0) + 1
+        game["draw_offer"] = None
         trim_evals(game, len(board.move_stack))
         await save_game(game)
         _marks.pop(game["session_id"], None)
@@ -2031,26 +2247,35 @@ class ChessAbility(Ability):
         return {"success": True, "result": note, "media": path}
 
     async def _draw_offer(self, game) -> dict:
+        """The user offers a draw (v1.25.71): Syne answers for every opponent.
+        Analysis on: Stockfish judges; analysis off or no Stockfish: only a
+        drawn ending by the material left is taken."""
+        import chess
         board = board_of(game)
-        if game["opponent"] == "model":
-            return self._report(game, board, "The user offers a draw. Decide: accept with "
-                                             "action=accept_draw, or decline and go on.")
-        try:
-            lines = await engine_analyse(board, depth=12, lines=1)
-        except RuntimeError as e:
-            if game["opponent"] == "maia":
-                return self._report(game, board, "Maia declines the draw (no Stockfish on the "
-                                                 "server to judge the position). The game goes on.")
-            return {"success": False, "error": str(e)}
-        score = lines[0][0] if lines else "?"
-        who = "Maia" if game["opponent"] == "maia" else "Stockfish"
-        m = re.match(r"([+-]\d+\.\d+)", score)
-        balanced = bool(m) and abs(float(m.group(1))) <= 0.5 and len(board.move_stack) >= 20
-        if balanced:
+        who = opponent_name(game)
+        syne_cp = None
+        session = open_engine() if await get_analysis() else None
+        if session is not None:
+            try:
+                async with session as eng:
+                    cp, _ = await eng.evaluate(board)
+                human = chess.WHITE if game["human_color"] == "white" else chess.BLACK
+                syne_cp = -cp if board.turn == human else cp
+            except Exception as e:
+                logger.warning(f"chess evaluation for a draw offer failed: {e}")
+        why = accept_reason(board, syne_cp)
+        ev = f"; evaluation for Syne {_pawns(syne_cp)}" if syne_cp is not None else ""
+        if why:
             return await self._finish(game, board, "1/2-1/2", "draw agreed",
-                                      played=f"{who} accepts the draw (evaluation {score}).")
-        return self._report(game, board, f"{who} declines the draw (evaluation {score}, "
-                                         "or too early). The game goes on.")
+                                      played=f"Syne ({who}) accepts the draw ({why}{ev}).")
+        if syne_cp is None:
+            rule = ("without analysis only an ending the material left cannot win is drawn by "
+                    "agreement")
+        else:
+            rule = (f"it accepts when it stands {ACCEPT_WORSE_CP / 100:g} pawn or more worse, in "
+                    "a drawn ending, or in a level game after move 10")
+        return self._report(game, board, f"Syne ({who}) declines the draw ({rule}{ev}). "
+                                         "The game goes on.")
 
     async def _finish(self, game, board, result, reason, played: str = "") -> dict:
         game["moves"] = " ".join(m.uci() for m in board.move_stack)

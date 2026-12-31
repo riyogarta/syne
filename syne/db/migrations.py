@@ -2132,6 +2132,13 @@ async def _m91_chess_maia(conn) -> None:
 ON CONFLICT (key) DO NOTHING;""")
 
 
+
+async def _m95_chess_draw_offer(conn) -> None:
+    """v1.25.71 (Riyo, 31 Dec 2026). Idempotent. chess_games.draw_offer: the
+    ply of Syne's last draw offer (open while the board stays at that ply)."""
+    await conn.execute(
+        "ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS draw_offer INTEGER")
+
 FACT_RULE_NAME = 'Verify Facts Before Writing'
 FACT_RULE_TEXT = (
     'For facts about the outside world that a search can confirm (years, '
@@ -2483,6 +2490,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (92, _m92_fact_rule, "transactional"),
     (93, _m93_brevity, "transactional"),
     (94, _m94_default_rules, "transactional"),
+    (95, _m95_chess_draw_offer, "transactional"),
 ]
 
 

@@ -3597,7 +3597,7 @@ Or just send me a message!"""
             "Analysis & comment: after every move the engine judges the user's move "
             "(needs Stockfish), the model comments and draws its ideas on the board. "
             "OFF: the moves only.\n\n"
-            "Undo: on request the user takes back their last move (and Syne's reply); "
+            "Undo: on request the user takes back their last move (and the bot's reply); "
             "the game counts the undos. OFF: no take-backs."
         )
         if opponent == "stockfish" and not sf:
