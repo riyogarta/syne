@@ -2139,6 +2139,16 @@ async def _m95_chess_draw_offer(conn) -> None:
     await conn.execute(
         "ALTER TABLE chess_games ADD COLUMN IF NOT EXISTS draw_offer INTEGER")
 
+
+async def _m96_chess_advice(conn) -> None:
+    """v1.25.74 (Riyo, 31 Dec 2026). Idempotent. chess.advice (default false):
+    the engine's best move for the user before they move, switched in /chess,
+    apart from the analysis of moves already played."""
+    await conn.execute("""INSERT INTO config (key, value, description) VALUES
+    ('chess.advice', 'false', 'Chess: before the user moves, the engine''s best move for them (needs Stockfish), a blue arrow on the board. false (default) = no advice; analysis only judges moves already played. Set via /chess.')
+ON CONFLICT (key) DO NOTHING;""")
+
+
 FACT_RULE_NAME = 'Verify Facts Before Writing'
 FACT_RULE_TEXT = (
     'For facts about the outside world that a search can confirm (years, '
@@ -2491,6 +2501,7 @@ MIGRATIONS: list[tuple[int, Callable[..., Awaitable[None]], str]] = [
     (93, _m93_brevity, "transactional"),
     (94, _m94_default_rules, "transactional"),
     (95, _m95_chess_draw_offer, "transactional"),
+    (96, _m96_chess_advice, "transactional"),
 ]
 
 

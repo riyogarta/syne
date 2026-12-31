@@ -44,6 +44,9 @@ def db(monkeypatch, tmp_path):
     async def analysis():
         return state.get("analysis", True)
     monkeypatch.setattr(C, "get_analysis", analysis)
+    async def advice():
+        return state.get("advice", False)
+    monkeypatch.setattr(C, "get_advice", advice)
     monkeypatch.setattr(C, "engine_move", engine)
     monkeypatch.setattr(C, "stockfish_path", lambda: "/usr/games/stockfish")
     monkeypatch.setattr(C, "open_engine", lambda: None)

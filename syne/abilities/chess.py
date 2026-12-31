@@ -43,6 +43,9 @@ logger = logging.getLogger("syne.ability.chess")
 OPPONENT_KEY = "chess.opponent"
 ANALYSIS_KEY = "chess.analysis"
 UNDO_KEY = "chess.undo"
+# v1.25.74 (Riyo, 31 Dec 2026): advice = what the user should play BEFORE
+# they move; analysis = judging moves already played. Separate switches.
+ADVICE_KEY = "chess.advice"
 LEVEL_KEY = "chess.level"
 OPPONENTS = ("off", "model", "stockfish", "maia")
 LEVEL_DEFAULT = 5
@@ -59,7 +62,7 @@ NOTATION_NOTE = (
 COMMENT_NOTE = (
     "Comment on this move in 2-4 sentences, in the user's language: how good the "
     "user's move was (use the engine label when there is one, and say the better "
-    "move when it names one), what your move aims at, any threat on the board now, and "
+    "move when it names one), what your move aims at, and "
     "whether the user's position improved, got worse or stayed about the same (the note "
     "says it). "
     "Before you answer, draw on the picture what the comment names: "
@@ -74,6 +77,11 @@ PLAIN_NOTE = (
     + NOTATION_NOTE
 )
 NO_ENGINE_NOTE = "No engine on the server: judge the moves from your own reading of the position."
+NO_ADVICE_NOTE = (
+    "Advice is off (/chess): judge only moves already played. Never say or hint which "
+    "move the user should play next, and do not point out what they must defend or "
+    "attack now; no arrow or ring for a move the user has not played."
+)
 
 _MOVE_RE = re.compile(r"\b([a-h][1-8])\s*[-x ]?\s*([a-h][1-8])\s*=?\s*([qrbn])?\b", re.I)
 # v1.25.35: an undo is done only when the user's own message asks for it
@@ -700,6 +708,30 @@ async def get_analysis() -> bool:
     return str(v).strip().strip('"').lower() not in ("false", "0", "no", "off", "")
 
 
+async def get_advice() -> bool:
+    """Advice before the user's move (v1.25.74, /chess). Default off."""
+    from ..db.models import get_config
+    v = await get_config(ADVICE_KEY, False)
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().strip('"').lower() in ("true", "1", "yes", "on")
+
+
+def advice_line(board, best_uci: str, cp: int) -> tuple:
+    """(the advice note for the user's next move, marks with the blue hint
+    arrow). board is the position with the user to move; cp is for the user."""
+    import chess
+    if not best_uci:
+        return "", {}
+    mv = chess.Move.from_uci(best_uci)
+    if mv not in board.legal_moves:
+        return "", {}
+    text = (f" Advice (on in /chess): the engine's best move for the user now is "
+            f"{lan(board, mv)} (evaluation for the user {_pawns(cp)}). Give it to the user "
+            "as advice, with the threat it answers if there is one.")
+    return text, {"hint": (mv.from_square, mv.to_square)}
+
+
 async def get_undo() -> bool:
     """Undo on request (v1.25.36, /chess). Default off."""
     from ..db.models import get_config
@@ -1100,16 +1132,18 @@ def _draw_marks(img, marks: dict, white_bottom: bool, sq: int, margin: int,
         row = 7 - r if white_bottom else r
         return margin + col * sq + sq / 2, margin + row * sq + sq / 2
 
-    # the better move: a green arrow, drawn see-through over the pieces
-    arrow = marks.get("arrow")
-    if arrow:
+    # the better move (green) and the advised next move (blue, v1.25.74):
+    # see-through arrows over the pieces
+    for key, col in (("arrow", (21, 120, 27, 170)), ("hint", (30, 100, 210, 170))):
+        arrow = marks.get(key)
+        if not arrow:
+            continue
         layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
         ld = ImageDraw.Draw(layer)
         (x0, y0), (x1, y1) = center(arrow[0]), center(arrow[1])
         ang = math.atan2(y1 - y0, x1 - x0)
         head = sq * 0.42
         bx, by = x1 - head * 0.8 * math.cos(ang), y1 - head * 0.8 * math.sin(ang)
-        col = (21, 120, 27, 170)
         ld.line([(x0, y0), (bx, by)], fill=col, width=int(sq * 0.18))
         left = (x1 - head * math.cos(ang - 0.5), y1 - head * math.sin(ang - 0.5))
         right = (x1 - head * math.cos(ang + 0.5), y1 - head * math.sin(ang + 0.5))
@@ -1848,10 +1882,16 @@ class ChessAbility(Ability):
             "in one line, no comment, no annotate. When it is on:\n"
             "- The tool sends the board picture. After every move comment in 2-4 "
             "sentences: the quality of the user's move (the engine label when the tool "
-            "gives one, with the better move), the idea of your move, threats now. "
+            "gives one, with the better move), the idea of your move. "
             "Then draw what the comment names with "
             "chess(action='annotate', arrows=['c4f7'], squares=['f7']) before you answer: "
             "the words and the picture must match.\n"
+            "- Analysis judges moves already played; advice says what to play BEFORE the "
+            "user moves. Advice is a separate switch (/chess, default off). Off: never say "
+            "or hint the user's next move or what they must defend, also when asked; tell "
+            "them in one line that the owner turns advice on with /chess. On: the tool "
+            "gives the engine's best move for the user's next move (a blue arrow on the "
+            "board); pass it on.\n"
             "- An illegal move is refused with the reason: tell the user, the board "
             "did not change."
         )
@@ -2006,6 +2046,17 @@ class ChessAbility(Ability):
                 game["moves"] = mv
                 await save_game(game)
                 note += f" Syne (White) played {mv}."
+                if await get_advice():
+                    session = open_engine()
+                    if session is not None:
+                        try:
+                            async with session as eng:
+                                cp, best = await eng.evaluate(board)
+                            tip, hm = advice_line(board, best, cp)
+                            note += tip
+                            _marks.setdefault(game["session_id"], {}).update(hm)
+                        except Exception as e:
+                            logger.warning(f"chess advice failed: {e}")
             else:
                 return self._report(game, board, note + " You are White: " + self._your_turn(board))
         return self._report(game, board, note + " The user's move.")
@@ -2052,20 +2103,24 @@ class ChessAbility(Ability):
             return {"success": False, "error": f"illegal move {uci}: {_illegal_reason(board, uci)}. "
                                                "The board did not change."}
         analysis = await get_analysis()
-        # the engine is needed to judge (analysis on) or to play (Stockfish)
-        need = analysis or game["opponent"] == "stockfish"
+        advice = await get_advice()
+        # the engine is needed to judge (analysis on), to advise (advice on)
+        # or to play (Stockfish)
+        need = analysis or advice or game["opponent"] == "stockfish"
         session = open_engine() if need else None
         if session is None:
-            return await self._after_user_move(game, board, mv, conv, None, analysis)
+            return await self._after_user_move(game, board, mv, conv, None, analysis, advice)
         saved = dict(game)   # the move is not stored until the end
         try:
             async with session as eng:
-                return await self._after_user_move(game, board, mv, conv, eng, analysis)
+                return await self._after_user_move(game, board, mv, conv, eng, analysis, advice)
         except Exception as e:
             logger.warning(f"chess engine failed, going on without analysis: {e}")
-            return await self._after_user_move(saved, board_of(saved), mv, conv, None, analysis)
+            return await self._after_user_move(saved, board_of(saved), mv, conv, None, analysis,
+                                               advice)
 
-    async def _after_user_move(self, game, board, mv, conv, eng, analysis: bool = True) -> dict:
+    async def _after_user_move(self, game, board, mv, conv, eng, analysis: bool = True,
+                               advice: bool = False) -> dict:
         uci = lan(board, mv)   # the notes name moves in long notation (v1.25.42)
         judged = ""
         before = await eng.evaluate(board) if (eng and analysis) else None
@@ -2091,6 +2146,8 @@ class ChessAbility(Ability):
             _marks[game["session_id"]] = marks
         if analysis:
             comment = " " + COMMENT_NOTE + ("" if eng else " " + NO_ENGINE_NOTE)
+            if not advice:
+                comment += " " + NO_ADVICE_NOTE
         else:
             comment = " " + PLAIN_NOTE
         if done:
@@ -2125,17 +2182,22 @@ class ChessAbility(Ability):
                           "user: when they accept, chess(action='accept_draw'); their next "
                           "move declines it.")
             now = ""
-            if eng and analysis:
-                cp, _ = await eng.evaluate(board)
-                record_eval(game, len(board.move_stack), cp if human_white else -cp)
-                now = f" Evaluation now for the user: {_pawns(cp)}"
-                tr = trend(game)
-                now += f" ({tr[0]})." if tr else "."
+            if eng and (analysis or advice):
+                cp, best = await eng.evaluate(board)
                 m = _marks.setdefault(game["session_id"], {})
-                m["eval"] = cp if human_white else -cp
-                m["history"] = user_cps(game)
-                if tr:
-                    m["trend"] = tr[1]
+                if analysis:
+                    record_eval(game, len(board.move_stack), cp if human_white else -cp)
+                    now = f" Evaluation now for the user: {_pawns(cp)}"
+                    tr = trend(game)
+                    now += f" ({tr[0]})." if tr else "."
+                    m["eval"] = cp if human_white else -cp
+                    m["history"] = user_cps(game)
+                    if tr:
+                        m["trend"] = tr[1]
+                if advice:
+                    tip, hm = advice_line(board, best, cp)
+                    now += tip
+                    m.update(hm)
             await save_game(game)
             return self._report(game, board, f"The user played {uci}; Syne played {reply}.{check}"
                                              f"{judged}{now} The user's move.{comment}")
@@ -2164,23 +2226,29 @@ class ChessAbility(Ability):
             return await self._finish(game, board, *done, played=f"Syne played {uci}.")
         check = " Check." if board.is_check() else ""
         analysis = await get_analysis()
+        advice = await get_advice()
         now = ""
         cp_user = None
-        session = open_engine() if analysis else None
+        session = open_engine() if (analysis or advice) else None
         if session is not None:
             try:
                 async with session as eng:
-                    cp, _ = await eng.evaluate(board)
-                cp_user = cp
-                human_white = game["human_color"] == "white"
-                record_eval(game, len(board.move_stack), cp if human_white else -cp)
-                tr = trend(game)
-                now = f" Evaluation now for the user: {_pawns(cp)}" + (f" ({tr[0]})." if tr else ".")
+                    cp, best = await eng.evaluate(board)
                 m = _marks.setdefault(game["session_id"], {})
-                m["eval"] = cp if human_white else -cp
-                m["history"] = user_cps(game)
-                if tr:
-                    m["trend"] = tr[1]
+                if analysis:
+                    cp_user = cp
+                    human_white = game["human_color"] == "white"
+                    record_eval(game, len(board.move_stack), cp if human_white else -cp)
+                    tr = trend(game)
+                    now = f" Evaluation now for the user: {_pawns(cp)}" + (f" ({tr[0]})." if tr else ".")
+                    m["eval"] = cp if human_white else -cp
+                    m["history"] = user_cps(game)
+                    if tr:
+                        m["trend"] = tr[1]
+                if advice:
+                    tip, hm = advice_line(board, best, cp)
+                    now += tip
+                    m.update(hm)
             except Exception as e:
                 logger.warning(f"chess evaluation after the reply failed: {e}")
         # a draw offer with the move (v1.25.71): the evaluation is the user's
@@ -2192,6 +2260,8 @@ class ChessAbility(Ability):
                       "when they accept, chess(action='accept_draw'); their next move declines it.")
         await save_game(game)
         tail = ("Say in the comment what this move aims at." if analysis else PLAIN_NOTE)
+        if analysis and not advice:
+            tail += " " + NO_ADVICE_NOTE
         return self._report(game, board, f"Syne played {uci}.{check}{now} The user's move. " + tail)
 
     async def _undo(self, game, conv) -> dict:
@@ -2337,6 +2407,17 @@ class ChessAbility(Ability):
                         board.push(mv)
         if board is None:
             return {"success": False, "error": "give a PGN, FEN or moves in coordinates"}
+        if session_id and not await get_advice():
+            g = await load_game(session_id)
+            if g is not None:
+                cur = board_of(g)
+                user_turn = (cur.turn == chess.WHITE) == (g["human_color"] == "white")
+                if user_turn and board.board_fen() == cur.board_fen() and board.turn == cur.turn:
+                    return {"success": False,
+                            "error": "Advice is off (/chess): the running game's position is not "
+                                     "analysed before the user moves; that would be advice. Tell "
+                                     "the user in one line that the owner turns advice on with "
+                                     "/chess. After the game it can be analysed."}
         head = f"Position (FEN): {board.fen()}\nSide to move: {'White' if board.turn else 'Black'}"
         try:
             lines = await engine_analyse(board)
@@ -2392,4 +2473,7 @@ class ChessAbility(Ability):
                          "pieces each side took, the evaluation graph (up = better for the "
                          "user) and under it the change since the user's previous turn.")
                 out["result"] = text
+            if "Advice (on in /chess)" in text:
+                out["result"] = out["result"] + (
+                    "\nThe blue arrow on the board is the advised next move for the user.")
         return out

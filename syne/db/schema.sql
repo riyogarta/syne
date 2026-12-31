@@ -1742,6 +1742,11 @@ INSERT INTO config (key, value, description) VALUES
     ('chess.undo', 'false', 'Chess: on request the user takes back their last move (and Syne''s reply). false (default) = no undo. Set via /chess.')
 ON CONFLICT (key) DO NOTHING;
 
+-- Chess advice on/off (v1.25.74)
+INSERT INTO config (key, value, description) VALUES
+    ('chess.advice', 'false', 'Chess: before the user moves, the engine''s best move for them (needs Stockfish), a blue arrow on the board. false (default) = no advice; analysis only judges moves already played. Set via /chess.')
+ON CONFLICT (key) DO NOTHING;
+
 -- Chess engine resources (v1.25.43)
 INSERT INTO config (key, value, description) VALUES
     ('chess.judge_depth', '18', 'Chess: Stockfish search depth for judging the user''s move and for analyse (8-30). About 0.5 s per evaluation at 18 on one thread. Same for every level: it judges the user, not Syne.'),

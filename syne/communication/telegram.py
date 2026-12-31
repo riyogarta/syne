@@ -3549,13 +3549,15 @@ Or just send me a message!"""
         """One list, the /checker way: Off, Model, Stockfish, Maia; a level row
         when Stockfish is picked, an Elo row when Maia is. Picking an opponent
         turns the chess ability on, Off turns it off."""
-        from ..abilities.chess import (get_settings, get_analysis, get_undo, stockfish_path,
+        from ..abilities.chess import (get_settings, get_analysis, get_undo, get_advice,
+                                       stockfish_path,
                                        INSTALL_HINT, level_label, get_maia_elo, maia_path,
                                        MAIA_BUTTONS, maia_install_state)
 
         opponent, level = await get_settings()
         analysis = await get_analysis()
         undo = await get_undo()
+        advice = await get_advice()
         sf = stockfish_path()
         maia_elo = await get_maia_elo()
         names = {"off": "Off", "model": "Model (the chat model)",
@@ -3580,6 +3582,10 @@ Or just send me a message!"""
                 InlineKeyboardButton(f"{'✅ ' if not analysis else ''}Analysis OFF", callback_data="chess:ana:off"),
             ])
             buttons.append([
+                InlineKeyboardButton(f"{'✅ ' if advice else ''}Advice ON", callback_data="chess:adv:on"),
+                InlineKeyboardButton(f"{'✅ ' if not advice else ''}Advice OFF", callback_data="chess:adv:off"),
+            ])
+            buttons.append([
                 InlineKeyboardButton(f"{'✅ ' if undo else ''}Undo ON", callback_data="chess:undo:on"),
                 InlineKeyboardButton(f"{'✅ ' if not undo else ''}Undo OFF", callback_data="chess:undo:off"),
             ])
@@ -3588,6 +3594,7 @@ Or just send me a message!"""
         text = (
             f"<b>Chess</b>: {names[opponent]}\n"
             f"<b>Analysis & comment</b>: {'ON' if analysis else 'OFF'}\n"
+            f"<b>Advice</b>: {'ON' if advice else 'OFF'}\n"
             f"<b>Undo</b>: {'ON' if undo else 'OFF'}\n\n"
             "Anyone can play; one board per chat (in a group everyone plays the same "
             "side). Moves are board coordinates: <code>e2e4</code>, <code>e7e8q</code>, "
@@ -3604,6 +3611,9 @@ Or just send me a message!"""
             "Analysis & comment: after every move the engine judges the user's move "
             "(needs Stockfish), the model comments and draws its ideas on the board. "
             "OFF: the moves only.\n\n"
+            "Advice: before the user moves, the engine's best move for them (needs "
+            "Stockfish), a blue arrow on the board. OFF: nothing is said about the next "
+            "move; analysis only judges moves already played.\n\n"
             "Undo: on request the user takes back their last move (and the bot's reply); "
             "the game counts the undos. OFF: no take-backs."
         )
@@ -3615,6 +3625,9 @@ Or just send me a message!"""
         if analysis and not sf:
             text += ("\n\n⚠️ Analysis is ON but Stockfish is not installed, so there is no "
                      f"engine judgement. Install it there:\n<code>{INSTALL_HINT}</code>")
+        if advice and not sf:
+            text += ("\n\n⚠️ Advice is ON but Stockfish is not installed, so no advice is "
+                     f"given. Install it there:\n<code>{INSTALL_HINT}</code>")
         if maia_install_state["running"]:
             text += f"\n\n⏳ Maia is being installed (started {maia_install_state['started']})."
         if note:
@@ -3649,6 +3662,12 @@ Or just send me a message!"""
                 sf_bad = ("⚠️ Analysis needs Stockfish, which is not installed on the server, "
                           f"so it stays OFF. Install it there:\n<code>{INSTALL_HINT}</code>\n"
                           "then press Analysis ON again. No restart needed.")
+        if len(parts) == 3 and parts[1] == "adv" and parts[2] == "on":
+            from ..abilities.chess import stockfish_path, INSTALL_HINT
+            if not stockfish_path():
+                sf_bad = ("⚠️ Advice needs Stockfish, which is not installed on the server, "
+                          f"so it stays OFF. Install it there:\n<code>{INSTALL_HINT}</code>\n"
+                          "then press Advice ON again. No restart needed.")
         if sf_bad:
             pass
         elif len(parts) == 3 and parts[1] == "opp" and parts[2] == "stockfish":
@@ -3683,6 +3702,11 @@ Or just send me a message!"""
             on = parts[2] == "on"
             await set_config(ANALYSIS_KEY, on)
             note = f"Analysis & comment <b>{'ON' if on else 'OFF'}</b>."
+        elif len(parts) == 3 and parts[1] == "adv":
+            from ..abilities.chess import ADVICE_KEY
+            on = parts[2] == "on"
+            await set_config(ADVICE_KEY, on)
+            note = f"Advice <b>{'ON' if on else 'OFF'}</b>."
         elif len(parts) == 3 and parts[1] == "undo":
             from ..abilities.chess import UNDO_KEY
             on = parts[2] == "on"
