@@ -1827,6 +1827,11 @@ class Conversation:
         v = p.get("max_tokens")
         if v is not None:
             kwargs["max_tokens"] = int(v)
+        # effort (v1.25.76): only to a driver that takes it
+        from .llm.provider import EFFORT_LEVELS
+        v = p.get("effort")
+        if v in EFFORT_LEVELS and getattr(self.provider, "supports_effort", False) is True:
+            kwargs["effort"] = v
         logger.debug(f"chat_kwargs from model_params: {kwargs}")
         return kwargs
 
@@ -2682,9 +2687,16 @@ class Conversation:
                 await self.save_message("assistant", f"⚠️ {auth_failure}")
                 return f"⚠️ {auth_failure}"
 
-            # Stop retrying if we got tool calls or any non-whitespace content.
-            if (response.tool_calls) or ((response.content or "").strip()):
+            # Stop retrying if we got tool calls or any non-whitespace content
+            # that was not cut off at the output limit (v1.25.76).
+            from .llm.provider import cut_off, cut_off_note, attach_note
+            _cut = cut_off(response)
+            if (response.tool_calls) or ((response.content or "").strip() and not _cut):
                 break
+            if _cut and attempt < max_attempts - 1:
+                logger.warning(f"Initial reply cut off at the output limit "
+                               f"(out={response.output_tokens}); retrying with a note")
+                attach_note(context, cut_off_note(response))
 
             # A provider *refusal* (Anthropic safety) returns empty content
             # with stop_reason=refusal. Retrying is pointless — the same
@@ -4606,6 +4618,24 @@ class Conversation:
                         continue
                     raise
             usage.add(current)
+            # Cut off at the output limit (v1.25.76): no tool call and no
+            # finished text is not the end of the work. Tell the model and
+            # let it go on, a few times at most.
+            from .llm.provider import cut_off, cut_off_note, attach_note, CUT_OFF_RETRIES
+            _cuts = 0
+            while cut_off(current) and _cuts < CUT_OFF_RETRIES:
+                _cuts += 1
+                logger.warning(f"Tool loop: reply cut off at the output limit "
+                               f"(out={current.output_tokens}), retry {_cuts}/{CUT_OFF_RETRIES}")
+                attach_note(context, cut_off_note(current))
+                current = await self._llm_call(
+                    "cut_off_retry",
+                    messages=context,
+                    tools=tool_schemas if tool_schemas else None,
+                    stream_callbacks=self.stream_callbacks,
+                    **self._build_chat_kwargs(),
+                )
+                usage.add(current)
             round_num += 1
 
         _timed_out = _time.monotonic() >= _loop_deadline and current.tool_calls
@@ -4964,6 +4994,48 @@ class Conversation:
         return text
 
 
+SUBAGENT_HISTORY_CHARS = 6000   # the sub-agent's own words kept in history
+WAKE_CHAIN_MAX = 3              # main-agent turns after sub-agents without a user message
+_REPORT_MARK = "\n\n--- EXECUTION REPORT"
+
+
+def subagent_history_text(full: str, limit: int = SUBAGENT_HISTORY_CHARS) -> str:
+    """The sub-agent result for history (v1.25.76): a long narrative keeps
+    its head and tail, the execution report at the end is always kept whole.
+    Cut at 2000 from the front, the report (tool calls, failures) was lost
+    and only the claim 'done' remained."""
+    i = full.find(_REPORT_MARK)
+    body, report = (full[:i], full[i:]) if i >= 0 else (full, "")
+    if len(body) > limit:
+        head = limit * 2 // 3
+        tail = limit - head
+        body = (body[:head] + f"\n\n[... {len(body) - limit} characters left out ...]\n\n"
+                + body[-tail:])
+    return body + report
+
+
+def subagent_failed_tools(result: str) -> int:
+    """Failed tool calls counted in the execution report."""
+    i = (result or "").find(_REPORT_MARK)
+    if i < 0:
+        return 0
+    return sum(int(n) for n in _re.findall(r"(\d+) failed", result[i:]))
+
+
+def subagent_wake_text(run_id: str, status: str, reason: str = "") -> str:
+    """The note that starts the main agent's turn after a sub-agent."""
+    why = f" ({reason})" if reason else ""
+    return (
+        f"[Automatic turn, not a message from the user: sub-agent {run_id[:8]} ended, "
+        f"status {status}{why}. The user saw only a short notice.]\n"
+        "Its result and execution report are in the conversation above. Check the work "
+        "before you report: compare the report (tool calls, failures) with what it claims, "
+        "and look at the files or results it names (file_read, shell) when the task made "
+        "any. Then tell the user briefly what was done and checked, and what was not. If "
+        "work remains and the task still stands, go on with it (yourself, or a sub-agent "
+        "with resume_from). Claim nothing that you did not see."
+    )
+
 class ConversationManager:
     """Manages multiple conversations across users and platforms."""
 
@@ -4985,6 +5057,7 @@ class ConversationManager:
         self.workspace_outputs: Optional[str] = None  # Set by agent after init
         self._active: dict[str, Conversation] = {}
         self._delivery_callbacks: list = []  # Multi-slot: channels register via add/remove
+        self._wake_tasks: set = set()  # main-agent turns after a sub-agent (v1.25.76)
         self._status_callbacks: list = []  # Multi-slot: channels register via add/remove
         self._tool_callback = None  # Single-slot (CLI only, per-cycle)
         self._stream_callbacks: Optional[StreamCallbacks] = None  # CLI streaming
@@ -5021,12 +5094,15 @@ class ConversationManager:
                                     parent_session_id: int, reason: str = ""):
         """Called when a sub-agent finishes.
 
-        The user gets a short notice only (outcome + reason if it stopped);
-        the full result goes into conversation history so the main agent can
-        still report on it when asked.
+        The user gets a short notice (outcome, failed tools, reason if it
+        stopped); the result goes into the chat's history with its execution
+        report whole. Then the main agent gets a turn of its own (v1.25.76,
+        Riyo 1 Jan 2027): it checks the work and reports or goes on, instead
+        of waiting for the user's next message.
         """
         from .subagent import format_subagent_notice
-        msg = format_subagent_notice(status, reason)
+        failed = subagent_failed_tools(result)
+        msg = format_subagent_notice(status, reason, failed)
 
         if status == "completed":
             full = f"✅ Sub-agent completed (run: {run_id[:8]})\n\n{result}"
@@ -5040,14 +5116,10 @@ class ConversationManager:
             full = f"❌ Sub-agent {status} (run: {run_id[:8]})\n\n{result}"
 
         # Save to conversation history so the LLM knows the sub-agent finished.
-        # Without this, the bot has no memory of sub-agent results and can't
-        # answer questions about what happened.
         conv = self._find_conversation_by_session(parent_session_id)
         if conv:
-            # Truncate for history — execution reports can be long
-            history_msg = full[:2000] if len(full) > 2000 else full
             try:
-                await conv.save_message("system", history_msg, metadata={
+                await conv.save_message("system", subagent_history_text(full), metadata={
                     "type": "subagent_result",
                     "run_id": run_id,
                     "status": status,
@@ -5055,15 +5127,61 @@ class ConversationManager:
             except Exception as e:
                 logger.error(f"Failed to save sub-agent result to history: {e}")
 
-        # Deliver via callbacks (e.g., Telegram, WhatsApp)
-        if self._delivery_callbacks:
-            for cb in self._delivery_callbacks:
-                try:
-                    await cb(msg, parent_session_id)
-                except Exception as e:
-                    logger.error(f"Failed to deliver sub-agent result via {cb}: {e}")
-        else:
-            logger.info(f"Sub-agent result (no delivery callback): {msg[:200]}")
+        await self._deliver(msg, parent_session_id)
+
+        # The main agent's own turn: not for a run the user cancelled
+        if conv and status != "cancelled":
+            t = asyncio.create_task(self._wake_after_subagent(conv, run_id, status, reason))
+            self._wake_tasks.add(t)
+            t.add_done_callback(self._wake_tasks.discard)
+
+    async def _deliver(self, text: str, session_id: int, as_reply: bool = False) -> None:
+        """Send text to the chat of a session through every channel's delivery
+        callback. as_reply: a reply of the agent (formatted and with media
+        where the channel can), else a plain notice."""
+        if not self._delivery_callbacks:
+            logger.info(f"Sub-agent delivery (no callback): {text[:200]}")
+            return
+        import inspect
+        for cb in self._delivery_callbacks:
+            try:
+                takes = as_reply and "as_reply" in inspect.signature(cb).parameters
+                if takes:
+                    await cb(text, session_id, as_reply=True)
+                else:
+                    await cb(text, session_id)
+            except Exception as e:
+                logger.error(f"Failed to deliver via {cb}: {e}")
+
+    async def _wake_after_subagent(self, conv, run_id: str, status: str, reason: str) -> None:
+        """One turn for the main agent after a sub-agent ends: it reads the
+        result above, checks the work and tells the user, or goes on."""
+        from . import maintenance as _maint
+        if _maint.active():
+            return
+        # at most WAKE_CHAIN_MAX of these turns in a row without a message of
+        # the user: a turn that spawns again and again stops there
+        chain = int(getattr(conv, "_wake_chain", 0) or 0)
+        if chain >= WAKE_CHAIN_MAX:
+            logger.info(f"Sub-agent {run_id[:8]}: no main-agent turn ({chain} in a row already)")
+            return
+        conv._wake_chain = chain + 1
+        note = subagent_wake_text(run_id, status, reason)
+        try:
+            task = asyncio.current_task()
+            if task is not None:
+                _maint.track(task)
+            try:
+                reply = await conv.chat(note, message_metadata={"subagent_wake": True,
+                                                                "run_id": run_id})
+            finally:
+                if task is not None:
+                    _maint.untrack(task)
+        except Exception as e:
+            logger.error(f"Main agent turn after sub-agent {run_id[:8]} failed: {e}")
+            return
+        if reply and reply.strip():
+            await self._deliver(reply, conv.session_id, as_reply=True)
 
     def _find_conversation_by_session(self, session_id: int) -> Optional[Conversation]:
         """Find an active conversation by session ID."""
@@ -5487,6 +5605,7 @@ class ConversationManager:
         from . import embed_health as _eh
         try:
             await _eh.gate(getattr(conv.memory, "provider", None) or conv.provider)
+            conv._wake_chain = 0   # a message of the user (v1.25.76)
             response = await conv.chat(message, message_metadata=message_metadata)
         except EmbeddingUnavailableError:
             # Owner DM only (Riyo, 22 Dec 2026); elsewhere a silent drop.

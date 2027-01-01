@@ -52,7 +52,7 @@ class SubAgentIncomplete(Exception):
         super().__init__(f"Sub-agent stopped before completing the task: {reason}")
 
 
-def format_subagent_notice(status: str, reason: str = "") -> str:
+def format_subagent_notice(status: str, reason: str = "", failed: int = 0) -> str:
     """Short user-facing notice for a finished sub-agent.
 
     The owner already knows the task (the main agent explained it before
@@ -64,7 +64,8 @@ def format_subagent_notice(status: str, reason: str = "") -> str:
     if len(reason) > 300:
         reason = reason[:297] + "..."
     if status == "completed":
-        return "✅ Sub-agent selesai."
+        return (f"✅ Sub-agent selesai ({failed} tool gagal)." if failed
+                else "✅ Sub-agent selesai.")
     if status == "cancelled":
         return "⚠️ Sub-agent dibatalkan."
     if status == "incomplete":
@@ -149,6 +150,7 @@ class SubAgentManager:
         resume_from: Optional[str] = None,
         planned_commands=None,
         history_scope: Optional[dict] = None,
+        chat_kwargs: Optional[dict] = None,
     ) -> dict:
         """Spawn a new sub-agent.
         
@@ -251,7 +253,7 @@ class SubAgentManager:
         timeout = await self.timeout_seconds()
         async_task = asyncio.create_task(
             self._run_subagent(run_id, task, context, model, timeout, effective_provider,
-                               history_scope)
+                               history_scope, chat_kwargs)
         )
         self._active_runs[run_id] = async_task
 
@@ -308,12 +310,13 @@ class SubAgentManager:
         timeout: int,
         provider: Optional[LLMProvider] = None,
         history_scope: Optional[dict] = None,
+        chat_kwargs: Optional[dict] = None,
     ):
         """Execute a sub-agent task in the background."""
         _HISTORY_SCOPE.set(history_scope)
         try:
             result = await asyncio.wait_for(
-                self._execute_task(run_id, task, context, model, provider),
+                self._execute_task(run_id, task, context, model, provider, chat_kwargs),
                 timeout=timeout,
             )
             await self._complete_run(run_id, "completed", result=result)
@@ -339,6 +342,7 @@ class SubAgentManager:
         context: Optional[str],
         model: Optional[str],
         provider: Optional[LLMProvider] = None,
+        chat_kwargs: Optional[dict] = None,
     ) -> str:
         """Execute a sub-agent task with full tool-calling loop.
 
@@ -370,9 +374,15 @@ class SubAgentManager:
             "# SUB-AGENT CONTEXT\n"
             "You are running as a SUB-AGENT in a background session.\n\n"
             "## Task Guidelines:\n"
-            "- START WORKING IMMEDIATELY. Do NOT research, read source code, test, or plan first.\n"
-            "- Execute the task directly using the tools available to you.\n"
-            "- Be concise but complete in your response.\n"
+            "- Execute the task with the tools available to you; read only what the task needs.\n"
+            "- Work in small steps. Each reply has an output limit that includes your thinking:\n"
+            "  write one file per tool call and keep files small (split a big module into\n"
+            "  several files). A reply that hits the limit is lost whole.\n"
+            "- Before you report the task done, check the work: read back the files you wrote,\n"
+            "  run the tests or commands the task names and look at their output. Report only\n"
+            "  what you checked; say plainly what failed or was not done.\n"
+            "- Your final message is the report: what you did, the files, the results you\n"
+            "  checked (copy key output lines as they are), what remains. Never leave it empty.\n"
             "- You CANNOT spawn other sub-agents.\n"
             "- You CANNOT interact with the user directly.\n"
             "- Your result will be delivered to the main session.\n\n"
@@ -419,6 +429,33 @@ class SubAgentManager:
         total_input_tokens = 0
         total_output_tokens = 0
 
+        # The parent chat's /models settings (max_tokens, effort, ...), not a
+        # fixed temperature (v1.25.76): the sub-agent ran at the driver's
+        # default output limit and Opus 5.5 spent all of it thinking.
+        kw = dict(chat_kwargs or {})
+        if "effort" in kw and getattr(llm, "supports_effort", False) is not True:
+            kw.pop("effort")
+        cuts = {"last": False}
+
+        async def call(tools_arg):
+            """llm.chat plus the cut-off retries (v1.25.76): a reply cut at
+            the output limit has no tool call and no finished text, and
+            used to end the run as 'completed' with an empty report."""
+            nonlocal total_input_tokens, total_output_tokens
+            from .llm.provider import cut_off, cut_off_note, attach_note, CUT_OFF_RETRIES
+            n = 0
+            while True:
+                resp = await llm.chat(messages=messages, tools=tools_arg, **kw)
+                total_input_tokens += getattr(resp, "input_tokens", 0) or 0
+                total_output_tokens += getattr(resp, "output_tokens", 0) or 0
+                if not cut_off(resp) or n >= CUT_OFF_RETRIES:
+                    cuts["last"] = cut_off(resp)
+                    return resp
+                n += 1
+                logger.warning(f"Sub-agent {run_id[:8]}: reply cut off at the output limit "
+                               f"(out={resp.output_tokens}), retry {n}/{CUT_OFF_RETRIES}")
+                attach_note(messages, cut_off_note(resp))
+
         # ── Factual tool call tracking ──
         # Track every tool call and its success/failure so the completion
         # report contains verifiable data, not LLM-generated claims.
@@ -426,13 +463,7 @@ class SubAgentManager:
         tool_call_counts: dict[str, dict] = {}  # name -> {total, success, failed}
 
         # Initial LLM call
-        response = await llm.chat(
-            messages=messages,
-            tools=tool_schemas if tool_schemas else None,
-            temperature=0.3,
-        )
-        total_input_tokens += getattr(response, "input_tokens", 0) or 0
-        total_output_tokens += getattr(response, "output_tokens", 0) or 0
+        response = await call(tool_schemas if tool_schemas else None)
 
         # Tool-calling loop with round limit and inter-round delay
         # (max_rounds already fetched above for the prompt)
@@ -543,24 +574,31 @@ class SubAgentManager:
                 break
 
             # Get next response — may contain more tool calls
-            response = await llm.chat(
-                messages=messages,
-                tools=tool_schemas if tool_schemas else None,
-                temperature=0.3,
-            )
-            total_input_tokens += getattr(response, "input_tokens", 0) or 0
-            total_output_tokens += getattr(response, "output_tokens", 0) or 0
+            response = await call(tool_schemas if tool_schemas else None)
             round_num += 1
+
+        # Still cut off after the retries: the work stopped, it did not finish
+        if cuts["last"] and not forced_stop:
+            forced_stop = True
+            stop_reason = (f"jawaban model terpotong di batas output "
+                           f"({response.output_tokens} token) berulang kali")
+            from .llm.provider import attach_note
+            attach_note(messages, "STOP. Your replies keep hitting the output limit. Without "
+                                  "tools, report briefly what you finished and what remains.")
 
         # If forced stop, get final summary response (no tools)
         if forced_stop:
-            response = await llm.chat(
-                messages=messages,
-                tools=None,
-                temperature=0.3,
-            )
-            total_input_tokens += getattr(response, "input_tokens", 0) or 0
-            total_output_tokens += getattr(response, "output_tokens", 0) or 0
+            response = await call(None)
+
+        # No report (v1.25.76): ask once; still none, the run is not 'completed'
+        no_report = False
+        if not forced_stop and not (response.content or "").strip():
+            from .llm.provider import attach_note
+            attach_note(messages, "Your final message was empty. Write the report now, without "
+                                  "tools: what you did, the files, the results you checked, what "
+                                  "remains.")
+            response = await call(None)
+            no_report = not (response.content or "").strip()
 
         # Track total tokens
         async with get_connection() as conn:
@@ -580,7 +618,7 @@ class SubAgentManager:
         marker_incomplete = "[[INCOMPLETE]]" in llm_narrative
         if marker_incomplete:
             llm_narrative = llm_narrative.replace("[[INCOMPLETE]]", "").rstrip()
-        is_incomplete = forced_stop or marker_incomplete
+        is_incomplete = forced_stop or marker_incomplete or no_report
         report_lines = ["\n\n--- EXECUTION REPORT (auto-generated, not editable by AI) ---"]
         _round_flag = ' (FORCED STOP)' if forced_stop else (' (INCOMPLETE)' if marker_incomplete else '')
         report_lines.append(f"Tool call rounds: {round_num}/{max_rounds}{_round_flag}")
@@ -601,7 +639,8 @@ class SubAgentManager:
         # it ran out of budget with work remaining. Either way it's resumable.
         if is_incomplete:
             raise SubAgentIncomplete(
-                result, reason=stop_reason or "sub-agent melaporkan pekerjaan belum selesai"
+                result, reason=stop_reason or ("sub-agent tidak memberi laporan" if no_report
+                                               else "sub-agent melaporkan pekerjaan belum selesai")
             )
         return result
 

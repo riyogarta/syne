@@ -588,7 +588,8 @@ class WhatsAppHub:
                         await ch.send_response(raw, message)
                     return
 
-    async def _deliver_subagent_result(self, message: str, parent_session_id: int):
+    async def _deliver_subagent_result(self, message: str, parent_session_id: int,
+                                       as_reply: bool = False):
         await self._send_to_session(parent_session_id, message)
 
     async def _send_status_message(self, session_id: int, message: str):

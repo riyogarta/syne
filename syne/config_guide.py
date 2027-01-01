@@ -483,8 +483,9 @@ Active chat and embedding models. These reference keys in `provider.models` and
 | `provider.embedding_models` | JSON array |
 
 Full model registries. Each entry contains: key, label, driver, model_id, auth, context_window,
-params (temperature, max_tokens, thinking_budget, top_p, top_k, frequency_penalty, presence_penalty),
-and reasoning_visible, plus an optional `capabilities` object.
+params (temperature, max_tokens, thinking_budget, top_p, top_k, frequency_penalty, presence_penalty,
+effort), and reasoning_visible, plus an optional `capabilities` object.
+- `params.effort` (Anthropic adaptive models only): low | medium | high | xhigh | max, or absent = the model's own default (medium on Opus 5.5). How much the model thinks; thinking counts against `max_tokens`, so a long task at high effort can use the whole output limit. Set via /models → model → 🎚 Effort. Sub-agents use the settings of the chat that spawned them.
 - `capabilities` overrides what the driver would otherwise guess from the model name: `thinking_mode` (adaptive | budget | level | effort | none), `api_mode` (responses | chat, OpenAI only), `reserved_output_tokens` (positive int), `vision` (bool). Missing/null = auto-detect. Edit via /models → model → 🧩 Capabilities. Lets a new model (GPT-7, Claude 6, Gemini 5, ...) work without a code change when name detection guesses wrong.
 - Managed via `/model` and `/embedding` commands — avoid editing raw JSON directly.
 - An Ollama embedding entry may carry `keep_alive` (default `-1` = keep the model loaded; or seconds, or a duration like `24h`). Syne sends it with every embed request, so no Ollama server setting is needed. A shorter value frees RAM but the model then reloads on the next request, which can take a minute after a reload from disk while the recall embed waits only `embedding.recall_timeout` seconds. Set it with /embedding → model → Keep Alive.

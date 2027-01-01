@@ -1481,6 +1481,9 @@ class SyneAgent:
             resume_from=resume_from or None,
             planned_commands=planned_commands,
             history_scope=_history_scope,
+            # the parent chat's /models settings (v1.25.76)
+            chat_kwargs=(conv._build_chat_kwargs()
+                         if conv is not None and hasattr(conv, "_build_chat_kwargs") else None),
         )
         
         if result["success"]:

@@ -2339,7 +2339,8 @@ class WhatsAppChannel:
 
     # ── Sub-agent callbacks ──────────────────────────────────
 
-    async def _deliver_subagent_result(self, message: str, parent_session_id: int):
+    async def _deliver_subagent_result(self, message: str, parent_session_id: int,
+                                       as_reply: bool = False):
         """Deliver sub-agent results back to the WhatsApp chat that spawned it."""
         for key, conv in self.agent.conversations._active.items():
             if conv.session_id == parent_session_id:

@@ -4627,6 +4627,10 @@ Or just send me a message!"""
             buttons.append([InlineKeyboardButton("⭐ Set as Default", callback_data=f"models:set_default:{model_key}")])
         buttons.append([InlineKeyboardButton(f"📐 Context Window: {ctx_display}", callback_data=f"models:ctx:{model_key}")])
         buttons.append([InlineKeyboardButton(f"💭 Thinking: {thinking_label}", callback_data=f"models:thinking:{model_key}")])
+        if driver == "anthropic":
+            # v1.25.76: thinking depth of adaptive Claude models (output_config.effort)
+            _eff = params.get("effort") or "default"
+            buttons.append([InlineKeyboardButton(f"🎚 Effort: {_eff}", callback_data=f"models:effort:{model_key}")])
         buttons.append([InlineKeyboardButton(f"💬 Reasoning: {'ON' if reasoning_on else 'OFF'}", callback_data=f"models:reasoning:{model_key}")])
         if auth_type == "oauth":
             buttons.append([InlineKeyboardButton("🔄 Re-authenticate", callback_data=f"models:reauth:{model_key}")])
@@ -5058,6 +5062,61 @@ Or just send me a message!"""
                 if self.agent:
                     await self.agent.reload_provider(raise_on_unavailable=False)
                 await query.answer(f"Thinking → {self._format_thinking_level(new_tb)}")
+            await self._models_menu_detail(query, model_key)
+
+        elif data.startswith("models:effort:"):
+            # v1.25.76: effort picker (Anthropic adaptive models)
+            model_key = data.split(":", 2)[2]
+            models = await get_config("provider.models", [])
+            entry = next((m for m in models if m.get("key") == model_key), None)
+            if not entry:
+                await query.answer("Model not found", show_alert=True)
+                return
+            current = (entry.get("params") or {}).get("effort")
+            from ..llm.provider import EFFORT_LEVELS
+            buttons = []
+            for value in (None,) + EFFORT_LEVELS:
+                shown = value or "default"
+                check = " ✓" if current == value else ""
+                buttons.append(InlineKeyboardButton(
+                    f"{shown}{check}", callback_data=f"models:effort_set:{model_key}:{value or 'none'}"))
+            keyboard = [buttons[i:i+3] for i in range(0, len(buttons), 3)]
+            keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data=f"models:detail:{model_key}")])
+            await query.edit_message_text(
+                f"🎚 <b>Effort — {entry.get('label', model_key)}</b>\n\n"
+                f"Current: <b>{current or 'default'}</b>\n\n"
+                "How much an adaptive Claude model thinks before it answers or calls a tool. "
+                "Thinking counts against the output limit (max_tokens): high effort on a long "
+                "task can use it all up.\n"
+                "default = not sent, the model's own default (medium on Opus 5.5).\n"
+                "low / medium / high / xhigh / max.",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(keyboard),
+            )
+
+        elif data.startswith("models:effort_set:"):
+            parts = data.split(":", 3)
+            model_key, val = parts[2], parts[3]
+            from ..llm.provider import EFFORT_LEVELS
+            new_effort = val if val in EFFORT_LEVELS else None
+            models = await get_config("provider.models", [])
+            updated = False
+            for m in models:
+                if m.get("key") == model_key:
+                    if "params" not in m or not m["params"]:
+                        driver = m.get("driver", "")
+                        m["params"] = self._DRIVER_DEFAULT_PARAMS.get(driver, self._DRIVER_DEFAULT_PARAMS["_default"]).copy()
+                    if new_effort:
+                        m["params"]["effort"] = new_effort
+                    else:
+                        m["params"].pop("effort", None)
+                    updated = True
+                    break
+            if updated:
+                await set_config("provider.models", models)
+                if self.agent:
+                    await self.agent.reload_provider(raise_on_unavailable=False)
+                await query.answer(f"Effort → {new_effort or 'default'}")
             await self._models_menu_detail(query, model_key)
 
         elif data.startswith("models:reasoning:"):
@@ -10631,6 +10690,11 @@ Or just send me a message!"""
             pp = params["presence_penalty"]
             if pp is not None and (not isinstance(pp, (int, float)) or pp < -2.0 or pp > 2.0):
                 errors.append("presence_penalty: must be a number -2.0–2.0 or null")
+        if "effort" in params:
+            from ..llm.provider import EFFORT_LEVELS
+            ef = params["effort"]
+            if ef is not None and ef not in EFFORT_LEVELS:
+                errors.append("effort: must be one of " + ", ".join(EFFORT_LEVELS) + " or null")
 
         if errors:
             await bot.send_message(
@@ -12464,8 +12528,11 @@ Or just send me a message!"""
             await record_sent_ids("telegram", str(chat_id), _sent_ids)
         return last_msg
 
-    async def _deliver_subagent_result(self, message: str, parent_session_id: int):
-        """Deliver sub-agent results to the chat that spawned it."""
+    async def _deliver_subagent_result(self, message: str, parent_session_id: int,
+                                       as_reply: bool = False):
+        """Deliver sub-agent results to the chat that spawned it. as_reply
+        (v1.25.76): the main agent's own turn after the sub-agent, sent like
+        any reply (formatting, media)."""
         # Find chat_id from active conversations by parent_session_id
         # Same pattern as _send_status_message
         for key, conv in self.agent.conversations._active.items():
@@ -12473,6 +12540,13 @@ Or just send me a message!"""
                 parts = key.split(":", 1)
                 if len(parts) == 2 and parts[0] == "telegram":
                     chat_id = int(parts[1])
+                    if as_reply:
+                        try:
+                            reply, reply_to = parse_reply_tag(message)
+                            await self._send_response_with_media(chat_id, reply, None)
+                        except Exception as e:
+                            logger.error(f"Failed to deliver the reply after a sub-agent to {chat_id}: {e}")
+                        return
                     try:
                         max_len = 4096
                         if len(message) <= max_len:

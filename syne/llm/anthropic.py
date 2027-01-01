@@ -10,7 +10,8 @@ from typing import Optional
 
 import httpx
 
-from .provider import LLMProvider, ChatMessage, ChatResponse, EmbeddingResponse, StreamCallbacks
+from .provider import (LLMProvider, ChatMessage, ChatResponse, EmbeddingResponse, StreamCallbacks,
+                       EFFORT_LEVELS)
 
 logger = logging.getLogger("syne.llm.anthropic")
 
@@ -409,6 +410,8 @@ class AnthropicProvider(LLMProvider):
         return merged
 
     # Claude-specific defaults — tuned for quality over creativity
+    supports_effort = True
+
     DEFAULT_TEMPERATURE = 0.3
     DEFAULT_MAX_TOKENS = 32000  # fallback — actual default computed from context_window/3
     DEFAULT_THINKING_BUDGET = 32000  # generous default; None=use this, 0=off, >0=use that
@@ -426,6 +429,7 @@ class AnthropicProvider(LLMProvider):
         frequency_penalty: Optional[float] = None,
         presence_penalty: Optional[float] = None,
         stream_callbacks: Optional[StreamCallbacks] = None,
+        effort: Optional[str] = None,
     ) -> ChatResponse:
         model = model or self.chat_model
 
@@ -650,6 +654,10 @@ class AnthropicProvider(LLMProvider):
         if _adaptive:
             body["thinking"] = {"type": "adaptive"}
             # No temperature, no top_p, no top_k for adaptive models.
+            # Effort (v1.25.76): the depth of thinking, per model in /models;
+            # unset = the model's default (medium on Opus 5.5).
+            if effort in EFFORT_LEVELS:
+                body["output_config"] = {"effort": effort}
         elif effective_budget > 0:
             body["thinking"] = {"type": "enabled", "budget_tokens": effective_budget}
             # No temperature/top_p/top_k when thinking is on for older models.

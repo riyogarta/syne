@@ -132,12 +132,55 @@ class EmbeddingResponse:
     input_tokens: int = 0
 
 
+# Effort levels (v1.25.76, Riyo 1 Jan 2027): how much an adaptive-thinking
+# model thinks, set per model in /models (params.effort). Only drivers with
+# supports_effort get it; None = not sent (the model's own default).
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+# A reply cut off at max_tokens (v1.25.76). Thinking counts against the
+# limit: at 32000 Opus 5.5 once spent all of it thinking and came back with
+# neither text nor a tool call (DIAG-EMPTY stop=max_tokens out=32000). The
+# tool loops took that as "done"; now they tell the model and let it go on.
+CUT_OFF_RETRIES = 2
+
+
+def cut_off(resp) -> bool:
+    """The reply hit the output limit before it gave a tool call: its text
+    is unfinished and a tool call it was writing was dropped."""
+    return (getattr(resp, "stop_reason", None) in ("max_tokens", "length")
+            and not getattr(resp, "tool_calls", None))
+
+
+def cut_off_note(resp) -> str:
+    out = int(getattr(resp, "output_tokens", 0) or 0)
+    return (f"Your previous reply hit the output limit ({out} tokens, thinking included) "
+            "before it finished. Nothing from it was kept: no tool ran and no text was "
+            "sent. Go on with the task in a smaller step: think briefly, then make one "
+            "tool call (write one small file at a time), or give a short answer.")
+
+
+def attach_note(messages: list, note: str) -> list:
+    """The note rides on the last tool result (the cached history before it
+    stays the same), or comes as a user message when there is none. The
+    list is changed in place and returned."""
+    if messages and messages[-1].role == "tool":
+        last = messages[-1]
+        messages[-1] = ChatMessage(role="tool",
+                                   content=f"{last.content}\n\n{note}" if last.content else note,
+                                   metadata=last.metadata)
+    else:
+        messages.append(ChatMessage(role="user", content=note))
+    return messages
+
+
 class LLMProvider(ABC):
     """Abstract base class for LLM providers."""
 
     # True: chat() accepts force_tool_choice=True (the model must call one of
     # the given tools, v1.24.91). Only such drivers receive the keyword.
     supports_forced_tool_choice = False
+    # output_config.effort (Anthropic adaptive models)
+    supports_effort = False
 
     @abstractmethod
     async def chat(
